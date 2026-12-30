@@ -41,7 +41,10 @@ export class PendingChangesService {
     return (
       this.pending()?.plan.stack_running === true &&
       !this.projectState.restarting &&
-      (status === 'ready' || status === 'auth_required')
+      (status === 'ready' ||
+        status === 'auth_required' ||
+        status === 'no_provider' ||
+        status === 'apply_required')
     );
   });
 
@@ -93,9 +96,11 @@ export class PendingChangesService {
 
   private async read(project: string, read: number): Promise<void> {
     try {
+      const stamp = this.projectState.statusStamp(project);
       const value = await getPendingChanges<PendingChanges>(this.tauri, { project });
       if (read === this.reads && project === this.shown()) {
         this.heldSignal.set({ project, value });
+        this.projectState.reconcileProviderApplied(project, value.plan, stamp);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);

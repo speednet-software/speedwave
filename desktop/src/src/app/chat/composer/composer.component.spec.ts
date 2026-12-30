@@ -18,6 +18,7 @@ import { makeStagedFile, makeStagedImage } from '../../testing/attachments';
 import { makeDragEvent, makePasteEvent } from '../../testing/drag-events';
 import { createDeferred } from '../../testing/deferred';
 import { SlashService } from '../slash/slash.service';
+import { SETTLED_PENDING_CHANGES } from '../../testing/pending-changes';
 
 class ChatStateStub {
   readonly activeTabProject = signal<string | null>(null);
@@ -1699,6 +1700,7 @@ describe('ComposerComponent slash discovery with the real project and slash serv
     discoveries = 0;
     const tauri = new MockTauriService();
     tauri.invokeHandler = (cmd) => {
+      if (cmd === 'get_pending_changes') return Promise.resolve(SETTLED_PENDING_CHANGES);
       if (cmd !== 'list_slash_commands') return Promise.resolve(undefined);
       discoveries++;
       return Promise.resolve({ commands: [], source: 'Init' });

@@ -20,7 +20,6 @@ export type CommandName =
   | 'build_images'
   | 'start_containers'
   | 'retry_bundle_reconcile'
-  | 'defer_container_start'
   | 'check_containers_running'
   | 'factory_reset'
   | 'get_llm_config'
@@ -250,13 +249,6 @@ export function retryBundleReconcile<T = unknown>(
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('retry_bundle_reconcile', ...rest);
-}
-
-export function deferContainerStart<T = unknown>(
-  tauri: TauriInvoker,
-  ...rest: CommandRest
-): Promise<T> {
-  return tauri.invoke<T>('defer_container_start', ...rest);
 }
 
 export function checkContainersRunning<T = unknown>(

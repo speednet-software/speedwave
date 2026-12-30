@@ -94,12 +94,6 @@ pub(crate) fn retry_bundle_reconcile(app_handle: tauri::AppHandle) -> bool {
     crate::reconcile::retry_bundle_reconcile_if_failed(&app_handle)
 }
 
-pub(crate) fn project_llm_is_unconfigured(project: &str) -> Result<bool, String> {
-    let (resolved, _integrations) =
-        config::resolve_project_config(project).map_err(|e| e.to_string())?;
-    Ok(resolved.llm.is_unconfigured())
-}
-
 pub(crate) fn apply_to_stack(
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
     project: &str,
@@ -487,19 +481,6 @@ pub async fn start_containers(
         setup_wizard::start_containers(&project).map_err(|e| {
             log::error!("failed to start containers: {e:#}");
             speedwave_runtime::api::build::user_facing_engine_error(&e)
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn defer_container_start(project: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
-        check_project(&project)?;
-        setup_wizard::defer_container_start(&project).map_err(|e| {
-            log::error!("failed to defer container start: {e}");
-            e.to_string()
         })
     })
     .await

@@ -47,6 +47,7 @@ import type {
 } from '../models/chat';
 import type { ModelSwitchOutcome } from '../models/claude-control';
 import { DEFAULT_CONTEXT_TOKENS } from '../models/llm';
+import { SETTLED_PENDING_CHANGES } from '../testing/pending-changes';
 
 const APPLIED = { status: 'applied', applied: ['claude'], note: null };
 
@@ -86,6 +87,8 @@ describe('ChatSessionStore', () => {
             needs_anthropic_auth: true,
             provider_configured: true,
           };
+        case 'get_pending_changes':
+          return SETTLED_PENDING_CHANGES;
         case 'start_chat':
           return undefined;
         case 'send_message':
@@ -1283,6 +1286,8 @@ describe('ChatSessionStore', () => {
               needs_anthropic_auth: true,
               provider_configured: true,
             };
+          case 'get_pending_changes':
+            return SETTLED_PENDING_CHANGES;
           default:
             return undefined;
         }
@@ -7641,6 +7646,7 @@ describe('ChatSessionStore', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         invoked.push(cmd);
         if (cmd === 'get_auth_status') return authStatus;
+        if (cmd === 'get_pending_changes') return SETTLED_PENDING_CHANGES;
         if (cmd === 'get_llm_config') {
           return {
             provider: 'anthropic',

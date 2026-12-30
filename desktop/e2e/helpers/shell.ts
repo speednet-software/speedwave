@@ -63,6 +63,11 @@ async function applyOnce(timeoutMs: number): Promise<'done' | 'stale'> {
     timeout: 60_000,
     timeoutMsg: 'pending-changes-apply never appeared: the change did not produce pending changes',
   });
+  await btn.waitForEnabled({
+    timeout: 30_000,
+    timeoutMsg:
+      'pending-changes-apply stayed disabled: the stack is not running or the app is not ready for an apply',
+  });
   const before = await readBarUi();
   await btn.click();
   let sawApplying = false;

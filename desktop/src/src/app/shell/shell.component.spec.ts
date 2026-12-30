@@ -278,6 +278,17 @@ describe('ShellComponent', () => {
     expect(fixture.nativeElement.querySelector('[data-testid="blocking-overlay"]')).toBeNull();
   });
 
+  it('does not overlay apply_required (chat renders its own apply-the-changes surface)', async () => {
+    await component.ngOnInit();
+    await fixture.whenStable();
+    projectState.bootProject.set('test');
+    projectState.setStatus('test', 'apply_required');
+    component['cdr'].markForCheck();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('[data-testid="blocking-overlay"]')).toBeNull();
+  });
+
   it('statusMessage returns the no-provider copy', () => {
     projectState.bootProject.set('test');
     projectState.setStatus('test', 'no_provider');
@@ -472,6 +483,7 @@ describe('ShellComponent', () => {
               plan: {
                 id: 'plan-1',
                 stack_running: true,
+                provider_pending: false,
                 note: null,
                 services: [{ service: 'proxy', restart_needed: { reason: 'changed: PII policy' } }],
                 changes: [{ service: 'proxy', input: 'PII policy' }],

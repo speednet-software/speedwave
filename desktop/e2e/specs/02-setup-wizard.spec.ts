@@ -6,7 +6,7 @@ import {
   requireOpenrouterKey,
   useCheapOpenRouterModel,
 } from '../helpers/llm';
-import { waitForShellReady, RESTART_WAIT_MS } from '../helpers/shell';
+import { applyPendingChangesAndWait, waitForShellReady, RESTART_WAIT_MS } from '../helpers/shell';
 import { invokeOr } from '../helpers/tauri-invoke';
 
 const E2E_PROJECT_NAME = 'e2e-test';
@@ -181,10 +181,11 @@ describe('Setup Wizard — Full Flow', function () {
     await projectsNav.waitForExist({ timeout: 15_000 });
   });
 
-  it('should configure an OpenRouter provider so containers can start', async function () {
-    this.timeout(RESTART_WAIT_MS + 180_000);
+  it('should configure an OpenRouter provider and apply it so the chat opens', async function () {
+    this.timeout(2 * RESTART_WAIT_MS + 180_000);
     await openLlmSettings();
     await configureOpenRouter(requireOpenrouterKey());
+    await applyPendingChangesAndWait();
     await waitForShellReady(150_000);
     await openChat();
     await useCheapOpenRouterModel();

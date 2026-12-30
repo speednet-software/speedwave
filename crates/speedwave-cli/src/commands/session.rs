@@ -93,6 +93,7 @@ pub(super) fn run(
     runtime: LockedRuntime,
     resume: Option<&str>,
 ) -> anyhow::Result<()> {
+    speedwave_runtime::api::compose::ensure_provider_selected(&project.name)?;
     let attached = attach_to_running_stack(&project, &runtime, || {
         config::resolve_project_config(&project.name).map(|(resolved, _)| resolved.flags)
     })?;

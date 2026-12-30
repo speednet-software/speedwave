@@ -13,6 +13,7 @@ import { type LlmProviderEntry } from '../../models/llm';
 import { MockTauriService } from '../../testing/mock-tauri.service';
 import { createDeferred, type Deferred } from '../../testing/deferred';
 import { makeMockLogger } from '../../testing/mock-logger';
+import { SETTLED_PENDING_CHANGES } from '../../testing/pending-changes';
 
 const DEFAULT_BASE_URLS: Record<string, string> = {
   ollama: 'http://host.docker.internal:11434',
@@ -3261,6 +3262,7 @@ describe('LlmProviderComponent', () => {
   it('refreshes the pending changes after the saved key settles a project without a provider', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
       if (cmd === 'save_api_key') return { restage_error: null };
+      if (cmd === 'get_pending_changes') return SETTLED_PENDING_CHANGES;
       if (cmd === 'get_auth_status') {
         return {
           api_key_configured: true,

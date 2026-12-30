@@ -271,27 +271,9 @@ fn prepared_for_start(project: &str) -> Result<(LockedRuntime, MachineSettings),
     Stacks::new(&rt, &machine)
         .require_configured(project)
         .map_err(engine_error)?;
-    require_llm_provider(project)?;
     rt.ensure_ready().map_err(engine_error)?;
     crate::integrations_cmd::ensure_project_images_built(&rt, project)?;
     Ok((rt, machine))
-}
-
-fn require_llm_provider(project: &str) -> Result<(), String> {
-    llm_provider_required(
-        project,
-        crate::containers_cmd::project_llm_is_unconfigured(project)?,
-    )
-}
-
-fn llm_provider_required(project: &str, unconfigured: bool) -> Result<(), String> {
-    if unconfigured {
-        Err(format!(
-            "Project {project} has no LLM provider. Choose one in Settings, then start it."
-        ))
-    } else {
-        Ok(())
-    }
 }
 
 fn exec_healthy(rt: &LockedRuntime, project: &str) -> Result<(), String> {
@@ -369,14 +351,6 @@ mod tests {
         );
 
         assert!(!failed(read).contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"));
-    }
-
-    #[test]
-    fn a_project_without_an_llm_provider_is_not_started() {
-        let refusal = llm_provider_required("acme", true);
-
-        assert!(matches!(&refusal, Err(m) if m.contains("acme has no LLM provider")));
-        assert!(llm_provider_required("acme", false).is_ok());
     }
 
     #[test]

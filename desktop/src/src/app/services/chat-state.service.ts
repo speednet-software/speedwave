@@ -992,7 +992,7 @@ export class ChatStateService {
     this.projectState.onChange(() => {
       for (const store of this._tabs().values()) {
         const status = this.projectState.statusOf(store.project);
-        if (status === 'no_provider' || status === 'auth_required') {
+        if (status === 'no_provider' || status === 'auth_required' || status === 'apply_required') {
           this.planUsage.drop(store.project);
         }
       }

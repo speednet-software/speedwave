@@ -1,5 +1,5 @@
 use crate::settings::{self, MachineSettings, RegisteredProject};
-use crate::{compose, config, runtime, validation};
+use crate::{bundle, compose, config, runtime, validation};
 use std::path::Path;
 
 fn cleanup_project_dirs_in(project: &str, data_dir: &Path) {
@@ -149,7 +149,7 @@ fn add_project_with_validated_dir(
 
     register_project(name, &canonical, &canonical_str, data_dir)?;
     let committed = render_new_project(name, &canonical_str, data_dir)
-        .and_then(|yaml| commit_new_project(name, yaml.as_deref(), data_dir));
+        .and_then(|yaml| commit_new_project(name, &yaml, data_dir));
     if committed.is_err() {
         if let Err(e) = unregister_project(name, data_dir) {
             log::warn!("add_project: failed to roll back the registration of '{name}': {e}");
@@ -213,40 +213,29 @@ fn unregister_project(name: &str, data_dir: &Path) -> Result<(), settings::Setti
     settings::update_machine_in(data_dir, |machine| drop_project(machine, name)).map(|_| ())
 }
 
-fn render_new_project(
-    name: &str,
-    canonical_str: &str,
-    data_dir: &Path,
-) -> anyhow::Result<Option<String>> {
+fn render_new_project(name: &str, canonical_str: &str, data_dir: &Path) -> anyhow::Result<String> {
     let (resolved, integrations) = config::resolve_project_config_in(data_dir, name)?;
-    if resolved.llm.is_unconfigured() {
-        Ok(None)
-    } else {
-        let rt = runtime::detect_runtime();
-        let rt_ref: Option<&runtime::LockedRuntime> =
-            if rt.is_available() { Some(&rt) } else { None };
-        let host_bridges = compose::host_bridges_from_disk(name);
-        compose::render_compose(
-            name,
-            canonical_str,
-            &resolved,
-            &integrations,
-            rt_ref,
-            &host_bridges,
-        )
-        .map(Some)
-    }
+    let rt = runtime::detect_runtime();
+    let rt_ref: Option<&runtime::LockedRuntime> = if rt.is_available() { Some(&rt) } else { None };
+    let host_bridges = compose::host_bridges_from_disk(name);
+    let bundle_manifest = bundle::load_current_bundle_manifest()?;
+    compose::render_compose_in(
+        data_dir,
+        name,
+        canonical_str,
+        &resolved,
+        &integrations,
+        rt_ref,
+        compose::RenderInputs {
+            bridges: &host_bridges,
+            bundle_manifest: &bundle_manifest,
+        },
+    )
 }
 
-fn commit_new_project(
-    name: &str,
-    compose_yaml: Option<&str>,
-    data_dir: &Path,
-) -> anyhow::Result<()> {
-    init_project_dirs_in(name, data_dir).and_then(|()| match compose_yaml {
-        Some(yaml) => save_compose_in(name, yaml, data_dir),
-        None => Ok(()),
-    })
+fn commit_new_project(name: &str, compose_yaml: &str, data_dir: &Path) -> anyhow::Result<()> {
+    init_project_dirs_in(name, data_dir)
+        .and_then(|()| save_compose_in(name, compose_yaml, data_dir))
 }
 
 /// Unregisters a project and cleans its Speedwave-managed dirs. Source tree on disk is not touched.
@@ -436,7 +425,8 @@ mod tests {
     }
 
     #[test]
-    fn add_project_succeeds_without_llm_provider_and_defers_compose() {
+    #[serial_test::serial(host_addressing)]
+    fn add_project_without_llm_provider_renders_compose() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
@@ -453,18 +443,27 @@ mod tests {
         assert!(machine.find_project("myproject").is_some());
         assert_eq!(machine.default_project.as_deref(), Some("myproject"));
         assert!(
-            !data_dir
+            data_dir
                 .join("compose")
                 .join("myproject")
                 .join("compose.yml")
-                .exists(),
-            "compose.yml must not be written before a provider is chosen"
+                .is_file(),
+            "compose.yml must be written without a provider"
         );
-        assert!(data_dir.join("compose").join("myproject").is_dir());
     }
 
     fn registry(data_dir: &Path) -> MachineSettings {
         load_machine_in(data_dir).unwrap().settings
+    }
+
+    fn add_registered(
+        name: &str,
+        canonical: std::path::PathBuf,
+        canonical_str: String,
+        data_dir: &Path,
+    ) -> anyhow::Result<()> {
+        register_project(name, &canonical, &canonical_str, data_dir)?;
+        init_project_dirs_in(name, data_dir)
     }
 
     #[test]
@@ -484,7 +483,7 @@ mod tests {
             &data_dir,
         )
         .unwrap();
-        commit_new_project("newproj", Some("services: {}\n"), &data_dir).unwrap();
+        commit_new_project("newproj", "services: {}\n", &data_dir).unwrap();
 
         let machine = registry(&data_dir);
         assert_eq!(machine.default_project.as_deref(), Some("existing"));
@@ -497,6 +496,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(host_addressing)]
     fn a_failing_add_rolls_back_the_registry_entry_and_the_project_dirs() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
@@ -638,6 +638,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(host_addressing)]
     fn add_project_precleans_stale_dirs_from_same_name() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
@@ -759,6 +760,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(host_addressing)]
     fn stored_wsl_unc_dir_is_never_canonicalized_and_does_not_false_match() {
         let tmp = tempfile::tempdir().unwrap();
         let new_dir = tmp.path().join("fresh-project");
@@ -806,6 +808,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(host_addressing)]
     fn a_stored_wsl_unc_dir_with_forward_slashes_does_not_false_match() {
         let tmp = tempfile::tempdir().unwrap();
         let new_dir = tmp.path().join("fresh-project");
@@ -825,6 +828,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[serial_test::serial(host_addressing)]
     fn rollback_cleans_up_dirs_on_config_save_failure() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -999,7 +1003,7 @@ mod tests {
     }
 
     #[test]
-    fn add_project_with_validated_dir_accepts_unc_style_canonical() {
+    fn a_unc_style_canonical_dir_is_registered_verbatim() {
         let tmp = tempfile::tempdir().unwrap();
         let project_dir = tmp.path().join("project");
         std::fs::create_dir_all(&project_dir).unwrap();
@@ -1012,15 +1016,13 @@ mod tests {
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        let result = add_project_with_validated_dir(
+        add_registered(
             "luke-helm",
             canonical.clone(),
             unc_canonical_str.clone(),
             &data_dir,
-        );
-        if let Err(e) = &result {
-            panic!("registration must succeed: {}", e);
-        }
+        )
+        .unwrap();
 
         let machine = registry(&data_dir);
         let entry = machine
@@ -1028,16 +1030,6 @@ mod tests {
             .expect("project must be registered");
         assert_eq!(entry.dir, unc_canonical_str);
         assert_eq!(machine.default_project.as_deref(), Some("luke-helm"));
-
-        let compose_path = data_dir
-            .join("compose")
-            .join("luke-helm")
-            .join("compose.yml");
-        assert!(
-            !compose_path.exists(),
-            "compose.yml must not be written before a provider is chosen, found {compose_path:?}"
-        );
-
         assert!(data_dir.join("compose").join("luke-helm").is_dir());
         assert!(data_dir
             .join(crate::consts::CLAUDE_HOME_SUBDIR)
@@ -1057,14 +1049,14 @@ mod tests {
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        add_project_with_validated_dir(
+        add_registered(
             "alpha",
             canon_a.clone(),
             canon_a.to_string_lossy().to_string(),
             &data_dir,
         )
         .unwrap();
-        add_project_with_validated_dir(
+        add_registered(
             "beta",
             canon_b.clone(),
             canon_b.to_string_lossy().to_string(),
@@ -1128,7 +1120,7 @@ mod tests {
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        add_project_with_validated_dir(
+        add_registered(
             "first",
             canonical.clone(),
             canonical.to_string_lossy().to_string(),
@@ -1138,7 +1130,7 @@ mod tests {
         let other_dir = tmp.path().join("other");
         std::fs::create_dir_all(&other_dir).unwrap();
         let canon_other = std::fs::canonicalize(&other_dir).unwrap();
-        add_project_with_validated_dir(
+        add_registered(
             "second",
             canon_other.clone(),
             canon_other.to_string_lossy().to_string(),
@@ -1221,7 +1213,7 @@ mod tests {
         let canonical = std::fs::canonicalize(&pd).unwrap();
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
-        add_project_with_validated_dir(
+        add_registered(
             "real",
             canonical.clone(),
             canonical.to_string_lossy().to_string(),
@@ -1260,7 +1252,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let canonical = std::fs::canonicalize(&dir).unwrap();
 
-        add_project_with_validated_dir(
+        add_registered(
             "fresh",
             canonical.clone(),
             canonical.to_string_lossy().to_string(),
@@ -1311,7 +1303,7 @@ mod tests {
         let third = tmp.path().join("third");
         std::fs::create_dir_all(&third).unwrap();
         let canonical = std::fs::canonicalize(&third).unwrap();
-        add_project_with_validated_dir(
+        add_registered(
             "third",
             canonical.clone(),
             canonical.to_string_lossy().to_string(),
@@ -1335,7 +1327,7 @@ mod tests {
         let canonical = std::fs::canonicalize(&pd).unwrap();
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
-        add_project_with_validated_dir(
+        add_registered(
             "only",
             canonical.clone(),
             canonical.to_string_lossy().to_string(),
@@ -1475,7 +1467,7 @@ mod tests {
             let dir = tmp.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             let canonical = std::fs::canonicalize(&dir).unwrap();
-            add_project_with_validated_dir(
+            add_registered(
                 name,
                 canonical.clone(),
                 canonical.to_string_lossy().to_string(),
@@ -1500,14 +1492,14 @@ mod tests {
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        add_project_with_validated_dir(
+        add_registered(
             "victim",
             canonical.clone(),
             canonical.to_string_lossy().to_string(),
             &data_dir,
         )
         .unwrap();
-        add_project_with_validated_dir(
+        add_registered(
             "keeper",
             canon_other.clone(),
             canon_other.to_string_lossy().to_string(),
@@ -1554,9 +1546,7 @@ mod tests {
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        if let Err(e) =
-            add_project_with_validated_dir("first", canonical.clone(), unc_str.clone(), &data_dir)
-        {
+        if let Err(e) = add_registered("first", canonical.clone(), unc_str.clone(), &data_dir) {
             panic!("first registration must succeed: {e}");
         }
 

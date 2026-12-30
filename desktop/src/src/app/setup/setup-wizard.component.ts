@@ -14,11 +14,11 @@ import { TauriService } from '../services/tauri.service';
 import {
   buildImages,
   checkRuntime,
-  deferContainerStart,
   getPlatform,
   initVm,
   linkCli,
   listProjects,
+  startContainers,
 } from '../services/tauri-commands.generated';
 import {
   ProgressStepsComponent,
@@ -160,7 +160,7 @@ export class SetupWizardComponent {
     {
       id: 'start_containers',
       title: 'start containers',
-      description: 'Deferred until a provider is chosen',
+      description: 'Start the project containers',
       status: 'pending',
     },
     {
@@ -344,8 +344,8 @@ export class SetupWizardComponent {
           this.setStep(3, 'done');
           break;
         case 4:
-          await deferContainerStart(this.tauri, { project: this.projectName() });
-          this.setStep(4, 'done', 'Deferred until a provider is chosen');
+          await startContainers(this.tauri, { project: this.projectName() });
+          this.setStep(4, 'done');
           break;
         case 5:
           this.setStep(5, 'active', 'Linking CLI...');
@@ -371,7 +371,7 @@ export class SetupWizardComponent {
       case 3:
         return 'Building container images for enabled integrations (this may take a few minutes)...';
       case 4:
-        return 'Deferring container start...';
+        return 'Starting containers...';
       case 5:
         return 'Finalizing setup...';
       default:

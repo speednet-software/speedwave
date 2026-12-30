@@ -554,6 +554,8 @@ describe('Slash Popover + Model/Effort Selector', function () {
           timeoutMsg: 'chat tab bar never appeared',
         });
 
+        await waitForReadySession();
+        await startNewConversation();
         const beforePick = await waitForReadySession();
         await selectModel(SONNET_MODEL);
         const afterPick = await waitForReadySession(beforePick);

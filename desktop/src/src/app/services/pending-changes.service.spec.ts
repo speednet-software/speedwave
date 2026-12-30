@@ -14,6 +14,7 @@ function pendingWith(id: string, lastError: string | null = null): PendingChange
     plan: {
       id,
       stack_running: true,
+      provider_pending: false,
       note: null,
       services: [{ service: 'proxy', restart_needed: { reason: 'changed: model' } }],
       changes: [{ service: 'proxy', input: 'model' }],
@@ -161,6 +162,31 @@ describe('PendingChangesService', () => {
       await service.refresh('other');
 
       expect(service.pending()).toBeNull();
+    });
+
+    it('opens the chat that waits for Apply when a read shows the provider applied elsewhere', async () => {
+      projectState.setStatus(projectState.defaultProject() ?? '', 'apply_required');
+      plan = { ...pendingWith('plan-2'), plan: { ...pendingWith('plan-2').plan, changes: [] } };
+
+      await service.refresh();
+
+      expect(projectState.statusOf('test')).toBe('ready');
+    });
+
+    it('keeps the chat locked while a read still lists the provider change', async () => {
+      projectState.setStatus(projectState.defaultProject() ?? '', 'apply_required');
+      plan = {
+        ...pendingWith('plan-2'),
+        plan: {
+          ...pendingWith('plan-2').plan,
+          changes: [{ service: 'claude', input: 'LLM provider' }],
+          provider_pending: true,
+        },
+      };
+
+      await service.refresh();
+
+      expect(projectState.statusOf('test')).toBe('apply_required');
     });
 
     it('ignores a read that finishes after a newer one for the same project', async () => {
@@ -327,12 +353,19 @@ describe('PendingChangesService', () => {
       expect(service.canApply()).toBe(false);
     });
 
-    it('is false while a project switch or an apply runs, or the project is not ready', async () => {
+    it('is true for a running stack with no provider or a provider not applied yet', async () => {
+      await service.refresh();
+
+      projectState.setStatus(projectState.defaultProject() ?? '', 'no_provider');
+      expect(service.canApply()).toBe(true);
+      projectState.setStatus(projectState.defaultProject() ?? '', 'apply_required');
+      expect(service.canApply()).toBe(true);
+    });
+
+    it('is false while the project loads or an apply runs', async () => {
       await service.refresh();
 
       projectState.setStatus(projectState.defaultProject() ?? '', 'loading');
-      expect(service.canApply()).toBe(false);
-      projectState.setStatus(projectState.defaultProject() ?? '', 'no_provider');
       expect(service.canApply()).toBe(false);
       projectState.setStatus(projectState.defaultProject() ?? '', 'auth_required');
       expect(service.canApply()).toBe(true);
