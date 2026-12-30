@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use crate::health;
 use crate::ide_bridges;
@@ -6,6 +7,8 @@ use crate::reconcile::SharedIdeBridge;
 use crate::types::check_project;
 use speedwave_runtime::api::config::SelectedIde;
 use speedwave_runtime::api::settings::{self, MachineSettings};
+
+static SELECTION: Mutex<()> = Mutex::new(());
 
 #[tauri::command]
 pub(crate) fn list_available_ides(project: String) -> Result<Vec<health::DetectedIde>, String> {
@@ -38,7 +41,7 @@ pub(crate) async fn select_ide(
     let bridges = state.inner().clone();
     let owner = project.clone();
     crate::project_cmd::run_in_registered_project(&owner, move || {
-        select_ide_held(&bridges, &project, ide_name, port, take_over)
+        one_selection_at_a_time(|| select_ide_held(&bridges, &project, ide_name, port, take_over))
     })
     .await?
 }
@@ -59,9 +62,14 @@ pub(crate) async fn disconnect_ide(
     let bridges = state.inner().clone();
     let owner = project.clone();
     crate::project_cmd::run_in_registered_project(&owner, move || {
-        disconnect_ide_held(&bridges, &project)
+        one_selection_at_a_time(|| disconnect_ide_held(&bridges, &project))
     })
     .await?
+}
+
+fn one_selection_at_a_time<T>(change: impl FnOnce() -> T) -> T {
+    let _held = SELECTION.lock().unwrap_or_else(PoisonError::into_inner);
+    change()
 }
 
 fn select_ide_held(
@@ -309,6 +317,47 @@ mod tests {
         assert_eq!(released, Ok(None));
         assert_eq!(stored(tmp.path(), "resql"), Some(ide(53218)));
         assert_eq!(stored(tmp.path(), "beta"), Some(ide(63342)));
+    }
+
+    #[test]
+    fn two_projects_selecting_the_same_free_port_at_once_leave_it_with_one_of_them() {
+        let (tmp, machine) = two_projects();
+
+        for _ in 0..40 {
+            for project in ["resql", "beta"] {
+                store_selection_in(tmp.path(), project, None).unwrap();
+            }
+            let barrier = std::sync::Barrier::new(2);
+            let results = std::thread::scope(|scope| {
+                let attempts = ["resql", "beta"].map(|project| {
+                    let (barrier, machine, data_dir) = (&barrier, &machine, tmp.path());
+                    scope.spawn(move || {
+                        barrier.wait();
+                        one_selection_at_a_time(|| {
+                            select_ide_in(data_dir, machine, project, ide(63342), false)
+                        })
+                    })
+                });
+                attempts.map(|attempt| attempt.join().unwrap())
+            });
+
+            let holders = ["resql", "beta"]
+                .iter()
+                .filter(|project| stored(tmp.path(), project) == Some(ide(63342)))
+                .count();
+            assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+            assert_eq!(holders, 1);
+        }
+    }
+
+    #[test]
+    fn a_selection_follows_one_that_panicked() {
+        let panicked = std::panic::catch_unwind(|| {
+            one_selection_at_a_time(|| panic!("selection panicked"));
+        });
+
+        assert!(panicked.is_err());
+        assert_eq!(one_selection_at_a_time(|| 7), 7);
     }
 
     #[test]
