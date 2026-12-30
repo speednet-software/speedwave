@@ -802,7 +802,7 @@ check-unused: check-tauri-commands check-e2e-types $(ROOT_NPM_INSTALL) $(MCP_NPM
 	shellcheck=$$(scripts/install-shellcheck.sh) && git ls-files '*.sh' | xargs "$$shellcheck" --include=SC2329,SC2034
 
 check-workflows:
-	$$(scripts/install-zizmor.sh) --offline .github/workflows .github/actions
+	zizmor=$$(scripts/install-zizmor.sh) && "$$zizmor" --offline .github/workflows .github/actions
 
 check-unused-swift:
 	@if [ "$$(uname)" != "Darwin" ]; then \

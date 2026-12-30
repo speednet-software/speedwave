@@ -26,7 +26,7 @@ esac
 
 [ -f "$VERSIONS_FILE" ] || fail "versions file not found: $VERSIONS_FILE"
 version="$(pinned ZIZMOR_VERSION)"
-checksum_key="ZIZMOR_SHA256_$(echo "$platform" | tr 'a-z-' 'A-Z_')"
+checksum_key="ZIZMOR_SHA256_$(echo "$platform" | tr '[:lower:]-' '[:upper:]_')"
 expected="$(pinned "$checksum_key")"
 [ -n "$version" ] || fail "ZIZMOR_VERSION is not set in $VERSIONS_FILE"
 [ -n "$expected" ] || fail "$checksum_key is not set in $VERSIONS_FILE"
