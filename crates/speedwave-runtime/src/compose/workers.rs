@@ -13,11 +13,6 @@ use speedwave_secret_store::SecretStore;
 use std::collections::BTreeMap;
 
 const BEARER_PURPOSE: &str = "bearer";
-pub(super) const DIGEST_PURPOSE: &str = "digest";
-
-pub(super) fn is_write_in_progress(name: &std::ffi::OsStr) -> bool {
-    name.to_string_lossy().contains(".tmp.")
-}
 
 pub(super) fn collect_plugin_bearers(
     store: &SecretStore,

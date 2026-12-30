@@ -11,6 +11,8 @@ use speedwave_secret_store::{SecretName, SecretStore};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+pub(super) const DIGEST_PURPOSE: &str = "digest";
+
 #[derive(Clone, Copy)]
 pub(super) struct Request<'a> {
     pub(super) data_dir: &'a Path,
@@ -124,7 +126,7 @@ pub(super) fn collect(request: Request<'_>) -> anyhow::Result<ComposeInputs<'_>>
 
 pub(super) fn salt(store: &SecretStore, project: &str) -> anyhow::Result<String> {
     Ok(store
-        .derive_existing_token(workers::DIGEST_PURPOSE, project, "fingerprint")?
+        .derive_existing_token(DIGEST_PURPOSE, project, "fingerprint")?
         .map(|token| token.to_string())
         .unwrap_or_default())
 }

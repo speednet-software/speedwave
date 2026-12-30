@@ -314,7 +314,7 @@ fn regular_files_in(dir: &Path, excluded: &[&str]) -> anyhow::Result<Vec<SecretF
             log::warn!("skipping a non-UTF-8 file name in a secrets source directory");
             continue;
         };
-        if excluded.contains(&name) || workers::is_write_in_progress(&file_name) {
+        if excluded.contains(&name) || is_write_in_progress(&file_name) {
             continue;
         }
         if !entry.file_type()?.is_file() {
@@ -330,4 +330,8 @@ fn regular_files_in(dir: &Path, excluded: &[&str]) -> anyhow::Result<Vec<SecretF
     }
     files.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(files)
+}
+
+fn is_write_in_progress(name: &std::ffi::OsStr) -> bool {
+    name.to_string_lossy().contains(".tmp.")
 }

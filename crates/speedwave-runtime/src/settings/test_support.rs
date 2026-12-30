@@ -129,10 +129,10 @@ impl Fixture {
         compose::compose_output_path_in(self.data.path(), &self.project).unwrap()
     }
 
-    pub(super) fn write_credential(&self, service: &str, field: &str, value: &str) {
-        let dir = compose::resolve_tokens_dir_in(self.data.path(), &self.project).join(service);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(field), value).unwrap();
+    pub(super) fn rebuild_image(&mut self, image: &str) {
+        self.bundle
+            .image_hashes
+            .insert(image.to_string(), "bundle-b".to_string());
     }
 
     pub(super) fn computed(&self) -> Computed {
