@@ -46,7 +46,10 @@ describe('Project Management', function () {
       this.timeout(15_000);
 
       const item = await $('[data-testid="project-list-item-e2e-test"]');
-      expect(await item.isExisting()).toBe(true);
+      await item.waitForExist({
+        timeout: 10_000,
+        timeoutMsg: 'project-list rendered without the e2e-test item',
+      });
     });
 
     it('should open the create-project modal when clicking Add project', async function () {
@@ -238,8 +241,7 @@ describe('Project Management', function () {
       await (await modal.$('[data-testid="create-project-name"]')).setValue(THIRD_PROJECT_NAME);
       await (await modal.$('[data-testid="create-project-submit"]')).click();
       await browser.waitUntil(
-        async () =>
-          (await defaultProjectSlug()) === THIRD_PROJECT_NAME && !(await modal.isExisting()),
+        async () => (await projectRegistered(THIRD_PROJECT_NAME)) && !(await modal.isExisting()),
         {
           timeout: 150_000,
           timeoutMsg: 'add_project for the disposable project did not complete',
