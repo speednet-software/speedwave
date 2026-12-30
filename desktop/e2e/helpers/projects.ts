@@ -2,8 +2,9 @@
  * Helpers for project state introspection inside the running webview.
  */
 
+import { waitForHealthy } from './health';
 import { waitForShellReady } from './shell';
-import { invokeOr } from './tauri-invoke';
+import { invokeCommand, invokeOr } from './tauri-invoke';
 
 export async function projectRegistered(slug: string): Promise<boolean> {
   const projects = await invokeOr<{ projects: Array<{ name: string }> } | null>(
@@ -49,4 +50,22 @@ export async function defaultProjectSlug(): Promise<string | null> {
 /** Reads whether a project's containers are running, via the Tauri command. */
 export async function containersRunning(project: string): Promise<boolean> {
   return invokeOr<boolean>(false, 'check_containers_running', { project });
+}
+
+export async function ensureProjectRunning(
+  project: string,
+  startTimeoutMs = 150_000
+): Promise<void> {
+  if (!(await containersRunning(project))) {
+    const { script } = await browser.getTimeouts();
+    await browser.setTimeout({ script: startTimeoutMs });
+    try {
+      const started = await invokeCommand<null>('start_containers', { project });
+      if (!started.ok)
+        throw new Error(`start_containers failed for '${project}': ${started.reason}`);
+    } finally {
+      await browser.setTimeout({ script });
+    }
+  }
+  await waitForHealthy(project);
 }

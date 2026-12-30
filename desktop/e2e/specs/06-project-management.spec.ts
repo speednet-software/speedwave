@@ -126,9 +126,10 @@ describe('Project Management', function () {
       );
     });
 
-    it('leaves the new no-provider project without running containers', async function () {
-      this.timeout(30_000);
-      expect(await containersRunning(SECOND_PROJECT_NAME)).toBe(false);
+    it('starts the containers of the new no-provider project (its tab opened)', async function () {
+      this.timeout(180_000);
+      await waitForHealthy(SECOND_PROJECT_NAME);
+      expect(await containersRunning(SECOND_PROJECT_NAME)).toBe(true);
     });
   });
 

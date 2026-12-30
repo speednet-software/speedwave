@@ -15,7 +15,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { makeDefaultProject, defaultProjectSlug, containersRunning } from '../helpers/projects';
+import {
+  makeDefaultProject,
+  defaultProjectSlug,
+  containersRunning,
+  ensureProjectRunning,
+} from '../helpers/projects';
 import { openLlmSettings } from '../helpers/llm';
 
 const NO_LLM_PROJECT = 'e2e-second';
@@ -33,10 +38,11 @@ function cliPath(): string {
 
 describe('Anthropic OAuth Login (no-provider first start)', function () {
   before(async function () {
-    this.timeout(180_000);
+    this.timeout(480_000);
     if ((await defaultProjectSlug()) !== NO_LLM_PROJECT) {
       await makeDefaultProject(NO_LLM_PROJECT);
     }
+    await ensureProjectRunning(NO_LLM_PROJECT);
   });
 
   it('renders the OAuth terminal card before any provider is saved', async function () {

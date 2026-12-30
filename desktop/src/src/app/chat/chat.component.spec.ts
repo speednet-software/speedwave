@@ -174,11 +174,23 @@ describe('ChatComponent', () => {
 
       const view = fixture.nativeElement.querySelector('[data-testid="chat-view-apply-required"]');
       expect(view).toBeTruthy();
-      expect(view.textContent).toContain('Apply the changes in the bar to start chatting');
+      expect(view.textContent).toContain(
+        "Open the project's settings and apply the changes to start chatting"
+      );
       expect(
         fixture.nativeElement.querySelector('[data-testid="chat-view-no-provider"]')
       ).toBeNull();
       expect(fixture.nativeElement.querySelector('app-composer')).toBeNull();
+    });
+
+    it('links the apply-the-changes surface to the LLM settings of the tab project', async () => {
+      setProject('test');
+      await chatState.openTab('acme');
+      projectState.setStatus('acme', 'apply_required');
+      fixture.detectChanges();
+
+      const view = fixture.nativeElement.querySelector('[data-testid="chat-view-apply-required"]');
+      expect(view.querySelector('a').getAttribute('href')).toBe('/projects/acme/llm');
     });
 
     it('renders the choose-a-provider surface when status is no_provider', async () => {

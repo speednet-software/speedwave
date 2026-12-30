@@ -10,6 +10,7 @@ import { MockTauriService } from '../testing/mock-tauri.service';
 import type { SystemHealthReport } from '../models/health';
 import { makeMockLogger } from '../testing/mock-logger';
 import { makeProject, makeService, makeSystemHealth } from '../testing/health-report';
+import { SETTLED_PENDING_CHANGES } from '../testing/pending-changes';
 
 describe('SystemHealthService', () => {
   let service: SystemHealthService;
@@ -222,6 +223,7 @@ describe('SystemHealthService', () => {
         mockTauri.invokeHandler = async (cmd: string) => {
           if (cmd === 'get_system_health') return makeSystemHealth();
           if (cmd === 'check_containers_running') return true;
+          if (cmd === 'get_pending_changes') return SETTLED_PENDING_CHANGES;
           return cmd === 'get_auth_status' ? { status: 'ready' } : undefined;
         };
         projectState.markStopped('test');

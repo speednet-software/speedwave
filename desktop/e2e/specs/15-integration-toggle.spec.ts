@@ -9,7 +9,12 @@
  * All assertions use data-testid attributes, never UX-volatile text.
  */
 
-import { makeDefaultProject, defaultProjectSlug, containersRunning } from '../helpers/projects';
+import {
+  makeDefaultProject,
+  defaultProjectSlug,
+  containersRunning,
+  ensureProjectRunning,
+} from '../helpers/projects';
 import { applyPendingChangesAndWait, RESTART_WAIT_MS } from '../helpers/shell';
 import { openIntegrations, toggleIntegration, rowStatus } from '../helpers/llm';
 
@@ -20,10 +25,11 @@ const SERVICE = 'context7';
 describe('Integration Toggle', function () {
   describe('no-provider project starts its stack', function () {
     before(async function () {
-      this.timeout(180_000);
+      this.timeout(480_000);
       if ((await defaultProjectSlug()) !== NO_LLM_PROJECT) {
         await makeDefaultProject(NO_LLM_PROJECT);
       }
+      await ensureProjectRunning(NO_LLM_PROJECT);
       await openIntegrations();
     });
 

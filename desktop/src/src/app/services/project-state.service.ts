@@ -379,7 +379,8 @@ export class ProjectStateService {
    */
   async applyAuthStatus(project: string, auth: AuthStatusResponse): Promise<void> {
     const current = this.statusOf(project);
-    if (auth.oauth_sign_in === 'saved_unverified' || current === 'stopped') return;
+    const neverStarted = !this.starts().has(project);
+    if (auth.oauth_sign_in === 'saved_unverified' || current === 'stopped' || neverStarted) return;
     const next = authStatusToProjectStatus(auth);
     if (next === 'ready') {
       if (RECOVERABLE.includes(current)) await this.settle(project, auth);
@@ -541,6 +542,7 @@ export class ProjectStateService {
    * @param project - The project name.
    */
   async retryAuth(project: string): Promise<void> {
+    const stamp = this.statusStamp(project);
     let outcome: ProviderOutcome;
     try {
       const auth = await getAuthStatus<AuthStatusResponse>(this.tauri, { project });
@@ -550,7 +552,7 @@ export class ProjectStateService {
       outcome = failedOutcome(err);
       this.log.error(`[ProjectStateService] retryAuth check failed: ${outcome.failure}`);
     }
-    this.commitProvider(project, outcome, true);
+    if (stamp === this.statusStamp(project)) this.commitProvider(project, outcome, true);
   }
 
   /**

@@ -535,6 +535,28 @@ describe('ProjectStateService', () => {
       expect(service.statusOf('other')).toBe('ready');
     });
 
+    it('ensureStarted starts a project whose auth status the settings read first', async () => {
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) =>
+        cmd === 'check_containers_running' && args?.['project'] === 'other'
+          ? false
+          : handler(cmd, args);
+      await service.init();
+      await service.applyAuthStatus('other', {
+        status: 'no_provider',
+        api_key_configured: false,
+        oauth_authenticated: false,
+        needs_anthropic_auth: true,
+        provider_configured: false,
+      });
+      const invoked = vi.spyOn(mockTauri, 'invoke');
+
+      await service.ensureStarted('other');
+
+      expect(invoked).toHaveBeenCalledWith('start_containers', { project: 'other' });
+      expect(service.statusOf('other')).toBe('ready');
+    });
+
     it('ensureStarted records a failed start for that project and leaves the others alone', async () => {
       const handler = mockTauri.invokeHandler;
       mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
@@ -1361,6 +1383,30 @@ describe('ProjectStateService', () => {
 
         expect(service.status()).toBe('no_provider');
       });
+
+      it('drops the result when a logout lands during the check', async () => {
+        const base = mockTauri.invokeHandler;
+        mockTauri.invokeHandler = async (cmd: string, args) =>
+          cmd === 'get_pending_changes' ? pendingChanges : base(cmd, args);
+        const readyCb = vi.fn();
+        service.onProjectReady(readyCb);
+
+        const retry = service.retryAuth('signed-out');
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        service.forceUnconfigured('signed-out');
+        releaseAuthCheck({
+          auth: {
+            api_key_configured: true,
+            oauth_authenticated: false,
+            needs_anthropic_auth: true,
+            provider_configured: true,
+          },
+        });
+        await retry;
+
+        expect(service.status()).toBe('no_provider');
+        expect(readyCb).not.toHaveBeenCalled();
+      });
     });
 
     it('applyAuthStatus sets ready when auth is valid', async () => {
@@ -1776,7 +1822,7 @@ describe('ProjectStateService', () => {
 
         expect(service.status()).toBe('error');
         expect(service.error).toBe('settings unreadable');
-        expect(failedCb).toHaveBeenCalledWith('settings unreadable');
+        expect(failedCb).toHaveBeenCalledWith('settings unreadable', 'test');
       });
 
       it('turns a failed pending changes read at startup into an error', async () => {
@@ -1893,6 +1939,21 @@ describe('ProjectStateService', () => {
           await pending;
 
           expect(service.status()).toBe('no_provider');
+        });
+
+        it('keeps a result when the newer status write is on another project', async () => {
+          const gate = createDeferred<PendingChanges>();
+          const base = mockTauri.invokeHandler;
+          mockTauri.invokeHandler = async (cmd: string, args) =>
+            cmd === 'get_pending_changes' ? gate.promise : base(cmd, args);
+
+          const pending = service.refreshReadiness('test');
+          service.forceUnconfigured('other');
+          gate.resolve(planOf(true, true));
+          await pending;
+
+          expect(service.status()).toBe('apply_required');
+          expect(service.statusOf('other')).toBe('no_provider');
         });
       });
 
