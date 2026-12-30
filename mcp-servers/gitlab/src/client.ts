@@ -55,6 +55,13 @@ export type PublishDraftNotesInput = {
   reviewer_state?: 'reviewed' | 'requested_changes';
 };
 
+export const GITLAB_CREDENTIALS: CredentialFields = {
+  required: ['token'],
+  optional: ['host_url'],
+};
+
+const DEFAULT_GITLAB_HOST = 'https://gitlab.com';
+
 /** Max jobs fetched in one page for a pipeline's job list (`listArtifacts`, `showPipeline`). */
 const JOB_LIST_PAGE_CAP = 100;
 
@@ -167,6 +174,15 @@ export interface GitLabCommit {
   author_name: string;
   author_email: string;
   created_at: string;
+}
+
+/**
+ * Builds the GitLab client from the credential files.
+ * @param credentials - Values read for {@link GITLAB_CREDENTIALS}
+ */
+export function createGitLabClient(credentials: Credentials): GitLabClient {
+  const host = credentials.host_url || process.env.GITLAB_URL || DEFAULT_GITLAB_HOST;
+  return new GitLabClient({ token: credentials.token, host });
 }
 
 /**
@@ -1707,20 +1723,4 @@ export class GitLabClient {
       description: options.description,
     });
   }
-}
-
-export const GITLAB_CREDENTIALS: CredentialFields = {
-  required: ['token'],
-  optional: ['host_url'],
-};
-
-const DEFAULT_GITLAB_HOST = 'https://gitlab.com';
-
-/**
- * Builds the GitLab client from the credential files.
- * @param credentials - Values read for {@link GITLAB_CREDENTIALS}
- */
-export function createGitLabClient(credentials: Credentials): GitLabClient {
-  const host = credentials.host_url ?? process.env.GITLAB_URL ?? DEFAULT_GITLAB_HOST;
-  return new GitLabClient({ token: credentials.token, host });
 }

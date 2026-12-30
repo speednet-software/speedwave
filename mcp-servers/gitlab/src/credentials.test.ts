@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createClientGetter, notConfiguredMessage } from '@speedwave/mcp-shared';
+import { bootWorker, notConfiguredMessage } from '@speedwave/mcp-shared';
 import type { ToolDefinition } from '@speedwave/mcp-shared';
 
 vi.mock('@gitbeaker/rest', () => {
@@ -45,14 +45,29 @@ describe('GitLab worker credentials', () => {
     }
   }
 
+  let booted: ToolDefinition[] = [];
+
+  beforeAll(async () => {
+    vi.stubEnv('PORT', '0');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await bootWorker({
+      serverName: 'mcp-gitlab-credentials-test',
+      version: '0.0.0',
+      displayName: 'GitLab',
+      credentials: GITLAB_CREDENTIALS,
+      makeClient: createGitLabClient,
+      makeTools: (getClient) => {
+        booted = createToolDefinitions(getClient);
+        return booted;
+      },
+    });
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
   function tools(): ToolDefinition[] {
-    return createToolDefinitions(
-      createClientGetter({
-        displayName: 'GitLab',
-        fields: GITLAB_CREDENTIALS,
-        makeClient: createGitLabClient,
-      })
-    );
+    return booted;
   }
 
   async function currentIdentity(all: ToolDefinition[]): Promise<string> {
@@ -85,13 +100,20 @@ describe('GitLab worker credentials', () => {
   });
 
   it('falls back to GITLAB_URL when host_url is absent and to gitlab.com when both are', async () => {
-    writeFileSync(join(dir, 'token'), 't');
+    writeFileSync(join(dir, 'token'), 'one');
     process.env.GITLAB_URL = 'https://env.example.com';
     const fromEnv = await currentIdentity(tools());
+    writeFileSync(join(dir, 'token'), 'two');
     delete process.env.GITLAB_URL;
     const fromDefault = await currentIdentity(tools());
-    expect(fromEnv).toBe('t@https://env.example.com');
-    expect(fromDefault).toBe('t@https://gitlab.com');
+    expect(fromEnv).toBe('one@https://env.example.com');
+    expect(fromDefault).toBe('two@https://gitlab.com');
+  });
+
+  it('falls through to gitlab.com when GITLAB_URL is empty', async () => {
+    writeFileSync(join(dir, 'token'), 't');
+    process.env.GITLAB_URL = '';
+    expect(await currentIdentity(tools())).toBe('t@https://gitlab.com');
   });
 
   it('works after the token file is written to a worker started without it', async () => {
