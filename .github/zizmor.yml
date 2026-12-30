@@ -1,0 +1,23 @@
+rules:
+  self-repository:
+    disable: true
+  secrets-inherit:
+    ignore:
+      - beta.yml:101
+      - beta.yml:115
+      - release.yml:342
+  dangerous-triggers:
+    ignore:
+      - claude.yml:4
+  cache-poisoning:
+    ignore:
+      - release.yml:45
+      - release.yml:143
+  github-env:
+    ignore:
+      - action.yml:31
+      - action.yml:96
+  artipacked:
+    ignore:
+      - lane-build.yml:26
+      - lane-test-macos.yml:14

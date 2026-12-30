@@ -9,12 +9,14 @@ runs:
   steps:
     - name: Download Lima for bundling
       shell: bash
+      env:
+        INPUT_ARCH: ${{ inputs.arch }}
       run: |
         # Read version from SSOT
         LIMA_VERSION=$(cat .lima-version)
 
         # Lima uses "arm64" in asset names (not "aarch64")
-        ARCH="${{ inputs.arch }}"
+        ARCH="$INPUT_ARCH"
         [ "$ARCH" = "aarch64" ] && ARCH="arm64"
         LIMA_ARCH="Darwin-${ARCH}"
         TARBALL="lima-${LIMA_VERSION}-${LIMA_ARCH}.tar.gz"
