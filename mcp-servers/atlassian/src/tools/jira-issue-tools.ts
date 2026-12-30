@@ -926,16 +926,13 @@ async function typeChangeNote(
   issue: string,
   type: string
 ): Promise<string | undefined> {
-  let note: string | undefined;
-  try {
-    const { status } = await issues.get(issue);
-    note = status
-      ? ` ${issue} has status "${status}" and the requested type is "${type}".`
-      : undefined;
-  } catch {
-    note = undefined;
-  }
-  return note;
+  const status = await issues
+    .get(issue)
+    .then((current) => current.status)
+    .catch(() => undefined);
+  return status
+    ? ` ${issue} has status "${status}" and the requested type is "${type}".`
+    : undefined;
 }
 
 function translateWriteRejection(error: unknown, context: WriteContext) {

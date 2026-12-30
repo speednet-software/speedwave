@@ -14,13 +14,7 @@ export type CredentialsRead =
   | { readonly configured: true; readonly values: Credentials }
   | { readonly configured: false; readonly missing: readonly string[] };
 
-/** A credential file exists but cannot be read; names the field, never the value. */
-export class CredentialsReadError extends Error {
-  /**
-   * Names the unreadable file.
-   * @param field - File name that could not be read
-   * @param cause - The underlying read error
-   */
+class CredentialsReadError extends Error {
   constructor(
     readonly field: string,
     cause: unknown

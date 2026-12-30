@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readCredentials, CredentialsReadError } from './credentials.js';
+import { readCredentials } from './credentials.js';
 
 describe('readCredentials', () => {
   let dir: string;
@@ -75,26 +75,27 @@ describe('readCredentials', () => {
     expect(result).toEqual({ configured: true, values: { token: 'elsewhere' } });
   });
 
-  it('throws CredentialsReadError for a read error on a required field', async () => {
+  it('throws a read error for a read error on a required field', async () => {
     mkdirSync(join(dir, 'token'));
-    await expect(readCredentials({ required: ['token'] })).rejects.toBeInstanceOf(
-      CredentialsReadError
-    );
+    await expect(readCredentials({ required: ['token'] })).rejects.toMatchObject({
+      name: 'CredentialsReadError',
+      field: 'token',
+    });
   });
 
-  it('throws CredentialsReadError for a read error on an optional field', async () => {
+  it('throws a read error for a read error on an optional field', async () => {
     mkdirSync(join(dir, 'host_url'));
-    await expect(readCredentials({ required: [], optional: ['host_url'] })).rejects.toBeInstanceOf(
-      CredentialsReadError
-    );
+    await expect(readCredentials({ required: [], optional: ['host_url'] })).rejects.toMatchObject({
+      name: 'CredentialsReadError',
+      field: 'host_url',
+    });
   });
 
   it('names the field and not the directory in the read error', async () => {
     mkdirSync(join(dir, 'token'));
     const error = await readCredentials({ required: ['token'] }).catch((e: unknown) => e);
-    expect((error as CredentialsReadError).field).toBe('token');
-    expect((error as CredentialsReadError).message).toContain("'token'");
-    expect((error as CredentialsReadError).message).not.toContain(dir);
+    expect((error as Error).message).toContain("'token'");
+    expect((error as Error).message).not.toContain(dir);
   });
 
   it('never logs values', async () => {

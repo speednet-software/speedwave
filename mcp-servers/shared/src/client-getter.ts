@@ -4,8 +4,7 @@ import { readCredentials, type CredentialFields, type Credentials } from './cred
 /** Returns the client built from the credential files as they are now. */
 export type GetClient<C> = () => Promise<C>;
 
-/** Options for {@link createClientGetter}. */
-export interface ClientGetterOptions<C> {
+interface ClientGetterOptions<C> {
   displayName: string;
   fields: CredentialFields;
   makeClient: (credentials: Credentials) => C;
