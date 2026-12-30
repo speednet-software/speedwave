@@ -106,7 +106,16 @@ pub(crate) fn apply_to_stack(
     intent: settings::Intent,
     stop: settings::Stop,
 ) -> Result<(), settings::ApplyError> {
-    apply_to_stack_holding(rt, project, intent, stop, hold_project_for_apply)
+    let input = settings::ApplyInput::new(intent.clone()).stopping(stop);
+    apply_holding(
+        rt,
+        project,
+        &intent,
+        hold_project_for_apply,
+        prepare_for_apply,
+        start_stack_bridges,
+        || apply_prepared(rt, project, input).map(|_| ()),
+    )
 }
 
 pub(crate) fn apply_converging(
@@ -114,42 +123,35 @@ pub(crate) fn apply_converging(
     project: &str,
     expected: Option<settings::PlanId>,
 ) -> Result<settings::Applied, settings::ApplyError> {
-    apply_converging_holding(rt, project, expected, hold_project_for_apply)
-}
-
-fn apply_to_stack_holding<G>(
-    rt: &speedwave_runtime::api::runtime::LockedRuntime,
-    project: &str,
-    intent: settings::Intent,
-    stop: settings::Stop,
-    hold: impl FnOnce(&str) -> Result<G, String>,
-) -> Result<(), settings::ApplyError> {
-    let _held = hold(project).map_err(prepare_error)?;
-    prepare_for_apply(project).map_err(prepare_error)?;
-    start_bridges_with_stack(rt, project, &intent, start_stack_bridges);
-    apply_prepared(
-        rt,
-        project,
-        settings::ApplyInput::new(intent).stopping(stop),
-    )
-    .map(|_| ())
-}
-
-fn apply_converging_holding<G>(
-    rt: &speedwave_runtime::api::runtime::LockedRuntime,
-    project: &str,
-    expected: Option<settings::PlanId>,
-    hold: impl FnOnce(&str) -> Result<G, String>,
-) -> Result<settings::Applied, settings::ApplyError> {
-    let _held = hold(project).map_err(prepare_error)?;
-    prepare_running_stack(project);
     let intent = settings::Intent::Converge;
-    start_bridges_with_stack(rt, project, &intent, start_stack_bridges);
-    apply_prepared(
+    let input = settings::ApplyInput::new(intent.clone()).expecting(expected);
+    apply_holding(
         rt,
         project,
-        settings::ApplyInput::new(intent).expecting(expected),
+        &intent,
+        hold_project_for_apply,
+        |project| {
+            prepare_running_stack(project);
+            Ok(())
+        },
+        start_stack_bridges,
+        || apply_prepared(rt, project, input),
     )
+}
+
+fn apply_holding<G, T>(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    intent: &settings::Intent,
+    hold: impl FnOnce(&str) -> Result<G, String>,
+    prepare: impl FnOnce(&str) -> Result<(), String>,
+    start_bridges: impl FnOnce(&str),
+    apply: impl FnOnce() -> Result<T, settings::ApplyError>,
+) -> Result<T, settings::ApplyError> {
+    let _held = hold(project).map_err(prepare_error)?;
+    prepare(project).map_err(prepare_error)?;
+    start_bridges_with_stack(rt, project, intent, start_bridges);
+    apply()
 }
 
 fn start_bridges_with_stack(
@@ -4278,34 +4280,100 @@ mod tests {
         assert!(!handles.was_recreated());
     }
 
+    fn steps_of_an_apply(
+        rt: &speedwave_runtime::api::runtime::LockedRuntime,
+        intent: settings::Intent,
+        hold: fn(&str) -> Result<(), String>,
+        prepare: fn(&str) -> Result<(), String>,
+    ) -> (Vec<&'static str>, Result<(), settings::ApplyError>) {
+        let steps = RefCell::new(Vec::new());
+        let applied = apply_holding(
+            rt,
+            "alpha",
+            &intent,
+            |project| {
+                steps.borrow_mut().push("hold");
+                hold(project)
+            },
+            |project| {
+                steps.borrow_mut().push("prepare");
+                prepare(project)
+            },
+            |_| steps.borrow_mut().push("bridges"),
+            || {
+                steps.borrow_mut().push("apply");
+                Ok(())
+            },
+        );
+        (steps.into_inner(), applied)
+    }
+
     #[test]
-    fn a_stack_apply_is_refused_while_a_project_change_runs() {
+    fn an_apply_is_refused_while_a_project_change_runs() {
         let (rt, handles) = MockRuntimeBuilder::new().build();
 
-        let started = apply_to_stack_holding(
-            &rt,
-            "alpha",
-            settings::Intent::Start,
-            settings::Stop::Never,
-            change_in_progress,
-        )
-        .unwrap_err();
-        let converged =
-            apply_converging_holding(&rt, "alpha", None, change_in_progress).unwrap_err();
+        let (steps, refused) =
+            steps_of_an_apply(&rt, settings::Intent::Start, change_in_progress, ok_check);
 
+        let refused = refused.unwrap_err();
         assert!(
-            started
+            refused
                 .to_string()
                 .contains("project change is in progress"),
-            "{started}"
+            "{refused}"
         );
-        assert!(
-            converged
-                .to_string()
-                .contains("project change is in progress"),
-            "{converged}"
-        );
+        assert_eq!(steps, vec!["hold"]);
         assert!(handles.down_projects().is_empty());
+    }
+
+    #[test]
+    fn an_apply_that_cannot_be_prepared_starts_no_bridge_and_applies_nothing() {
+        let (rt, _handles) = MockRuntimeBuilder::new().build();
+
+        let (steps, refused) = steps_of_an_apply(&rt, settings::Intent::Start, ok_check, |_| {
+            Err("the secret store has no key".to_string())
+        });
+
+        let refused = refused.unwrap_err();
+        assert!(refused.to_string().contains("no key"), "{refused}");
+        assert_eq!(steps, vec!["hold", "prepare"]);
+    }
+
+    #[test]
+    fn an_apply_that_starts_a_stack_starts_its_bridges_while_it_holds_the_project() {
+        let (steps, applied) = steps_of_an_apply(
+            &stopped_stack(),
+            settings::Intent::Start,
+            ok_check,
+            ok_check,
+        );
+
+        assert!(applied.is_ok());
+        assert_eq!(steps, vec!["hold", "prepare", "bridges", "apply"]);
+    }
+
+    #[test]
+    fn a_converge_of_a_running_stack_starts_its_bridges_while_it_holds_the_project() {
+        let (rt, _handles) = MockRuntimeBuilder::new().build();
+
+        let (steps, applied) =
+            steps_of_an_apply(&rt, settings::Intent::Converge, ok_check, ok_check);
+
+        assert!(applied.is_ok());
+        assert_eq!(steps, vec!["hold", "prepare", "bridges", "apply"]);
+    }
+
+    #[test]
+    fn a_converge_of_a_stopped_stack_applies_without_starting_a_bridge() {
+        let (steps, applied) = steps_of_an_apply(
+            &stopped_stack(),
+            settings::Intent::Converge,
+            ok_check,
+            ok_check,
+        );
+
+        assert!(applied.is_ok());
+        assert_eq!(steps, vec!["hold", "prepare", "apply"]);
     }
 
     fn projects_whose_bridges_start(
