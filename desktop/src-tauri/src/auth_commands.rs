@@ -218,15 +218,6 @@ fn migrated_llm_for(
     llm
 }
 
-pub(crate) fn project_llm_configured_in(
-    data_dir: &std::path::Path,
-    project_settings: &ProjectSettings,
-    project: &str,
-) -> bool {
-    let evidence = speedwave_runtime::api::config::AnthropicEvidence::detect_in(data_dir, project);
-    !migrated_llm_for(project_settings, evidence).is_unconfigured()
-}
-
 pub(crate) fn oauth_sign_in_from(
     needs_anthropic_auth: bool,
     verdict: Option<bool>,
@@ -783,20 +774,16 @@ mod tests {
             ..Default::default()
         };
         let data_dir = tempfile::tempdir().unwrap();
-        assert!(project_llm_configured_in(
-            data_dir.path(),
-            &user_config,
-            "proj"
-        ));
+        let evidence =
+            speedwave_runtime::api::config::AnthropicEvidence::detect_in(data_dir.path(), "proj");
+        assert!(!migrated_llm_for(&user_config, evidence).is_unconfigured());
         let policy = crate::llm_cmd::test_support::llm_egress_policy();
 
         speedwave_runtime::api::llm_policy::restrict_settings(&mut user_config, &policy);
 
-        assert!(!project_llm_configured_in(
-            data_dir.path(),
-            &user_config,
-            "proj"
-        ));
+        let evidence =
+            speedwave_runtime::api::config::AnthropicEvidence::detect_in(data_dir.path(), "proj");
+        assert!(migrated_llm_for(&user_config, evidence).is_unconfigured());
     }
 
     #[test]

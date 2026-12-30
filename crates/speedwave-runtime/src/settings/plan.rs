@@ -60,6 +60,8 @@ pub struct Plan {
     pub services: Vec<ServicePlan>,
     /// Every changed input.
     pub changes: Vec<Change>,
+    /// Whether the running claude still lacks the LLM provider of the settings.
+    pub provider_pending: bool,
 }
 
 impl Plan {
@@ -198,12 +200,17 @@ impl Computed {
             .iter()
             .any(|plan| plan.restart_needed.is_some());
         let note = (waiting && !stack_running).then(|| NEXT_START.to_string());
+        let provider_pending = self
+            .changes
+            .iter()
+            .any(|change| crate::compose::is_claude_provider_input(&change.service, &change.input));
         Plan {
             id: self.id,
             stack_running,
             note,
             services: self.services,
             changes: self.changes,
+            provider_pending,
         }
     }
 }
@@ -496,6 +503,7 @@ mod tests {
             note: None,
             services,
             changes,
+            provider_pending: false,
         }
     }
 
@@ -610,6 +618,37 @@ mod tests {
         fn runs(&self, _project: &str) -> bool {
             self.0
         }
+    }
+
+    #[test]
+    fn a_changed_llm_provider_of_claude_is_pending() {
+        let before = prints(&[
+            ("claude", &[("LLM provider", "1")]),
+            ("proxy", &[("LLM provider keys", "1")]),
+        ]);
+        let after = prints(&[
+            ("claude", &[("LLM provider", "2")]),
+            ("proxy", &[("LLM provider keys", "2")]),
+        ]);
+
+        assert!(build(&after, Some(&before), true).provider_pending);
+    }
+
+    #[test]
+    fn a_git_host_change_of_claude_and_proxy_is_not_a_pending_provider() {
+        let before = prints(&[
+            ("claude", &[("git hosts", "1"), ("LLM provider", "1")]),
+            ("proxy", &[("git hosts", "1")]),
+        ]);
+        let after = prints(&[
+            ("claude", &[("git hosts", "2"), ("LLM provider", "1")]),
+            ("proxy", &[("git hosts", "2")]),
+        ]);
+
+        let plan = build(&after, Some(&before), true);
+
+        assert!(!plan.changes.is_empty());
+        assert!(!plan.provider_pending);
     }
 
     #[test]

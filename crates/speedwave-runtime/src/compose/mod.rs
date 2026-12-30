@@ -48,7 +48,7 @@ pub use security_check::{SecurityCheck, SecurityExpectedPaths, SecurityRule, Sec
 
 pub use llm::{
     anthropic_login_unset_keys, canonicalize_local_base_url, default_base_url,
-    read_local_llm_token_opt_in, strip_trailing_v1, validate_base_url,
+    ensure_provider_selected, read_local_llm_token_opt_in, strip_trailing_v1, validate_base_url,
 };
 
 pub(crate) use networks::{
@@ -61,7 +61,7 @@ pub(crate) use plugins::ApplyPluginsCtx;
 pub(crate) use tokens::resolve_tokens_dir_in;
 pub(crate) use tokens::LLM_TOKEN_SERVICE;
 
-pub(crate) use fingerprint::{is_host_address_input, Fingerprints};
+pub(crate) use fingerprint::{is_claude_provider_input, is_host_address_input, Fingerprints};
 pub(crate) use workers::apply_integrations_filter;
 pub use workers::{worker_os_url_state, RenderedUrlState};
 
@@ -207,7 +207,7 @@ pub(crate) struct RenderInputs<'a> {
     pub(crate) bundle_manifest: &'a bundle::BundleManifest,
 }
 
-fn render_compose_in(
+pub(crate) fn render_compose_in(
     data_dir: &Path,
     project_name: &str,
     project_dir: &str,
@@ -5019,7 +5019,25 @@ services:
 
         let claude = payload_slot_files(&payload, "claude", "secrets", SECRETS_PROJECT).unwrap();
         let names: Vec<&str> = claude.files.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["caller-token"]);
+        assert_eq!(
+            names,
+            [
+                "anthropic-auth-token",
+                "anthropic-custom-headers",
+                "caller-token"
+            ]
+        );
+        assert_eq!(
+            payload_file_text(
+                &payload,
+                "claude",
+                "secrets",
+                SECRETS_PROJECT,
+                "anthropic-auth-token"
+            )
+            .as_deref(),
+            Some("sk-no-key-required")
+        );
         assert_eq!(
             payload_file_text(
                 &payload,
@@ -6527,11 +6545,11 @@ services:
 
     #[test]
     #[serial_test::serial(host_addressing)]
-    fn test_kill_switch_dangling_active_bails_no_provider_configured() {
+    fn test_render_without_provider_routes_claude_to_the_proxy_with_no_credentials() {
         let data_dir = tempfile::tempdir().unwrap();
-        let llm = LlmConfig {
+        write_api_key_in(data_dir.path(), "test-project", "sk-ant-left-over");
+        let dangling = LlmConfig {
             schema_version: Some(crate::config::LLM_SCHEMA_VERSION),
-            proxy_enabled: Some(false),
             providers: vec![],
             active: Some(crate::config::LlmActive {
                 provider_id: "ghost".to_string(),
@@ -6539,27 +6557,58 @@ services:
             }),
             ..Default::default()
         };
-        let config = ResolvedClaudeConfig {
-            env: crate::defaults::base_env(),
-            flags: default_flags(),
-            llm,
-            ..Default::default()
-        };
-        let err = render_compose_isolated(
-            data_dir.path(),
-            "test-project",
-            tmp_project_dir(),
-            &config,
-            &ResolvedIntegrationsConfig::default(),
-            None,
-            &HostBridgesInfo::default(),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            err.contains("No LLM provider configured"),
-            "dangling active + kill-switch off must still bail: {err}"
-        );
+        for llm in [LlmConfig::default(), dangling] {
+            let config = ResolvedClaudeConfig {
+                env: crate::defaults::base_env(),
+                flags: default_flags(),
+                llm,
+                ..Default::default()
+            };
+            let integrations = ResolvedIntegrationsConfig::default();
+            let yaml = render_compose_isolated(
+                data_dir.path(),
+                "test-project",
+                tmp_project_dir(),
+                &config,
+                &integrations,
+                None,
+                &HostBridgesInfo::default(),
+            )
+            .expect("a project without a provider must render");
+            let env = get_claude_env(&yaml);
+            for expected in [
+                "ANTHROPIC_BASE_URL=http://proxy:4000",
+                "ANTHROPIC_MODEL=none/none",
+            ] {
+                assert!(env.iter().any(|e| e == expected), "missing {expected}");
+            }
+            assert!(
+                !yaml.contains("sk-ant-left-over"),
+                "a stored key must not reach compose.yml"
+            );
+
+            let payload = collect_payload(data_dir.path(), "test-project", &config, &integrations);
+            assert!(
+                payload_file_text(
+                    &payload,
+                    "claude",
+                    "secrets",
+                    "test-project",
+                    "anthropic-api-key"
+                )
+                .is_none(),
+                "a stored key must not be staged for claude without a provider"
+            );
+            let headers = payload_file_text(
+                &payload,
+                "claude",
+                "secrets",
+                "test-project",
+                "anthropic-custom-headers",
+            )
+            .expect("the proxy caller header is staged");
+            assert!(headers.starts_with("x-speedwave-proxy-auth: "), "{headers}");
+        }
     }
 
     #[test]

@@ -73,12 +73,6 @@ pub(crate) async fn switch_project(
             &containers_cmd::sync_host_services,
             &|proj, rt| {
                 check_project(proj)?;
-                if containers_cmd::project_llm_is_unconfigured(proj)? {
-                    log::info!(
-                        "switch_project: '{proj}' has no LLM provider — skipping container start"
-                    );
-                    return Ok(());
-                }
                 if let Err(sanitized) = integrations_cmd::ensure_project_images_built(rt, proj) {
                     return Err(format!("Image build failed: {sanitized}"));
                 }

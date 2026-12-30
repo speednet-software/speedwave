@@ -166,6 +166,21 @@ describe('ChatComponent', () => {
       expect(fixture.nativeElement.querySelector('app-chat-message-list')).toBeTruthy();
     });
 
+    it('renders the apply-the-changes surface when status is apply_required', async () => {
+      projectState.activeProject.set('test');
+      projectState.status.set('apply_required');
+      await component.ngOnInit();
+      fixture.detectChanges();
+
+      const view = fixture.nativeElement.querySelector('[data-testid="chat-view-apply-required"]');
+      expect(view).toBeTruthy();
+      expect(view.textContent).toContain('Apply the changes in the bar to start chatting');
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="chat-view-no-provider"]')
+      ).toBeNull();
+      expect(fixture.nativeElement.querySelector('app-composer')).toBeNull();
+    });
+
     it('renders the choose-a-provider surface when status is no_provider', async () => {
       projectState.activeProject.set('test');
       projectState.status.set('no_provider');

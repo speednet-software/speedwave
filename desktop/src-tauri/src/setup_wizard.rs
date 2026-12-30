@@ -183,11 +183,6 @@ pub fn build_images() -> anyhow::Result<()> {
 
 pub fn start_containers(project: &str) -> anyhow::Result<()> {
     crate::secret_store_cmd::ensure_ready_for_start().map_err(anyhow::Error::msg)?;
-    if crate::containers_cmd::project_llm_is_unconfigured(project).map_err(anyhow::Error::msg)? {
-        log::info!("project '{project}' has no LLM provider — skipping container start");
-        return defer_container_start_gated(project, true);
-    }
-
     let rt = runtime::detect_runtime();
 
     log::info!("ensuring runtime is ready");
@@ -209,22 +204,6 @@ pub fn start_containers(project: &str) -> anyhow::Result<()> {
     state.containers_started = true;
     state.save()?;
 
-    Ok(())
-}
-
-pub fn defer_container_start(project: &str) -> anyhow::Result<()> {
-    let unconfigured =
-        crate::containers_cmd::project_llm_is_unconfigured(project).map_err(anyhow::Error::msg)?;
-    defer_container_start_gated(project, unconfigured)
-}
-
-fn defer_container_start_gated(project: &str, llm_unconfigured: bool) -> anyhow::Result<()> {
-    if !llm_unconfigured {
-        anyhow::bail!("project '{project}' has a configured LLM provider — call start_containers");
-    }
-    let mut state = SetupState::load();
-    state.containers_started = true;
-    state.save()?;
     Ok(())
 }
 
@@ -1925,16 +1904,6 @@ mod tests {
     }
 
     #[test]
-    fn defer_container_start_gated_refuses_when_provider_configured() {
-        let result = defer_container_start_gated("proj", false);
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("configured LLM provider"));
-    }
-
-    #[test]
     fn is_setup_complete_requires_all_fields() {
         let complete = SetupState {
             runtime_ready: true,
@@ -3056,22 +3025,6 @@ networks:
         assert!(
             body.contains("bundle::load_current_bundle_manifest"),
             "build_images() must load the current manifest to get bundle_id for BundleState"
-        );
-    }
-
-    #[test]
-    fn start_containers_checks_no_provider_before_ensure_ready() {
-        let source = include_str!("setup_wizard.rs");
-        let body = extract_fn_body(source, "pub fn start_containers(");
-        let check_pos = body
-            .find("project_llm_is_unconfigured(project)")
-            .expect("start_containers must pre-check for a missing provider");
-        let ready_pos = body
-            .find("rt.ensure_ready()")
-            .expect("start_containers must call ensure_ready");
-        assert!(
-            check_pos < ready_pos,
-            "no-provider check must precede ensure_ready/render_compose"
         );
     }
 

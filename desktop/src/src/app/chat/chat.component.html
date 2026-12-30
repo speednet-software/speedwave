@@ -236,4 +236,17 @@
       </div>
     </section>
   </div>
+} @else if (projectState.status() === 'apply_required') {
+  <div class="flex h-full min-h-0 flex-col bg-[var(--bg)]">
+    <app-chat-header viewTitle="Chat" [compact]="true" />
+    <section
+      class="flex flex-1 flex-col items-center justify-center p-8"
+      data-testid="chat-view-apply-required"
+    >
+      <div class="mono max-w-md text-center text-[12.5px] text-[var(--ink-dim)]">
+        <p class="text-[var(--amber)]">⚠ changes not applied</p>
+        <p class="mt-2">Apply the changes in the bar to start chatting.</p>
+      </div>
+    </section>
+  </div>
 }

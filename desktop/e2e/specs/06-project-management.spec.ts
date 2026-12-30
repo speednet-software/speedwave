@@ -110,7 +110,7 @@ describe('Project Management', function () {
             const errorText = await errorBanner.getText();
             throw new Error(`Add project failed with error: ${errorText}`);
           }
-          return (await activeProjectSlug()) === SECOND_PROJECT_NAME;
+          return (await activeProjectSlug()) === SECOND_PROJECT_NAME && !(await modal.isExisting());
         },
         {
           timeout: 150_000,
@@ -122,9 +122,9 @@ describe('Project Management', function () {
     });
 
     it('should list both projects in the dropdown', async function () {
-      this.timeout(60_000);
+      this.timeout(200_000);
 
-      await waitForShellReady();
+      await waitForShellReady(180_000);
 
       const pill = await $('[data-testid="project-pill"]');
       await pill.click();
@@ -149,10 +149,11 @@ describe('Project Management', function () {
       await (await $('[data-testid="project-pill"]')).click();
     });
 
-    it('leaves the new no-provider project without running containers', async function () {
-      this.timeout(30_000);
+    it('starts the containers of the new no-provider project', async function () {
+      this.timeout(180_000);
       expect(await activeProjectSlug()).toBe(SECOND_PROJECT_NAME);
-      expect(await containersRunning(SECOND_PROJECT_NAME)).toBe(false);
+      await waitForHealthy(SECOND_PROJECT_NAME);
+      expect(await containersRunning(SECOND_PROJECT_NAME)).toBe(true);
     });
   });
 
@@ -259,10 +260,14 @@ describe('Project Management', function () {
       });
       await (await modal.$('[data-testid="create-project-name"]')).setValue(THIRD_PROJECT_NAME);
       await (await modal.$('[data-testid="create-project-submit"]')).click();
-      await browser.waitUntil(async () => (await activeProjectSlug()) === THIRD_PROJECT_NAME, {
-        timeout: 150_000,
-        timeoutMsg: 'add_project for the disposable project did not complete',
-      });
+      await browser.waitUntil(
+        async () =>
+          (await activeProjectSlug()) === THIRD_PROJECT_NAME && !(await modal.isExisting()),
+        {
+          timeout: 150_000,
+          timeoutMsg: 'add_project for the disposable project did not complete',
+        }
+      );
       await clearDialogMock();
 
       await switchToProject('e2e-test');

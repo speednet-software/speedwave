@@ -6,7 +6,7 @@ use speedwave_runtime::api::compose::{
     HostBridgeRegistration, HostBridgesInfo, RenderedUrlState,
 };
 use speedwave_runtime::api::mcp_os_process;
-use speedwave_runtime::api::settings::{self, MachineSettings, ProjectSettings, RegisteredProject};
+use speedwave_runtime::api::settings::{self, MachineSettings, RegisteredProject};
 use speedwave_runtime::api::{build, bundle, config, plugin};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -248,12 +248,7 @@ enum RestoreSkip {
     Deferred(String),
 }
 
-fn restore_skip_reason(
-    machine: &MachineSettings,
-    project_settings: &ProjectSettings,
-    data_dir: &std::path::Path,
-    project: &str,
-) -> Option<RestoreSkip> {
+fn restore_skip_reason(machine: &MachineSettings, project: &str) -> Option<RestoreSkip> {
     let Some(entry) = machine.find_project(project) else {
         return Some(RestoreSkip::Permanent("not in config".to_string()));
     };
@@ -271,11 +266,6 @@ fn restore_skip_reason(
             )));
         }
         _ => {}
-    }
-    if !crate::auth_commands::project_llm_configured_in(data_dir, project_settings, project) {
-        return Some(RestoreSkip::Permanent(
-            "no LLM provider configured".to_string(),
-        ));
     }
     None
 }
@@ -316,18 +306,12 @@ pub(crate) fn restore_projects(
     projects: &[String],
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
 ) -> Result<Vec<String>, String> {
-    let data_dir = speedwave_runtime::api::consts::data_dir();
     let machine = settings::load_machine()
         .map(|loaded| loaded.settings)
         .unwrap_or_default();
-    let limits = crate::llm_cmd::load_limits()?;
     restore_batch(
         projects,
-        |p| {
-            let mut project_settings = settings::load_user(p).unwrap_or_default();
-            speedwave_runtime::api::llm_policy::restrict_settings(&mut project_settings, &limits);
-            restore_skip_reason(&machine, &project_settings, data_dir, p)
-        },
+        |p| restore_skip_reason(&machine, p),
         |p| restore_one_project(p, rt),
     )
 }
@@ -1103,21 +1087,6 @@ mod tests {
     }
 
     #[test]
-    fn restore_projects_skips_unconfigured_projects_before_restoring() {
-        let source = include_str!("reconcile.rs");
-        let skip_start = source
-            .find("fn restore_skip_reason(")
-            .expect("restore_skip_reason must exist");
-        let restore_start = source
-            .find("pub(crate) fn restore_projects(")
-            .expect("restore_projects must exist");
-        assert!(
-            source[skip_start..restore_start].contains("project_llm_configured_in"),
-            "no-provider guard must live in restore_skip_reason (reconcile must not wedge)"
-        );
-    }
-
-    #[test]
     fn restore_set_is_persisted_before_restore_projects() {
         let source = include_str!("reconcile.rs");
         let anchor = source
@@ -1558,54 +1527,29 @@ mod tests {
 
     mod restore_skip_reason_tests {
         use super::restore_skip_reason;
-        use speedwave_runtime::api::config::{ClaudeOverrides, LlmConfig};
-        use speedwave_runtime::api::settings::{
-            MachineSettings, ProjectSettings, RegisteredProject,
-        };
+        use speedwave_runtime::api::settings::{MachineSettings, RegisteredProject};
 
-        fn config_with_project(
-            name: &str,
-            dir: &str,
-            provider: Option<&str>,
-        ) -> (MachineSettings, ProjectSettings) {
-            let machine = MachineSettings {
+        fn machine_with_project(name: &str, dir: &str) -> MachineSettings {
+            MachineSettings {
                 projects: vec![RegisteredProject {
                     name: name.to_string(),
                     dir: dir.to_string(),
                 }],
                 ..Default::default()
-            };
-            let project = ProjectSettings {
-                claude: provider.map(|p| ClaudeOverrides {
-                    env: None,
-                    settings: None,
-                    llm: Some(LlmConfig {
-                        provider: Some(p.to_string()),
-                        ..Default::default()
-                    }),
-                }),
-                ..Default::default()
-            };
-            (machine, project)
+            }
         }
 
         #[test]
         fn allows_fully_initialized_project() {
-            let data = tempfile::tempdir().expect("tempdir");
             let proj = tempfile::tempdir().expect("tempdir");
-            let (machine, project) =
-                config_with_project("acme", &proj.path().to_string_lossy(), Some("anthropic"));
-            assert_eq!(
-                restore_skip_reason(&machine, &project, data.path(), "acme"),
-                None
-            );
+            let machine = machine_with_project("acme", &proj.path().to_string_lossy());
+            assert_eq!(restore_skip_reason(&machine, "acme"), None);
         }
 
         #[test]
         fn skips_project_missing_from_config() {
-            let data = tempfile::tempdir().expect("tempdir");
             let machine = MachineSettings::default();
-            match restore_skip_reason(&machine, &ProjectSettings::default(), data.path(), "ghost") {
+            match restore_skip_reason(&machine, "ghost") {
                 Some(super::super::RestoreSkip::Permanent(reason)) => {
                     assert!(reason.contains("not in config"), "got: {reason}");
                 }
@@ -1617,9 +1561,8 @@ mod tests {
         fn defers_project_whose_dir_is_not_found() {
             let data = tempfile::tempdir().expect("tempdir");
             let gone = data.path().join("deleted-project");
-            let (machine, project) =
-                config_with_project("acme", &gone.to_string_lossy(), Some("anthropic"));
-            match restore_skip_reason(&machine, &project, data.path(), "acme") {
+            let machine = machine_with_project("acme", &gone.to_string_lossy());
+            match restore_skip_reason(&machine, "acme") {
                 Some(super::super::RestoreSkip::Deferred(reason)) => {
                     assert!(reason.contains("not found"), "got: {reason}");
                 }
@@ -1632,27 +1575,12 @@ mod tests {
             let data = tempfile::tempdir().expect("tempdir");
             let file = data.path().join("not-a-dir");
             std::fs::write(&file, b"x").expect("write");
-            let (machine, project) =
-                config_with_project("acme", &file.to_string_lossy(), Some("anthropic"));
-            match restore_skip_reason(&machine, &project, data.path(), "acme") {
+            let machine = machine_with_project("acme", &file.to_string_lossy());
+            match restore_skip_reason(&machine, "acme") {
                 Some(super::super::RestoreSkip::Deferred(reason)) => {
                     assert!(reason.contains("not a directory"), "got: {reason}");
                 }
                 other => panic!("non-directory path must be a Deferred skip, got {other:?}"),
-            }
-        }
-
-        #[test]
-        fn skips_project_without_llm_provider() {
-            let data = tempfile::tempdir().expect("tempdir");
-            let proj = tempfile::tempdir().expect("tempdir");
-            let (machine, project) =
-                config_with_project("acme", &proj.path().to_string_lossy(), None);
-            match restore_skip_reason(&machine, &project, data.path(), "acme") {
-                Some(super::super::RestoreSkip::Permanent(reason)) => {
-                    assert!(reason.contains("no LLM provider"), "got: {reason}");
-                }
-                other => panic!("provider-less project must be a Permanent skip, got {other:?}"),
             }
         }
 
@@ -1666,9 +1594,8 @@ mod tests {
             std::fs::create_dir_all(&proj).expect("mkdir");
             std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000))
                 .expect("chmod");
-            let (machine, project) =
-                config_with_project("acme", &proj.to_string_lossy(), Some("anthropic"));
-            let result = restore_skip_reason(&machine, &project, data.path(), "acme");
+            let machine = machine_with_project("acme", &proj.to_string_lossy());
+            let result = restore_skip_reason(&machine, "acme");
             std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700))
                 .expect("chmod back");
             assert_eq!(result, None, "permission-denied dir must attempt restore");
