@@ -1535,7 +1535,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial(host_addressing)]
-    fn a_change_of_a_token_file_changes_neither_a_workers_fingerprint_nor_its_compose_entry() {
+    fn a_change_of_a_token_file_leaves_the_fingerprints_unchanged_and_adds_no_credentials_digest() {
         let data_dir = tempfile::tempdir().unwrap();
         let project_dir = tempfile::tempdir().unwrap();
         let project = "fingerprint-creds";
