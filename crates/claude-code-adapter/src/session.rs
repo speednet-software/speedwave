@@ -367,7 +367,17 @@ impl<W: Write> Adapter<W> {
                 self.attach(spawned, snapshot);
                 Ok(())
             }
-            Err(message) => self.fail(message),
+            Err(message) => {
+                let still_running = self.live.is_some();
+                self.fail(message)?;
+                if still_running {
+                    return Ok(());
+                }
+                self.send(&AdapterMessage::SessionEnded {
+                    exit_code: None,
+                    signal: None,
+                })
+            }
         }
     }
 
@@ -448,7 +458,7 @@ impl<W: Write> Adapter<W> {
                 self.turn_open = true;
                 Ok(())
             }
-            Err(error) => self.fail(format!("could not write to claude: {error}")),
+            Err(error) => self.fail_turn(format!("could not write to claude: {error}")),
         }
     }
 
@@ -603,6 +613,9 @@ impl<W: Write> Adapter<W> {
     fn handle_claude_line(&mut self, line: Line) -> io::Result<()> {
         let Line::Text(text) = line else {
             log::warn!("skipped a stream-json line over the size limit");
+            if self.turn_open {
+                return self.fail_turn("claude sent a line over the size limit".to_string());
+            }
             return Ok(());
         };
         let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
@@ -713,9 +726,17 @@ impl<W: Write> Adapter<W> {
     }
 
     fn fail(&mut self, content: String) -> io::Result<()> {
+        self.send_error(content, false)
+    }
+
+    fn fail_turn(&mut self, content: String) -> io::Result<()> {
+        self.send_error(content, true)
+    }
+
+    fn send_error(&mut self, content: String, turn_ended: bool) -> io::Result<()> {
         self.send(&AdapterMessage::Error {
             content,
-            turn_ended: false,
+            turn_ended,
             kind: None,
             response_ids: Vec::new(),
         })

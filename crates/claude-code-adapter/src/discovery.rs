@@ -135,10 +135,13 @@ fn read_discovery(plan: &Discovery, mut child: Child, stdout: ChildStdout) -> Di
         Ok(Reading::Ended { saw_lines: true }) => {
             Err(unavailable("claude ended its output without an init event"))
         }
-        Ok(Reading::Ended { saw_lines: false }) => Err(unavailable(&format!(
-            "claude exited without output ({})",
-            exit_text(child.wait())
-        ))),
+        Ok(Reading::Ended { saw_lines: false }) => {
+            let _ = child.kill();
+            Err(unavailable(&format!(
+                "claude exited without output ({})",
+                exit_text(child.wait())
+            )))
+        }
         Ok(Reading::Failed(kind)) => {
             log::warn!("reading claude output for command discovery failed: {kind}");
             Err(unavailable("reading the output of claude failed"))

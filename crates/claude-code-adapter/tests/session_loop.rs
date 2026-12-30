@@ -39,6 +39,14 @@ struct Loop {
 
 impl Loop {
     fn start(fake: Value, timeouts: Timeouts) -> Self {
+        Self::start_with_binary(
+            fake,
+            timeouts,
+            PathBuf::from(env!("CARGO_BIN_EXE_fake-claude")),
+        )
+    }
+
+    fn start_with_binary(fake: Value, timeouts: Timeouts, claude_binary: PathBuf) -> Self {
         let work = tempfile::tempdir().unwrap();
         std::fs::write(work.path().join("fake-claude.json"), fake.to_string()).unwrap();
         let (input, to_core) = pipe().unwrap();
@@ -52,7 +60,7 @@ impl Loop {
             }
         });
         let config = Config {
-            claude_binary: PathBuf::from(env!("CARGO_BIN_EXE_fake-claude")),
+            claude_binary,
             home: work.path().to_path_buf(),
             timeouts,
             project_dir: work.path().to_path_buf(),
@@ -545,7 +553,41 @@ fn a_launch_option_that_collides_with_an_adapter_flag_is_refused_without_startin
 
     let error = session.next_matching(|m| matches!(m, AdapterMessage::Error { .. }));
     assert!(matches!(error, AdapterMessage::Error { .. }));
+    assert_eq!(
+        session.next(),
+        AdapterMessage::SessionEnded {
+            exit_code: None,
+            signal: None
+        }
+    );
     assert!(!session.work.path().join("args.json").exists());
+    session.finish();
+}
+
+#[test]
+fn a_claude_that_cannot_start_ends_the_session_and_a_message_after_it_ends_its_turn_with_an_error()
+{
+    let mut session = Loop::start_with_binary(
+        json!({}),
+        Timeouts::default(),
+        PathBuf::from("/nonexistent/claude"),
+    );
+    session.start_session(None);
+    session.next_matching(|m| matches!(m, AdapterMessage::Error { .. }));
+    assert!(matches!(
+        session.next(),
+        AdapterMessage::SessionEnded { .. }
+    ));
+
+    session.send(&text("hello"));
+    let error = session.next_matching(|m| matches!(m, AdapterMessage::Error { .. }));
+    assert!(matches!(
+        error,
+        AdapterMessage::Error {
+            turn_ended: true,
+            ..
+        }
+    ));
     session.finish();
 }
 
@@ -773,6 +815,25 @@ fn a_tool_result_over_the_line_limit_arrives_cut_with_a_mark_and_the_turn_goes_o
     assert!(content.starts_with("rrrr"));
     assert!(content.ends_with("[truncated]"));
     session.next_matching(|m| matches!(m, AdapterMessage::TurnEnd { .. }));
+    session.finish();
+}
+
+#[test]
+fn a_claude_line_over_the_size_limit_ends_the_open_turn_with_an_error() {
+    let oversize = "x".repeat(64 * 1024 * 1024 + 1);
+    let (_dir, turn) = turn_of(&[format!("{oversize}\n"), RESULT_LINE.to_string()]);
+    let mut session = Loop::start(json!({ "turn": turn }), Timeouts::default());
+    session.start_session(None);
+    session.send(&text("run it"));
+
+    let error = session.next_matching(|m| matches!(m, AdapterMessage::Error { .. }));
+    assert!(matches!(
+        error,
+        AdapterMessage::Error {
+            turn_ended: true,
+            ..
+        }
+    ));
     session.finish();
 }
 
