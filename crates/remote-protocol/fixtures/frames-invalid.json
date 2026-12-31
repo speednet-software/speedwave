@@ -411,6 +411,30 @@
     "direction": "client_to_server",
     "expected_error": "BAD_FRAME",
     "frames": [
+      "{\"v\":1,\"type\":\"client.hello\",\"id\":\"c1\",\"re\":null,\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"app_version\":\"1.0.0\",\"capabilities\":[],\"mode\":\"pair\",\"pairing_id\":\"WlpaWlpaWlpaWlpaWlpaWg\",\"client_nonce\":\"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A\",\"eph_pub\":\"BJDpXgXK07eIHjs3prrbx0O50qzpk87Lm2TCQXuXMNYjaznLndtaUzzo0W3uMhiZswHOKGI6njm38OGDHPo_mt0\"}}",
+      "{\"v\":1,\"type\":\"client.hello\",\"id\":\"c9\",\"re\":null,\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"app_version\":\"1.0.0\",\"capabilities\":[],\"mode\":\"pair\",\"pairing_id\":\"WlpaWlpaWlpaWlpaWlpaWg\",\"client_nonce\":\"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A\",\"eph_pub\":\"BJDpXgXK07eIHjs3prrbx0O50qzpk87Lm2TCQXuXMNYjaznLndtaUzzo0W3uMhiZswHOKGI6njm38OGDHPo_mt0\"}}"
+    ],
+    "key": null,
+    "name": "repeated hello",
+    "pad_to_bytes": null,
+    "stage": "handshake"
+  },
+  {
+    "direction": "server_to_client",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"server.hello\",\"id\":\"s1\",\"re\":\"c1\",\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"server_version\":\"0.24.0\",\"capabilities\":[],\"server_nonce\":\"YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A\",\"eph_pub\":\"BCSS7oNBHdMxfb3eygtPMTEPqU2vlw_4nX9xg-qQiEpw9co7WjYoUS6k_79boSPHDUJEWA_eRdUqq9H4BRDGKxA\"}}",
+      "{\"v\":1,\"type\":\"server.hello\",\"id\":\"s9\",\"re\":\"c1\",\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"server_version\":\"0.24.0\",\"capabilities\":[],\"server_nonce\":\"YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A\",\"eph_pub\":\"BCSS7oNBHdMxfb3eygtPMTEPqU2vlw_4nX9xg-qQiEpw9co7WjYoUS6k_79boSPHDUJEWA_eRdUqq9H4BRDGKxA\"}}"
+    ],
+    "key": null,
+    "name": "repeated hello to the client",
+    "pad_to_bytes": null,
+    "stage": "handshake"
+  },
+  {
+    "direction": "client_to_server",
+    "expected_error": "BAD_FRAME",
+    "frames": [
       "{\"v\":1,\"type\":\"client.hello\",\"id\":\"c1\",\"re\":null,\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"app_version\":\"1.0.0\",\"capabilities\":[],\"mode\":\"auth\",\"pairing_id\":null,\"client_nonce\":\"oaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v8A\",\"eph_pub\":\"BDwGscf8aZzNd2QfRvDASSz9dr94Tk7Rlo8Trh1kZWjLrpC0j3z0rP3k_AmxJMQkrrpm9gSu8YxyAb4GJyuQWJk\"}}",
       "{\"v\":1,\"type\":\"auth.proof\",\"id\":\"c1\",\"re\":\"s1\",\"body\":{\"proof\":\"q7ERDgA2BLkwY-stW4p5TT0DkICjTrPHeBbG8Zhi0jw\"}}"
     ],

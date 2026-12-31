@@ -372,7 +372,7 @@ fn direction_name(direction: Direction) -> &'static str {
 
 fn authenticated_sender(d: &Derived, direction: Direction) -> FrameSender {
     let mut sender = FrameSender::new(direction);
-    sender.authenticate(aead(*key_bytes(d, direction)));
+    sender.authenticate(aead(*key_bytes(d, direction))).unwrap();
     sender
 }
 
@@ -1292,6 +1292,26 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
                 "\"pairing_id\":null",
                 1,
             )],
+            BadFrame,
+        ),
+        invalid(
+            "repeated hello",
+            ToServer,
+            None,
+            vec![
+                pair_hello.clone(),
+                pair_hello.replacen("\"id\":\"c1\"", "\"id\":\"c9\"", 1),
+            ],
+            BadFrame,
+        ),
+        invalid(
+            "repeated hello to the client",
+            ToClient,
+            None,
+            vec![
+                server_hello.clone(),
+                server_hello.replacen("\"id\":\"s1\"", "\"id\":\"s9\"", 1),
+            ],
             BadFrame,
         ),
         invalid(

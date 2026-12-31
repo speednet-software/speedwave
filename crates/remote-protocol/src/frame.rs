@@ -55,6 +55,15 @@ pub(crate) struct InnerFrame {
     pub(crate) body: Box<RawValue>,
 }
 
+struct Wire {
+    version: u32,
+    frame_type: FrameType,
+    id: FrameId,
+    re: Option<FrameId>,
+    seq: Option<u64>,
+    body: Box<RawValue>,
+}
+
 /// Why a frame was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {
@@ -166,11 +175,13 @@ impl FrameReceiver {
         self.version = Some(version);
     }
 
-    /// Starts the session stage with the key of this direction.
-    pub fn authenticate(&mut self, key: AeadKey) {
+    /// Starts the session stage with the key of this direction; a second call is refused, so a (key, nonce) pair never repeats.
+    pub fn authenticate(&mut self, key: AeadKey) -> Result<(), FrameError> {
+        ensure(self.key.is_none(), FrameError::WrongStage)?;
         self.key = Some(key);
         self.next_seq = 0;
         self.seen_ids = HashSet::new();
+        Ok(())
     }
 
     /// Parses and checks one frame.
@@ -188,7 +199,7 @@ impl FrameReceiver {
         )?;
         ensure(in_stage(wire.frame_type, stage), FrameError::WrongStage)?;
         ensure(
-            stage == Stage::Session || self.hello_seen || may_open_handshake(wire.frame_type),
+            stage == Stage::Session || follows_hello_order(self.hello_seen, wire.frame_type),
             FrameError::WrongStage,
         )?;
         let body =
@@ -274,10 +285,12 @@ impl FrameSender {
         self.version = version;
     }
 
-    /// Starts the session stage with the key of this direction.
-    pub fn authenticate(&mut self, key: AeadKey) {
+    /// Starts the session stage with the key of this direction; a second call is refused, so a (key, nonce) pair never repeats.
+    pub fn authenticate(&mut self, key: AeadKey) -> Result<(), FrameError> {
+        ensure(self.key.is_none(), FrameError::WrongStage)?;
         self.key = Some(key);
         self.next_seq = Some(0);
+        Ok(())
     }
 
     /// Serializes one frame.
@@ -357,80 +370,6 @@ impl FrameSender {
     }
 }
 
-struct Wire {
-    version: u32,
-    frame_type: FrameType,
-    id: FrameId,
-    re: Option<FrameId>,
-    seq: Option<u64>,
-    body: Box<RawValue>,
-}
-
-fn read_handshake(bytes: &[u8]) -> Result<Wire, FrameError> {
-    serde_json::from_slice::<HandshakeEnvelope>(bytes)
-        .map(|envelope| Wire {
-            version: envelope.v,
-            frame_type: envelope.frame_type,
-            id: envelope.id,
-            re: envelope.re,
-            seq: None,
-            body: envelope.body,
-        })
-        .map_err(|_| refusal_of::<SealedEnvelope>(bytes))
-}
-
-fn refusal_of<Other: DeserializeOwned>(bytes: &[u8]) -> FrameError {
-    if serde_json::from_slice::<Other>(bytes).is_ok() {
-        FrameError::WrongStage
-    } else {
-        FrameError::Malformed
-    }
-}
-
-fn handshake_types(_: &mut SchemaGenerator) -> Schema {
-    types_of(Stage::Handshake)
-}
-
-fn session_types(_: &mut SchemaGenerator) -> Schema {
-    types_of(Stage::Session)
-}
-
-fn handshake_bodies(generator: &mut SchemaGenerator) -> Schema {
-    bodies_of(generator, Stage::Handshake)
-}
-
-fn session_bodies(generator: &mut SchemaGenerator) -> Schema {
-    bodies_of(generator, Stage::Session)
-}
-
-fn in_stage(frame_type: FrameType, stage: Stage) -> bool {
-    frame_type.stage().is_none_or(|own| own == stage)
-}
-
-fn types_of(stage: Stage) -> Schema {
-    let names: Vec<&str> = FrameType::ALL
-        .iter()
-        .filter(|frame_type| in_stage(**frame_type, stage))
-        .map(|frame_type| frame_type.as_str())
-        .collect();
-    json_schema!({ "type": "string", "enum": names })
-}
-
-fn bodies_of(generator: &mut SchemaGenerator, stage: Stage) -> Schema {
-    let mut bodies: Vec<serde_json::Value> = Vec::new();
-    for (frame_type, schema) in Body::schemas(generator) {
-        let value = schema.to_value();
-        if in_stage(frame_type, stage) && !bodies.contains(&value) {
-            bodies.push(value);
-        }
-    }
-    json_schema!({ "anyOf": bodies })
-}
-
-fn sealed_text_len(plaintext_len: usize) -> usize {
-    ((plaintext_len + AEAD_TAG_BYTES) * 4).div_ceil(3)
-}
-
 fn stage_of(key: Option<&AeadKey>) -> Stage {
     if key.is_some() {
         Stage::Session
@@ -454,12 +393,45 @@ fn ensure(condition: bool, error: FrameError) -> Result<(), FrameError> {
     }
 }
 
-fn is_hello(frame_type: FrameType) -> bool {
-    matches!(frame_type, FrameType::ClientHello | FrameType::ServerHello)
+fn read_handshake(bytes: &[u8]) -> Result<Wire, FrameError> {
+    serde_json::from_slice::<HandshakeEnvelope>(bytes)
+        .map(|envelope| Wire {
+            version: envelope.v,
+            frame_type: envelope.frame_type,
+            id: envelope.id,
+            re: envelope.re,
+            seq: None,
+            body: envelope.body,
+        })
+        .map_err(|_| refusal_of::<SealedEnvelope>(bytes))
+}
+
+fn refusal_of<Other: DeserializeOwned>(bytes: &[u8]) -> FrameError {
+    if serde_json::from_slice::<Other>(bytes).is_ok() {
+        FrameError::WrongStage
+    } else {
+        FrameError::Malformed
+    }
+}
+
+fn in_stage(frame_type: FrameType, stage: Stage) -> bool {
+    frame_type.stage().is_none_or(|own| own == stage)
+}
+
+fn follows_hello_order(hello_seen: bool, frame_type: FrameType) -> bool {
+    if hello_seen {
+        !is_hello(frame_type)
+    } else {
+        may_open_handshake(frame_type)
+    }
 }
 
 fn may_open_handshake(frame_type: FrameType) -> bool {
     is_hello(frame_type) || frame_type.stage().is_none()
+}
+
+fn is_hello(frame_type: FrameType) -> bool {
+    matches!(frame_type, FrameType::ClientHello | FrameType::ServerHello)
 }
 
 fn hello_max(body: &Body) -> Option<u32> {
@@ -475,6 +447,46 @@ fn aad(version: u32, seq: u64) -> Vec<u8> {
     push_lp(&mut out, version.to_string().as_bytes());
     push_lp(&mut out, seq.to_string().as_bytes());
     out
+}
+
+fn sealed_text_len(plaintext_len: usize) -> usize {
+    ((plaintext_len + AEAD_TAG_BYTES) * 4).div_ceil(3)
+}
+
+fn handshake_types(_: &mut SchemaGenerator) -> Schema {
+    types_of(Stage::Handshake)
+}
+
+fn session_types(_: &mut SchemaGenerator) -> Schema {
+    types_of(Stage::Session)
+}
+
+fn handshake_bodies(generator: &mut SchemaGenerator) -> Schema {
+    bodies_of(generator, Stage::Handshake)
+}
+
+fn session_bodies(generator: &mut SchemaGenerator) -> Schema {
+    bodies_of(generator, Stage::Session)
+}
+
+fn types_of(stage: Stage) -> Schema {
+    let names: Vec<&str> = FrameType::ALL
+        .iter()
+        .filter(|frame_type| in_stage(**frame_type, stage))
+        .map(|frame_type| frame_type.as_str())
+        .collect();
+    json_schema!({ "type": "string", "enum": names })
+}
+
+fn bodies_of(generator: &mut SchemaGenerator, stage: Stage) -> Schema {
+    let mut bodies: Vec<serde_json::Value> = Vec::new();
+    for (frame_type, schema) in Body::schemas(generator) {
+        let value = schema.to_value();
+        if in_stage(frame_type, stage) && !bodies.contains(&value) {
+            bodies.push(value);
+        }
+    }
+    json_schema!({ "anyOf": bodies })
 }
 
 #[cfg(test)]
@@ -505,7 +517,9 @@ mod tests {
     #[test]
     fn a_sender_refuses_the_frame_after_max_seq_and_the_frame_at_max_seq_opens() {
         let mut sender = FrameSender::new(Direction::ServerToClient);
-        sender.authenticate(key(1));
+        sender
+            .authenticate(key(1))
+            .unwrap_or_else(|_| panic!("authenticate"));
         sender.next_seq = Some(MAX_SEQ);
         let last = sender
             .send(id("a"), None, &Body::Ok(EmptyBody {}))
@@ -516,7 +530,9 @@ mod tests {
             Err(FrameError::SeqExhausted)
         );
         let mut receiver = FrameReceiver::new(Direction::ServerToClient);
-        receiver.authenticate(key(1));
+        receiver
+            .authenticate(key(1))
+            .unwrap_or_else(|_| panic!("authenticate"));
         receiver.next_seq = MAX_SEQ;
         let frame = receiver
             .receive(last.as_bytes())
@@ -559,14 +575,18 @@ mod tests {
     #[test]
     fn a_sealed_envelope_as_an_array_is_refused_although_the_derive_would_read_it() {
         let mut sender = FrameSender::new(Direction::ServerToClient);
-        sender.authenticate(key(1));
+        sender
+            .authenticate(key(1))
+            .unwrap_or_else(|_| panic!("authenticate"));
         let text = sender
             .send(id("a"), None, &bye())
             .unwrap_or_else(|_| panic!("send"));
         let array = array_of(&text, &["v", "seq", "ct"]);
         assert!(serde_json::from_str::<SealedEnvelope>(&array).is_ok());
         let mut receiver = FrameReceiver::new(Direction::ServerToClient);
-        receiver.authenticate(key(1));
+        receiver
+            .authenticate(key(1))
+            .unwrap_or_else(|_| panic!("authenticate"));
         assert_eq!(
             receiver.receive(array.as_bytes()),
             Err(FrameError::Malformed)
@@ -577,7 +597,9 @@ mod tests {
     #[test]
     fn an_inner_frame_as_an_array_is_refused_although_the_derive_would_read_it() {
         let mut sender = FrameSender::new(Direction::ServerToClient);
-        sender.authenticate(key(1));
+        sender
+            .authenticate(key(1))
+            .unwrap_or_else(|_| panic!("authenticate"));
         let text = sender
             .send(id("a"), None, &bye())
             .unwrap_or_else(|_| panic!("send"));
@@ -599,7 +621,9 @@ mod tests {
         })
         .unwrap_or_else(|_| panic!("envelope text"));
         let mut receiver = FrameReceiver::new(Direction::ServerToClient);
-        receiver.authenticate(key(1));
+        receiver
+            .authenticate(key(1))
+            .unwrap_or_else(|_| panic!("authenticate"));
         assert_eq!(
             receiver.receive(forged.as_bytes()),
             Err(FrameError::Malformed)
@@ -681,7 +705,9 @@ mod tests {
     #[test]
     fn a_frame_is_refused_exactly_when_its_sealed_text_would_pass_the_limit() {
         let mut sender = FrameSender::new(Direction::ServerToClient);
-        sender.authenticate(key(1));
+        sender
+            .authenticate(key(1))
+            .unwrap_or_else(|_| panic!("authenticate"));
         let inner = |length: usize| InnerFrame {
             frame_type: FrameType::Ok,
             id: id("a"),
@@ -708,9 +734,45 @@ mod tests {
     }
 
     #[test]
+    fn a_sender_authenticates_once_and_keeps_its_seq() {
+        let mut sender = FrameSender::new(Direction::ServerToClient);
+        sender
+            .authenticate(key(1))
+            .unwrap_or_else(|_| panic!("first authenticate"));
+        assert!(sender.send(id("a"), None, &bye()).is_ok());
+        assert_eq!(sender.authenticate(key(1)), Err(FrameError::WrongStage));
+        assert_eq!(sender.authenticate(key(2)), Err(FrameError::WrongStage));
+        assert_eq!(sender.next_seq, Some(1));
+    }
+
+    #[test]
+    fn a_receiver_authenticates_once_and_keeps_its_expected_seq() {
+        let mut sender = FrameSender::new(Direction::ServerToClient);
+        sender
+            .authenticate(key(1))
+            .unwrap_or_else(|_| panic!("authenticate"));
+        let first = sender
+            .send(id("a"), None, &bye())
+            .unwrap_or_else(|_| panic!("send"));
+        let mut receiver = FrameReceiver::new(Direction::ServerToClient);
+        receiver
+            .authenticate(key(1))
+            .unwrap_or_else(|_| panic!("first authenticate"));
+        assert!(receiver.receive(first.as_bytes()).is_ok());
+        assert_eq!(receiver.authenticate(key(1)), Err(FrameError::WrongStage));
+        assert_eq!(receiver.next_seq, 1);
+        assert_eq!(
+            receiver.receive(first.as_bytes()).err(),
+            Some(FrameError::BadSeq)
+        );
+    }
+
+    #[test]
     fn a_refused_send_does_not_use_a_seq() {
         let mut sender = FrameSender::new(Direction::ServerToClient);
-        sender.authenticate(key(1));
+        sender
+            .authenticate(key(1))
+            .unwrap_or_else(|_| panic!("authenticate"));
         assert!(sender.send(id("a"), None, &bye()).is_ok());
         assert_eq!(sender.next_seq, Some(1));
         let from_client = Body::AuthProof(crate::body::ProofBody {

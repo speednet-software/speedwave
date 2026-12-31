@@ -13,11 +13,12 @@ use base64::Engine;
 use serde_json::Value;
 use speedwave_remote_protocol::{
     auth_transcript_hash, desktop_pairing_key_pair, device_auth_proof, match_device_proof,
-    pair_done_proof, pair_secret_proof, pair_transcript_hash, pairing_key, server_auth_proof,
-    session_keys, AeadKey, Body, Bytes, DeviceKind, DeviceName, Digest, Direction, EcdhKeyPair,
-    EmptyBody, EphemeralKeyPair, ErrorCode, FrameError, FrameId, FrameReceiver, FrameSender,
-    FrameType, InstallId, Level, PairTranscript, PairingId, PairingKey, PublicKey, QrPayload,
-    SharedSecret, MAX_FRAME_BYTES, MAX_HANDSHAKE_FRAME_BYTES, MAX_PAIRINGS,
+    pair_done_proof, pair_secret_proof, pair_transcript_hash, pairing_key, proofs_match,
+    server_auth_proof, session_keys, AeadKey, Body, Bytes, DeviceKind, DeviceName, Digest,
+    Direction, EcdhKeyPair, EmptyBody, EphemeralKeyPair, ErrorCode, FrameError, FrameId,
+    FrameReceiver, FrameSender, FrameType, InstallId, Level, PairMethod, PairRequestBody,
+    PairTranscript, PairingId, PairingKey, PublicKey, QrPayload, SharedSecret, MAX_FRAME_BYTES,
+    MAX_HANDSHAKE_FRAME_BYTES, MAX_PAIRINGS,
 };
 use speedwave_secure_channel::{push_lp, seal};
 
@@ -57,7 +58,7 @@ fn key(crypto: &Value, case: &Value) -> Option<AeadKey> {
 fn receiver(crypto: &Value, case: &Value) -> FrameReceiver {
     let mut receiver = FrameReceiver::new(direction(case));
     if let Some(key) = key(crypto, case) {
-        receiver.authenticate(key);
+        receiver.authenticate(key).unwrap();
     }
     receiver
 }
@@ -149,9 +150,9 @@ fn authenticated(c: &Value, direction: Direction) -> (FrameSender, FrameReceiver
     };
     let key = || AeadKey::from_bytes(bytes32(&c["auth_connection"], name));
     let mut sender = FrameSender::new(direction);
-    sender.authenticate(key());
+    sender.authenticate(key()).unwrap();
     let mut receiver = FrameReceiver::new(direction);
-    receiver.authenticate(key());
+    receiver.authenticate(key()).unwrap();
     (sender, receiver)
 }
 
@@ -184,7 +185,7 @@ fn every_valid_frame_is_accepted_and_rebuilt_byte_for_byte() {
         );
         let mut sender = FrameSender::new(direction(case));
         if let Some(key) = key(&crypto, case) {
-            sender.authenticate(key);
+            sender.authenticate(key).unwrap();
         }
         let rebuilt = sender
             .send(frame.id.clone(), frame.re.clone(), &frame.body)
@@ -362,6 +363,19 @@ fn the_invalid_cases_cover_what_the_spec_requires() {
         "sealed frame before auth.ok",
         "plain frame after auth.ok",
         "repeated id before auth.ok",
+        "unknown key in a turn event",
+        "unknown value of a closed list in a body",
+        "session type in a plain frame",
+        "client.hello in auth mode with a pairing id",
+        "client.hello in pair mode without a pairing id",
+        "client.hello whose v is not protocol_max",
+        "server.hello whose v is not protocol_max",
+        "missing key in the sealed envelope",
+        "handshake envelope as an array",
+        "sealed envelope as an array",
+        "inner frame as an array",
+        "repeated hello",
+        "repeated hello to the client",
         "auth.proof before client.hello",
         "pair.request before client.hello",
         "pair.done before server.hello",
@@ -522,17 +536,21 @@ fn sealed_entries_reseal_and_open_to_the_same_bytes() {
     for entry in c["sealed_frames"].as_array().unwrap() {
         let direction = direction(entry);
         let mut sender = FrameSender::new(direction);
-        sender.authenticate(AeadKey::from_bytes(bytes32(
-            &c["auth_connection"],
-            text(entry, "key"),
-        )));
+        sender
+            .authenticate(AeadKey::from_bytes(bytes32(
+                &c["auth_connection"],
+                text(entry, "key"),
+            )))
+            .unwrap();
         let seq = entry["seq"].as_u64().unwrap();
         let plain: Value = serde_json::from_str(text(entry, "plaintext")).unwrap();
         let mut receiver = FrameReceiver::new(direction);
-        receiver.authenticate(AeadKey::from_bytes(bytes32(
-            &c["auth_connection"],
-            text(entry, "key"),
-        )));
+        receiver
+            .authenticate(AeadKey::from_bytes(bytes32(
+                &c["auth_connection"],
+                text(entry, "key"),
+            )))
+            .unwrap();
         for _ in 0..seq {
             let skipped = match direction {
                 Direction::ClientToServer => sender
@@ -626,14 +644,28 @@ fn a_changed_protocol_max_in_either_hello_changes_t_auth_and_voids_the_proof() {
     assert_eq!(match_device_proof(&candidates, &t_auth, &proof), Some(0));
 }
 
+fn proof_of(body: &Body) -> Digest {
+    match body {
+        Body::PairDone(b) | Body::AuthProof(b) | Body::AuthConfirm(b) => b.proof,
+        other => panic!("not a proof frame: {other:?}"),
+    }
+}
+
+fn proof_frame(sender: &mut FrameSender, frame_id: &str, re: Option<&str>, body: Body) -> String {
+    sender.send(id(frame_id), re.map(id), &body).unwrap()
+}
+
 #[test]
 fn both_sides_run_the_pairing_and_authentication_on_the_codec() {
     let c = fixture("crypto-v1.json");
     let p = &c["pairing"];
+    let pair_secret = Bytes::<32>::from_text(text(&c, "pair_secret")).unwrap();
 
     let pair = &c["pair_connection"];
     let mut desktop_in = FrameReceiver::new(Direction::ClientToServer);
     let mut device_in = FrameReceiver::new(Direction::ServerToClient);
+    let mut device_tx = FrameSender::new(Direction::ClientToServer);
+    let mut desktop_tx = FrameSender::new(Direction::ServerToClient);
     let client_hello = desktop_in
         .receive(text(pair, "client_hello").as_bytes())
         .unwrap();
@@ -649,7 +681,7 @@ fn both_sides_run_the_pairing_and_authentication_on_the_codec() {
     let device = pair_of(&p["device_key"]);
     let install_id = InstallId::new(text(p, "install_id")).unwrap();
     let device_name = DeviceName::new(text(p, "device_name")).unwrap();
-    let t_pair = pair_transcript_hash(&PairTranscript {
+    let device_t_pair = pair_transcript_hash(&PairTranscript {
         pairing_id: &pairing_id,
         install_id: &install_id,
         device_name: &device_name,
@@ -659,49 +691,182 @@ fn both_sides_run_the_pairing_and_authentication_on_the_codec() {
         client_hello_raw: &client_hello.raw,
         server_hello_raw: &server_hello.raw,
     });
-    assert_eq!(t_pair.to_text(), text(p, "t_pair"));
-    let k = pairing_key(
-        &desktop.shared_secret(&device.public_key()).unwrap(),
-        &t_pair,
-    );
-    assert_eq!(*k.as_bytes(), bytes32(p, "k"));
+    assert_eq!(device_t_pair.to_text(), text(p, "t_pair"));
 
+    let request = proof_frame(
+        &mut device_tx,
+        "c2",
+        None,
+        Body::PairRequest(PairRequestBody {
+            method: PairMethod::Qr,
+            install_id: install_id.clone(),
+            device_name: device_name.clone(),
+            device_kind: DeviceKind::Phone,
+            device_pub: device.public_key(),
+            proof: pair_secret_proof(&pair_secret, &device_t_pair),
+        }),
+    );
+    let received = desktop_in.receive(request.as_bytes()).unwrap();
+    let request_body = match &received.body {
+        Body::PairRequest(b) => b,
+        other => panic!("not pair.request: {other:?}"),
+    };
+    let desktop_t_pair = pair_transcript_hash(&PairTranscript {
+        pairing_id: &pairing_id,
+        install_id: &request_body.install_id,
+        device_name: &request_body.device_name,
+        device_kind: request_body.device_kind,
+        desktop_pub: &desktop.public_key(),
+        device_pub: &request_body.device_pub,
+        client_hello_raw: &client_hello.raw,
+        server_hello_raw: &server_hello.raw,
+    });
+    assert_eq!(desktop_t_pair.to_text(), text(p, "t_pair"));
+    assert!(proofs_match(
+        &pair_secret_proof(&pair_secret, &desktop_t_pair),
+        &request_body.proof
+    ));
+    assert_eq!(
+        pair_secret_proof(&pair_secret, &desktop_t_pair).to_text(),
+        text(&c, "pair_secret_proof")
+    );
+    let desktop_k = pairing_key(
+        &desktop.shared_secret(&request_body.device_pub).unwrap(),
+        &desktop_t_pair,
+    );
+    assert_eq!(*desktop_k.as_bytes(), bytes32(p, "k"));
+
+    let done = proof_frame(
+        &mut desktop_tx,
+        "s2",
+        Some("c2"),
+        Body::PairDone(speedwave_remote_protocol::ProofBody {
+            proof: pair_done_proof(&desktop_k, &desktop_t_pair),
+        }),
+    );
+    let received = device_in.receive(done.as_bytes()).unwrap();
+    assert_eq!(received.re, Some(id("c2")));
+    let device_k = pairing_key(
+        &device.shared_secret(&desktop.public_key()).unwrap(),
+        &device_t_pair,
+    );
+    assert_eq!(*device_k.as_bytes(), bytes32(p, "k"));
+    assert!(proofs_match(
+        &pair_done_proof(&device_k, &device_t_pair),
+        &proof_of(&received.body)
+    ));
+    assert_eq!(
+        proof_of(&received.body).to_text(),
+        text(&c, "pair_done_proof")
+    );
+
+    let second_k = k_of(&c, &c["second_pairing"]["pairing"]);
     let auth = &c["auth_connection"];
     let mut server_in = FrameReceiver::new(Direction::ClientToServer);
     let mut client_in = FrameReceiver::new(Direction::ServerToClient);
+    let mut phone_tx = FrameSender::new(Direction::ClientToServer);
+    let mut server_tx = FrameSender::new(Direction::ServerToClient);
     let hello_c = server_in
         .receive(text(auth, "client_hello").as_bytes())
         .unwrap();
     let hello_s = client_in
         .receive(text(auth, "server_hello").as_bytes())
         .unwrap();
-    let t_auth = auth_transcript_hash(&hello_c.raw, &hello_s.raw);
-    assert_eq!(t_auth.to_text(), text(auth, "t_auth"));
-    let z_e = ephemeral(&auth["server_eph_key"])
-        .agree(&ephemeral(&auth["client_eph_key"]).public_key())
-        .unwrap();
-    let keys = session_keys(&k, &z_e, &t_auth);
+    let server_t_auth = auth_transcript_hash(&hello_c.raw, text(auth, "server_hello").as_bytes());
+    let client_t_auth = auth_transcript_hash(text(auth, "client_hello").as_bytes(), &hello_s.raw);
+    assert_eq!(server_t_auth.to_text(), text(auth, "t_auth"));
+    assert_eq!(client_t_auth.to_text(), text(auth, "t_auth"));
+
+    let proof_text = proof_frame(
+        &mut phone_tx,
+        "c2",
+        Some("s1"),
+        Body::AuthProof(speedwave_remote_protocol::ProofBody {
+            proof: device_auth_proof(&device_k, &client_t_auth),
+        }),
+    );
+    let received = server_in.receive(proof_text.as_bytes()).unwrap();
+    let candidates = [
+        PairingKey::from_bytes(*second_k.as_bytes()),
+        PairingKey::from_bytes(*desktop_k.as_bytes()),
+    ];
+    let matched =
+        match_device_proof(&candidates, &server_t_auth, &proof_of(&received.body)).unwrap();
+    assert_eq!(matched, 1);
+    assert!(proofs_match(
+        &device_auth_proof(&candidates[matched], &server_t_auth),
+        &proof_of(&received.body)
+    ));
     assert_eq!(
-        match_device_proof(
-            &[PairingKey::from_bytes(*k.as_bytes())],
-            &t_auth,
-            &device_auth_proof(&k, &t_auth)
-        ),
-        Some(0)
+        proof_of(&received.body).to_text(),
+        text(&c, "device_auth_proof")
     );
 
-    let mut desktop_out = FrameSender::new(Direction::ServerToClient);
-    desktop_out.set_version(1);
-    desktop_out.authenticate(AeadKey::from_bytes(*keys.server_to_client.as_bytes()));
-    let mut device_out = FrameSender::new(Direction::ClientToServer);
-    device_out.set_version(1);
-    device_out.authenticate(AeadKey::from_bytes(*keys.client_to_server.as_bytes()));
-    client_in.set_version(1);
-    client_in.authenticate(AeadKey::from_bytes(*keys.server_to_client.as_bytes()));
-    server_in.set_version(1);
-    server_in.authenticate(AeadKey::from_bytes(*keys.client_to_server.as_bytes()));
+    let confirm_text = proof_frame(
+        &mut server_tx,
+        "s2",
+        Some("c2"),
+        Body::AuthConfirm(speedwave_remote_protocol::ProofBody {
+            proof: server_auth_proof(&candidates[matched], &server_t_auth),
+        }),
+    );
+    let received = client_in.receive(confirm_text.as_bytes()).unwrap();
+    assert!(proofs_match(
+        &server_auth_proof(&device_k, &client_t_auth),
+        &proof_of(&received.body)
+    ));
+    assert_eq!(
+        proof_of(&received.body).to_text(),
+        text(&c, "server_auth_proof")
+    );
 
-    let auth_ok = desktop_out
+    let eph_of = |body: &Body| match body {
+        Body::ClientHello(h) => h.eph_pub,
+        Body::ServerHello(h) => h.eph_pub,
+        other => panic!("not a hello: {other:?}"),
+    };
+    let server_z_e = ephemeral(&auth["server_eph_key"])
+        .agree(&eph_of(&hello_c.body))
+        .unwrap();
+    let client_z_e = ephemeral(&auth["client_eph_key"])
+        .agree(&eph_of(&hello_s.body))
+        .unwrap();
+    let server_keys = session_keys(&candidates[matched], &server_z_e, &server_t_auth);
+    let client_keys = session_keys(&device_k, &client_z_e, &client_t_auth);
+    assert_eq!(
+        server_keys.server_to_client.as_bytes(),
+        client_keys.server_to_client.as_bytes()
+    );
+    assert_eq!(
+        server_keys.client_to_server.as_bytes(),
+        client_keys.client_to_server.as_bytes()
+    );
+    assert_eq!(
+        *server_keys.client_to_server.as_bytes(),
+        bytes32(auth, "k_c2s")
+    );
+
+    let key_of = |key: &AeadKey| AeadKey::from_bytes(*key.as_bytes());
+    for sender in [&mut server_tx, &mut phone_tx] {
+        sender.set_version(1);
+    }
+    for receiver in [&mut client_in, &mut server_in] {
+        receiver.set_version(1);
+    }
+    server_tx
+        .authenticate(key_of(&server_keys.server_to_client))
+        .unwrap();
+    phone_tx
+        .authenticate(key_of(&client_keys.client_to_server))
+        .unwrap();
+    client_in
+        .authenticate(key_of(&client_keys.server_to_client))
+        .unwrap();
+    server_in
+        .authenticate(key_of(&server_keys.client_to_server))
+        .unwrap();
+
+    let auth_ok = server_tx
         .send(
             id("s3"),
             None,
@@ -715,10 +880,10 @@ fn both_sides_run_the_pairing_and_authentication_on_the_codec() {
         client_in.receive(auth_ok.as_bytes()).unwrap().frame_type(),
         FrameType::AuthOk
     );
-    let list = ping(&mut device_out, "c3");
+    let list = ping(&mut phone_tx, "c3");
     let received = server_in.receive(list.as_bytes()).unwrap();
     assert_eq!(received.seq, Some(0));
-    let answer = desktop_out
+    let answer = server_tx
         .send(
             id("s4"),
             Some(id("c3")),
