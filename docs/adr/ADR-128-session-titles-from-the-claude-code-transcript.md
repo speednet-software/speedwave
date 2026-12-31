@@ -4,6 +4,8 @@
 > **Date:** 2026-11-02
 > **Context:** One chat session had three labels: the tab showed the first user message, the conversation history showed the `custom-title` or `ai-title` line of the transcript and fell back to the first message, and the CLI's own `/resume` picker showed what Claude Code reads from the same lines. A Desktop session never had an `ai-title` line, because in stream-json mode Claude Code writes one only when its host asks for it, which Speedwave did not do. This ADR records where a session's title lives, who asks for it, and how it reaches the tab.
 
+> **Amendment (2026-12-31):** [ADR-149](ADR-149-chat-session-module-outside-tauri.md) moves the session into `crates/speedwave-runtime/src/chat/`. Where the text below names `desktop/src-tauri/src/control_channel.rs`, `desktop/src-tauri/src/history.rs` (`SessionTitles`), `chat.rs` (`StreamChunk::Result`) or `session_title.rs` (`TitleState`), the thing is now in `chat/control_channel.rs`, `chat/history.rs`, `chat/session.rs` or `chat/session_title.rs` of that module, and `desktop/src-tauri/tests/fixtures/` is `crates/speedwave-runtime/tests/fixtures/`. The decisions are unchanged.
+
 ## Glossary
 
 - **Session**: one Claude Code transcript with one session id. `/clear` and a new chat start a new one. The code's "conversation" (`ConversationSummary`, `resume_conversation`) is the same thing.

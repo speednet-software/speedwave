@@ -21,7 +21,7 @@
 
 ADR-090 (tab-keyed registry). Still true: the three identifiers and their lifetimes (decision 2), the transcript claim and its checks (decision 3), the per-tab start serializer and the start sequence (decision 1) and the rejected alternatives. No longer true:
 
-- Decision 1 says the registry is `desktop/src-tauri/src/chat_registry.rs::ChatSessions`, built once in `main.rs` as `SharedChatSessions` and injected as Tauri state. The registry is `crates/speedwave-runtime/src/chat/chat_registry.rs::ChatSessions`, a private part of `ChatService`, and the Tauri state is the `ChatService` (decision 3 above). `chat.rs` and `chat_session_cmd.rs::close_chat_tab_inner`, named there, are now `chat::session` in the module and an adapter in Desktop.
+- Decision 1 says the registry is `desktop/src-tauri/src/chat_registry.rs::ChatSessions`, built once in `main.rs` as `SharedChatSessions` and injected as Tauri state. The registry is `crates/speedwave-runtime/src/chat/chat_registry.rs::ChatSessions`, a private part of `ChatService`, and the Tauri state is the `ChatService` (decision 3 above). `chat.rs` and `chat_session_cmd.rs::close_chat_tab_inner`, named there, are now `chat::session` and `chat::operations::close_chat_tab_inner` in the module.
 - Decision 2 says `chat_registry.rs::validate_tab_id` delegates to `history::validate_session_id` in Desktop. Both are in the module (`chat::validate_tab_id` is re-exported).
 - Every other file path in ADR-090 that starts with `desktop/src-tauri/src/` and names `chat.rs`, `chat_registry.rs`, `history.rs`, `control_channel.rs` or `pii_display.rs` points at the module now.
 
