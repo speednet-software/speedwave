@@ -165,7 +165,7 @@ export async function requestBackendRestart(timeoutMs = RESTART_WAIT_MS): Promis
   if (run.reason !== null) throw new Error(`restart failed: ${run.reason}`);
 }
 
-async function defaultProjectName(): Promise<string> {
+export async function defaultProjectName(): Promise<string> {
   const projects = await invokeOr<{ default_project: string | null } | null>(null, 'list_projects');
   const project = projects?.default_project;
   if (!project) throw new Error('no default project');
