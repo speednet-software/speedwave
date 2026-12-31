@@ -7,7 +7,7 @@ import { PluginsComponent } from '../../plugins/plugins.component';
 import { PluginDetailComponent } from '../../plugins/plugin-detail/plugin-detail.component';
 import { RecreateOnDirective } from '../../shared/recreate-on.directive';
 import { AccessSectionComponent } from '../../settings/access-section/access-section.component';
-import { LlmProviderComponent } from '../../settings/llm-provider/llm-provider.component';
+import { LlmConfigurationsComponent } from '../../settings/llm-configurations/llm-configurations.component';
 import { SecuritySectionComponent } from '../../settings/security-section/security-section.component';
 import { ProjectGeneralComponent } from '../project-general/project-general.component';
 import { PROJECT_SECTIONS, type ProjectSection } from '../project-sections';
@@ -20,7 +20,7 @@ import { PROJECT_SECTIONS, type ProjectSection } from '../project-sections';
     AccessSectionComponent,
     IdeBridgeComponent,
     IntegrationsComponent,
-    LlmProviderComponent,
+    LlmConfigurationsComponent,
     PluginDetailComponent,
     PluginsComponent,
     ProjectGeneralComponent,
@@ -69,7 +69,7 @@ import { PROJECT_SECTIONS, type ProjectSection } from '../project-sections';
             <app-project-general [project]="project()" />
           }
           @case ('llm') {
-            <app-llm-provider [activeProject]="project()" (errorOccurred)="error.set($event)" />
+            <app-llm-configurations [project]="project()" (errorOccurred)="error.set($event)" />
           }
           @case ('security') {
             <div class="space-y-8">

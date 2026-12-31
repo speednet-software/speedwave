@@ -99,7 +99,11 @@ describe('SettingsComponent', () => {
     await fixture.whenStable();
     fixture.changeDetectorRef.markForCheck();
     fixture.detectChanges();
-    for (const selector of ['app-llm-provider', 'app-security-section', 'app-access-section']) {
+    for (const selector of [
+      'app-llm-configurations',
+      'app-security-section',
+      'app-access-section',
+    ]) {
       expect(fixture.nativeElement.querySelector(selector)).toBeNull();
     }
   });

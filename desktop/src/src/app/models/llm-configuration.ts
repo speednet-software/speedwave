@@ -12,12 +12,7 @@ export type KindGroup = 'subscription' | 'api_key' | 'own_server';
 
 /** Mirror of `speedwave_runtime::llm_configurations::ConfigurationStatus`. */
 export type ConfigurationStatus =
-  | 'signed_in'
-  | 'not_signed_in'
-  | 'key_ok'
-  | 'key_missing'
-  | 'server_configured'
-  | 'server_missing';
+  'signed_in' | 'not_signed_in' | 'key_ok' | 'key_missing' | 'server_configured' | 'server_missing';
 
 /** Mirror of `llm_configurations::HarnessRef`. */
 export interface HarnessRef {
@@ -131,7 +126,11 @@ export interface LlmConfigurationUpdate {
   clear_custom_headers: boolean;
 }
 
-/** Kinds that sign in with a subscription instead of holding a key or an address. */
+/**
+ * Kinds that sign in with a subscription instead of holding a key or an address.
+ * @param kind - the configuration kind.
+ * @returns whether the kind is a subscription.
+ */
 export function isSubscriptionKind(kind: ConfigurationKind): boolean {
   return kind === 'anthropic_oauth' || kind === 'chatgpt_oauth';
 }

@@ -5,7 +5,7 @@ interface ProjectSectionEntry {
 
 export const PROJECT_SECTIONS: readonly ProjectSectionEntry[] = [
   { id: 'general', label: 'General' },
-  { id: 'llm', label: 'LLM provider' },
+  { id: 'llm', label: 'LLM configurations' },
   { id: 'security', label: 'Security and PII' },
   { id: 'integrations', label: 'Integrations' },
   { id: 'plugins', label: 'Plugins' },

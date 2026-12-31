@@ -3,7 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { RouterModule } from '@angular/router';
 import { ProjectSettingsComponent } from './project-settings.component';
-import { LlmProviderComponent } from '../../settings/llm-provider/llm-provider.component';
+import { LlmConfigurationsComponent } from '../../settings/llm-configurations/llm-configurations.component';
 import { SecuritySectionComponent } from '../../settings/security-section/security-section.component';
 import { AccessSectionComponent } from '../../settings/access-section/access-section.component';
 import { IntegrationsComponent } from '../../integrations/integrations.component';
@@ -79,6 +79,10 @@ describe('ProjectSettingsComponent', () => {
       .trim();
   }
 
+  function clickTestId(testId: string): void {
+    (fixture.nativeElement.querySelector(`[data-testid="${testId}"]`) as HTMLElement).click();
+  }
+
   describe('subsection tabs', () => {
     it('lists the six subsections in order, each linking to the project route', () => {
       show('resql', 'general');
@@ -88,7 +92,7 @@ describe('ProjectSettingsComponent', () => {
       ) as HTMLAnchorElement[];
       expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
         'General',
-        'LLM provider',
+        'LLM configurations',
         'Security and PII',
         'Integrations',
         'Plugins',
@@ -128,8 +132,8 @@ describe('ProjectSettingsComponent', () => {
     it('LLM provider gets the project', () => {
       show('resql', 'llm');
 
-      const llm = fixture.debugElement.query(By.directive(LlmProviderComponent));
-      expect(llm.componentInstance.activeProject()).toBe('resql');
+      const llm = fixture.debugElement.query(By.directive(LlmConfigurationsComponent));
+      expect(llm.componentInstance.project()).toBe('resql');
     });
 
     it('Security and PII gives the project to the security and the read-only sections', () => {
@@ -183,37 +187,31 @@ describe('ProjectSettingsComponent', () => {
     it('shows one subsection at a time', () => {
       show('resql', 'llm');
 
-      expect(fixture.debugElement.query(By.directive(LlmProviderComponent))).not.toBeNull();
+      expect(fixture.debugElement.query(By.directive(LlmConfigurationsComponent))).not.toBeNull();
       expect(fixture.debugElement.query(By.directive(SecuritySectionComponent))).toBeNull();
       expect(fixture.debugElement.query(By.directive(ProjectGeneralComponent))).toBeNull();
     });
   });
 
   describe('project-scoped subsections across a project switch', () => {
-    const configs: Record<string, unknown> = {
-      'no-llm': {
-        provider: 'anthropic',
-        model: null,
-        base_url: null,
-        default_base_url: null,
-        providers: [],
-      },
-      'with-openrouter': {
-        provider: 'anthropic',
-        model: 'openai/gpt-4o-mini',
-        base_url: null,
-        default_base_url: null,
-        providers: [
-          {
-            id: 'openrouter',
-            kind: 'open_router',
-            model: 'openai/gpt-4o-mini',
-            has_api_key: true,
-            context_tokens: 128000,
-          },
-        ],
-        active: { provider_id: 'openrouter', model: 'openai/gpt-4o-mini' },
-      },
+    const configurations: Record<string, unknown[]> = {
+      'no-llm': [],
+      'with-openrouter': [
+        {
+          id: 'openrouter',
+          kind: 'open_router',
+          group: 'api_key',
+          name: 'OpenRouter',
+          base_url: null,
+          model: 'openai/gpt-4o-mini',
+          context_tokens: 128000,
+          has_api_key: true,
+          has_custom_headers: false,
+          status: 'key_ok',
+          works_with: [{ slug: 'claude-code', name: 'Claude Code' }],
+          can_sign_in: false,
+        },
+      ],
     };
     const emptyPolicy = {
       enabled_policies: [],
@@ -224,9 +222,7 @@ describe('ProjectSettingsComponent', () => {
     let backendProject = 'no-llm';
     let configLoads: string[] = [];
     let policyLoads: string[] = [];
-    let authCalls: string[] = [];
-    let authStatus: (project: string) => Promise<unknown>;
-    let updateLlmConfig: (update: Record<string, unknown>) => Promise<unknown>;
+    let removeConfiguration: (project: unknown) => Promise<unknown>;
     let updateSecurityPolicy: (project: unknown) => Promise<unknown>;
 
     function refuseUnlessActive(project: unknown): void {
@@ -241,31 +237,29 @@ describe('ProjectSettingsComponent', () => {
       backendProject = 'no-llm';
       configLoads = [];
       policyLoads = [];
-      authCalls = [];
-      authStatus = async () => ({ api_key_configured: false, oauth_authenticated: false });
-      updateLlmConfig = async (update) => refuseUnlessActive(update['project']);
+      removeConfiguration = async (project) => refuseUnlessActive(project);
       updateSecurityPolicy = async (project) => refuseUnlessActive(project);
       const base = mockTauri.invokeHandler;
       mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
         switch (cmd) {
-          case 'get_llm_config': {
+          case 'list_llm_configurations': {
             const project = String(args?.['project'] ?? backendProject);
             configLoads.push(project);
-            return configs[project];
+            return { configurations: configurations[project], managed_by_policy: false };
           }
+          case 'list_llm_kinds':
+          case 'list_llm_pairs':
+            return [];
+          case 'get_default_llm_pair':
+            return null;
+          case 'remove_llm_configuration':
+            return removeConfiguration(args?.['project']);
           case 'get_security_policy':
             policyLoads.push(String(args?.['project'] ?? backendProject));
             return emptyPolicy;
           case 'list_pii_rules':
           case 'list_security_policy_templates':
             return [];
-          case 'discover_llm_models':
-            return { models: [{ id: 'openai/gpt-4o-mini', context_length: 128000 }] };
-          case 'get_auth_status':
-            authCalls.push(String(args?.['project']));
-            return authStatus(String(args?.['project']));
-          case 'update_llm_config':
-            return updateLlmConfig(args?.['update'] as Record<string, unknown>);
           case 'update_security_policy':
             return updateSecurityPolicy(args?.['project']);
           default:
@@ -285,13 +279,14 @@ describe('ProjectSettingsComponent', () => {
       fixture.componentRef.setInput('section', section);
       fixture.componentRef.setInput('project', project);
       await settle();
+      await settle();
     }
 
     function llmForm(
       on: ComponentFixture<ProjectSettingsComponent> = fixture
-    ): LlmProviderComponent {
-      return on.debugElement.query(By.directive(LlmProviderComponent))
-        .componentInstance as LlmProviderComponent;
+    ): LlmConfigurationsComponent {
+      return on.debugElement.query(By.directive(LlmConfigurationsComponent))
+        .componentInstance as LlmConfigurationsComponent;
     }
 
     function securitySection(): SecuritySectionComponent {
@@ -299,96 +294,35 @@ describe('ProjectSettingsComponent', () => {
         .componentInstance as SecuritySectionComponent;
     }
 
-    it('loads the provider form of the project a switch lands on, keeping nothing from the one it left', async () => {
+    it('loads the configurations of the project a switch lands on, keeping nothing from the one it left', async () => {
       await showProject('no-llm');
       const before = llmForm();
-      before.onExtraKeyInput(before.extraProviders()[0], 'sk-or-typed-for-the-project-left');
 
       await showProject('with-openrouter');
       const after = llmForm();
 
       expect(after).not.toBe(before);
       expect(configLoads).toEqual(['no-llm', 'with-openrouter']);
-      const openrouter = after.extraProviders().find((p) => p.id === 'openrouter');
-      expect(openrouter?.model).toBe('openai/gpt-4o-mini');
-      expect(openrouter?.hasKey).toBe(true);
-      expect(openrouter?.contextTokens).toBe(128000);
-      expect(openrouter?.keyInput).toBe('');
-      expect(openrouter?.keyTouched).toBe(false);
+      expect(text('llm-config-openrouter')).toContain('OpenRouter');
     });
 
-    it('applies a sign-in status that lands after the view is left while the app stays on its project', async () => {
-      const late = { api_key_configured: true, oauth_authenticated: true };
-      const status = createDeferred();
-      authStatus = () => status.promise.then(() => late);
-      const applied = vi.spyOn(TestBed.inject(ProjectStateService), 'applyAuthStatus');
-      await showProject('no-llm');
+    it('still refreshes the pending changes of a removal that lands after the view is left', async () => {
+      const removal = createDeferred();
+      removeConfiguration = () =>
+        removal.promise.then(() => ({ configuration: null, restage_error: null }));
+      const refresh = vi
+        .spyOn(TestBed.inject(PendingChangesService), 'refresh')
+        .mockResolvedValue();
+      await showProject('with-openrouter');
+      refresh.mockClear();
 
+      clickTestId('llm-action-remove');
+      await settle();
+      clickTestId('llm-action-remove-confirm');
+      await settle();
       fixture.destroy();
-      status.resolve();
+      removal.resolve();
       await new Promise((resolve) => setTimeout(resolve));
-
-      expect(authCalls).toEqual(['no-llm']);
-      expect(applied).toHaveBeenCalledWith('no-llm', late);
-    });
-
-    it('applies a sign-in status to the project it was fetched for', async () => {
-      const left = { api_key_configured: true, oauth_authenticated: true };
-      const status = createDeferred();
-      authStatus = (project) =>
-        project === 'no-llm'
-          ? status.promise.then(() => left)
-          : Promise.resolve({ api_key_configured: false, oauth_authenticated: false });
-      const applied = vi.spyOn(TestBed.inject(ProjectStateService), 'applyAuthStatus');
-
-      await showProject('no-llm');
-      await showProject('with-openrouter');
-      status.resolve();
-      await settle();
-
-      expect(authCalls).toEqual(['no-llm', 'with-openrouter']);
-      expect(applied).toHaveBeenCalledWith('no-llm', left);
-    });
-
-    it('still refreshes the pending changes of a save that lands after the view is left', async () => {
-      const save = createDeferred();
-      updateLlmConfig = () => save.promise;
-      const refresh = vi
-        .spyOn(TestBed.inject(PendingChangesService), 'refresh')
-        .mockResolvedValue();
-      const warn = vi.spyOn(console, 'warn');
-      await showProject('with-openrouter');
-      const form = llmForm();
-      refresh.mockClear();
-
-      const saving = form.saveConfig();
-      await settle();
-      fixture.destroy();
-      save.resolve();
-      await saving;
-
-      expect(refresh.mock.calls).toEqual([['with-openrouter']]);
-      expect(
-        warn.mock.calls.filter((args) => args.some((a) => String(a).includes('NG0953')))
-      ).toEqual([]);
-    });
-
-    it('refreshes the pending changes of the project a replaced form saved', async () => {
-      const save = createDeferred();
-      updateLlmConfig = () => save.promise;
-      const refresh = vi
-        .spyOn(TestBed.inject(PendingChangesService), 'refresh')
-        .mockResolvedValue();
-      await showProject('with-openrouter');
-      const before = llmForm();
-      refresh.mockClear();
-
-      const saving = before.saveConfig();
-      await settle();
-      await showProject('no-llm');
-      refresh.mockClear();
-      save.resolve();
-      await saving;
 
       expect(refresh.mock.calls).toEqual([['with-openrouter']]);
     });
