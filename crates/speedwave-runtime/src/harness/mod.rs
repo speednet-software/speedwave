@@ -12,9 +12,8 @@ pub use claude_code_history::{
     TranscriptTail,
 };
 pub use interactive::Interactive;
-pub(crate) use manifest::WireFormat;
 pub use manifest::{HarnessCapabilities, HarnessManifest};
-pub use plugin::{claude_code, claude_code_version, HarnessPlugin};
+pub use plugin::{claude_code, claude_code_version, registered_descriptions, HarnessPlugin};
 
 #[cfg(test)]
 pub(crate) use plugin::test_support;

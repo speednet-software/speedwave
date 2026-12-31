@@ -23,6 +23,7 @@ fs2 = "0.4"
 log = { workspace = true }
 regex = "1"
 speedwave-access-policy = { path = "../access-policy" }
+speedwave-llm-config = { path = "../llm-config" }
 speedwave-browser-policy = { path = "../browser-policy" }
 speedwave-browser-protocol = { path = "../browser-protocol" }
 speedwave-claude-code-adapter = { path = "../claude-code-adapter" }

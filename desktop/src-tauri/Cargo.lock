@@ -8400,6 +8400,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "speedwave-llm-config"
+version = "0.0.0"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "speedwave-migrations"
 version = "0.0.0"
 dependencies = [
@@ -8474,6 +8483,7 @@ dependencies = [
  "speedwave-crypto",
  "speedwave-fs",
  "speedwave-harness-protocol",
+ "speedwave-llm-config",
  "speedwave-pii-engine",
  "speedwave-pii-ner",
  "speedwave-secret-store",

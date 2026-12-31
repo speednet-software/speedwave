@@ -1,4 +1,4 @@
-use super::manifest::ModelAccess;
+use speedwave_llm_config::AccessClass;
 
 use super::HarnessPlugin;
 
@@ -59,7 +59,7 @@ pub fn needs_login(plugin: &HarnessPlugin, settings: &ProjectSettings) -> bool {
     plugin
         .manifest()
         .model_access
-        .contains(&ModelAccess::ProducerSubscription)
+        .contains(&AccessClass::ProducerSubscription)
         && active_provider_is_subscription(settings)
 }
 
@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn a_harness_without_the_subscription_route_needs_no_login() {
         let mut manifest = claude_code().manifest().clone();
-        manifest.model_access = vec![ModelAccess::ApiKey];
+        manifest.model_access = vec![AccessClass::ApiKey];
         let plugin =
             crate::harness::test_support::plugin(manifest, "speedwave-harness-claude-code");
         let settings = with_active_kind(LlmProviderKind::AnthropicOauth, "p1");

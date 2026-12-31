@@ -297,7 +297,7 @@ fn render_proxy_config_full(
     let speaks_anthropic = harness
         .manifest()
         .wire_formats
-        .contains(&crate::harness::WireFormat::AnthropicMessages);
+        .contains(&speedwave_llm_config::WireFormat::AnthropicMessages);
     let routes = if llm.is_unconfigured() {
         Vec::new()
     } else if speaks_anthropic {

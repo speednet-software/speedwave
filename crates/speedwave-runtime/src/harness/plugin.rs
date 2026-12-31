@@ -4,6 +4,8 @@ use super::manifest::{parse_harness_manifest, HarnessManifest};
 
 use super::trust;
 
+use speedwave_llm_config::HarnessDescription;
+
 use std::sync::LazyLock;
 
 const CLAUDE_CODE_MANIFEST: &str = include_str!("../../harnesses/claude-code/plugin.json");
@@ -58,6 +60,16 @@ impl HarnessPlugin {
         trust::grants_subscription_route(&self.manifest.slug, &self.image_name)
     }
 
+    pub(crate) fn description(&self) -> HarnessDescription {
+        HarnessDescription {
+            slug: self.manifest.slug.clone(),
+            accepted_access: self.manifest.model_access.clone(),
+            accepted_wire_formats: self.manifest.wire_formats.clone(),
+            preinstalled_trusted: self.grants_subscription_route(),
+            experimental: trust::is_experimental(&self.manifest.slug),
+        }
+    }
+
     pub(crate) fn validate_session_id(&self, id: &str) -> Result<(), String> {
         self.rules.validate_session_id(id)
     }
@@ -77,6 +89,11 @@ impl HarnessPlugin {
 /// The pinned Claude Code version, the single source of the pin.
 pub fn claude_code_version() -> &'static str {
     &claude_code().manifest.version_pin
+}
+
+/// The neutral description of every registered harness plugin.
+pub fn registered_descriptions() -> Vec<HarnessDescription> {
+    vec![CLAUDE_CODE.description()]
 }
 
 /// The Claude Code plugin that ships with Speedwave.
@@ -100,6 +117,7 @@ pub(crate) mod test_support {
 )]
 mod tests {
     use super::*;
+    use speedwave_llm_config::{AccessClass, EnabledHarnesses, Kind, WireFormat};
 
     #[test]
     fn the_bundled_claude_code_plugin_passes_validation() {
@@ -137,5 +155,49 @@ mod tests {
             def.build_args,
             [(image.version_arg.as_str(), claude_code_version())]
         );
+    }
+
+    #[test]
+    fn the_bundled_claude_code_manifest_describes_a_stable_trusted_harness() {
+        let description = claude_code().description();
+
+        assert_eq!(description.slug, "claude-code");
+        assert!(description.preinstalled_trusted);
+        assert!(!description.experimental);
+        assert_eq!(
+            description.accepted_wire_formats,
+            [WireFormat::AnthropicMessages]
+        );
+        assert_eq!(
+            description.accepted_access,
+            [AccessClass::ProducerSubscription, AccessClass::ApiKey]
+        );
+    }
+
+    #[test]
+    fn registered_claude_code_accepts_its_four_kinds_only() {
+        let descriptions = registered_descriptions();
+        let enabled = EnabledHarnesses::of(&descriptions, false);
+
+        assert_eq!(
+            enabled.kinds(),
+            [
+                Kind::AnthropicSubscription,
+                Kind::AnthropicApiKey,
+                Kind::OpenRouter,
+                Kind::LocalServer
+            ]
+        );
+    }
+
+    #[test]
+    fn an_image_that_is_not_the_preinstalled_one_is_not_trusted() {
+        let plugin = test_support::plugin(
+            claude_code().manifest().clone(),
+            "speedwave-harness-claude-code",
+        );
+
+        assert!(!plugin.description().preinstalled_trusted);
+        assert!(!plugin.description().accepts(Kind::AnthropicSubscription));
     }
 }

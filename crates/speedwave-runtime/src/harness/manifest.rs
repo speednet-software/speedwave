@@ -1,3 +1,5 @@
+use speedwave_llm_config::{AccessClass, WireFormat};
+
 use serde::{Deserialize, Serialize};
 
 use std::collections::{BTreeMap, HashSet};
@@ -45,7 +47,7 @@ pub struct HarnessManifest {
     pub(crate) container: HarnessContainer,
     pub(crate) interactive: HarnessInteractive,
     pub(crate) wire_formats: Vec<WireFormat>,
-    pub(crate) model_access: Vec<ModelAccess>,
+    pub(crate) model_access: Vec<AccessClass>,
     /// What the harness supports.
     pub capabilities: HarnessCapabilities,
     pub(crate) config_dir: String,
@@ -80,19 +82,6 @@ pub(crate) struct HarnessContainer {
 #[serde(deny_unknown_fields)]
 pub(crate) struct HarnessInteractive {
     pub(crate) command: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
-pub(crate) enum WireFormat {
-    #[serde(rename = "anthropic-messages")]
-    AnthropicMessages,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ModelAccess {
-    ProducerSubscription,
-    ApiKey,
 }
 
 /// Capabilities a harness declares; the UI hides what a harness does not report.
@@ -669,11 +658,16 @@ mod tests {
     }
 
     #[test]
+    fn the_openai_responses_wire_format_is_accepted() {
+        let mut value = bundled();
+        value["wire_formats"] = json!(["anthropic-messages", "openai-responses"]);
+
+        assert!(parse(&value).is_ok());
+    }
+
+    #[test]
     fn an_unknown_wire_format_is_rejected() {
-        assert!(
-            error_of(|v| v["wire_formats"] = json!(["openai-responses"]))
-                .contains("unknown variant")
-        );
+        assert!(error_of(|v| v["wire_formats"] = json!(["gemini"])).contains("unknown variant"));
     }
 
     #[test]

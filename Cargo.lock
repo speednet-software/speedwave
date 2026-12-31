@@ -6750,6 +6750,7 @@ dependencies = [
  "speedwave-crypto",
  "speedwave-fs",
  "speedwave-harness-protocol",
+ "speedwave-llm-config",
  "speedwave-pii-engine",
  "speedwave-pii-ner",
  "speedwave-secret-store",

@@ -8,6 +8,12 @@ const TRUSTED_HARNESSES: &[TrustedHarness] = &[TrustedHarness {
     image_name: crate::build::IMAGE_CLAUDE,
 }];
 
+const STABLE_HARNESSES: &[&str] = &["claude-code"];
+
+pub(super) fn is_experimental(slug: &str) -> bool {
+    !STABLE_HARNESSES.contains(&slug)
+}
+
 pub(super) fn grants_subscription_route(slug: &str, image_name: &str) -> bool {
     TRUSTED_HARNESSES
         .iter()
@@ -17,6 +23,13 @@ pub(super) fn grants_subscription_route(slug: &str, image_name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_claude_code_is_stable() {
+        assert!(!is_experimental("claude-code"));
+        assert!(is_experimental("codex"));
+        assert!(is_experimental(""));
+    }
 
     #[test]
     fn the_preinstalled_claude_code_image_is_trusted() {

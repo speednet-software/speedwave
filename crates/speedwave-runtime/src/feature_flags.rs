@@ -13,14 +13,17 @@ pub enum Feature {
     Browser,
     /// File drop into CLI sessions.
     CliFileDrop,
+    /// Harnesses other than Claude Code and the kinds only they accept.
+    ExperimentalHarnesses,
 }
 
 impl Feature {
-    pub(crate) const ALL: [Feature; 4] = [
+    pub(crate) const ALL: [Feature; 5] = [
         Feature::Office,
         Feature::TelemetrySettings,
         Feature::Browser,
         Feature::CliFileDrop,
+        Feature::ExperimentalHarnesses,
     ];
 
     pub(crate) fn key(self) -> &'static str {
@@ -29,6 +32,7 @@ impl Feature {
             Self::TelemetrySettings => "telemetry_settings",
             Self::Browser => "browser",
             Self::CliFileDrop => "cli_file_drop",
+            Self::ExperimentalHarnesses => "experimental_harnesses",
         }
     }
 
@@ -85,6 +89,10 @@ mod tests {
         assert_eq!(Feature::TelemetrySettings.key(), "telemetry_settings");
         assert_eq!(Feature::Browser.key(), "browser");
         assert_eq!(Feature::CliFileDrop.key(), "cli_file_drop");
+        assert_eq!(
+            Feature::ExperimentalHarnesses.key(),
+            "experimental_harnesses"
+        );
     }
 
     #[test]
@@ -187,7 +195,7 @@ mod tests {
         let migrated = migrate_legacy_beta(Some(stored(&[("future_flag", true)])), Some(true));
         assert_eq!(
             serde_json::to_string(&migrated).unwrap(),
-            r#"{"browser":true,"cli_file_drop":true,"future_flag":true,"office":true,"telemetry_settings":true}"#
+            r#"{"browser":true,"cli_file_drop":true,"experimental_harnesses":true,"future_flag":true,"office":true,"telemetry_settings":true}"#
         );
     }
 }
