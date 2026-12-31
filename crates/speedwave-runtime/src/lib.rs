@@ -254,9 +254,9 @@ pub mod api {
     pub mod harness {
         pub use crate::harness::{
             check_signed_in, claude_code, claude_code_conversation, claude_code_sessions_dir,
-            claude_code_version, codex, needs_login, probe_signed_in, registered_plugins,
-            summarize_transcript_head, HarnessCapabilities, HarnessManifest, HarnessPlugin,
-            Interactive, TranscriptHead, TranscriptTail,
+            claude_code_version, codex, needs_login, plugin_for_login_source, probe_signed_in,
+            registered_plugins, summarize_transcript_head, HarnessCapabilities, HarnessManifest,
+            HarnessPlugin, Interactive, TranscriptHead, TranscriptTail,
         };
     }
     /// Items of `host_listener` that other crates use.
@@ -324,10 +324,11 @@ pub mod api {
     pub mod oauth_login {
         pub use crate::oauth_login::{
             disable_disconnected_service, disconnect_plugin, disconnect_service,
-            feature_statuses_in, remove_credential_file_guarded, stored_app_ids, BusyPort,
-            DeviceCode, GithubLogin, LoginEnd, LoginProgress, LoginRun, PluginLogin,
-            PreparedPluginLogin, PreparedSharepointLogin, PreparedSlackLogin, SharepointLogin,
-            SlackFeatureStatus, SlackLogin, MICROSOFT_PROVIDER_ID, SLACK_PROVIDER_ID,
+            feature_statuses_in, relay_login_callback, remove_credential_file_guarded,
+            stored_app_ids, BusyPort, DeviceCode, GithubLogin, LoginEnd, LoginProgress, LoginRun,
+            PluginLogin, PreparedPluginLogin, PreparedSharepointLogin, PreparedSlackLogin,
+            RelayControls, RelayNotice, SharepointLogin, SlackFeatureStatus, SlackLogin,
+            MICROSOFT_PROVIDER_ID, SLACK_PROVIDER_ID,
         };
     }
     /// Items of `oauth_persist` that other crates use.

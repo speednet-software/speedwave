@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 const EPHEMERAL_BIND_ATTEMPTS: usize = 8;
 const CALLBACK_PATH: &str = "/callback";
-const CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
+pub(super) const CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_REQUEST_LINE_BYTES: usize = 16 * 1024;
 const NOT_A_CALLBACK_ADDRESS: &str = "that is not a callback address, paste the whole address of the page the browser ended on (http://localhost:<port>/callback?code=...&state=...)";
 
@@ -324,7 +324,7 @@ fn settle_pasted(
     }
 }
 
-async fn accept_any(
+pub(super) async fn accept_any(
     primary: &tokio::net::TcpListener,
     secondary: Option<&tokio::net::TcpListener>,
 ) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
@@ -340,27 +340,33 @@ async fn accept_any(
 async fn read_callback_request(
     stream: &mut tokio::net::TcpStream,
 ) -> Result<Option<String>, String> {
-    let mut acc = Vec::with_capacity(512);
-    let mut chunk = [0u8; 1024];
-    let first_line = loop {
-        if let Some(pos) = acc.windows(2).position(|w| w == b"\r\n") {
-            break String::from_utf8_lossy(&acc[..pos]).into_owned();
-        }
-        if acc.len() >= MAX_REQUEST_LINE_BYTES {
-            break String::from_utf8_lossy(&acc).into_owned();
-        }
-        let n = stream.read(&mut chunk).await.map_err(|e| e.to_string())?;
-        if n == 0 {
-            break String::from_utf8_lossy(&acc).into_owned();
-        }
-        acc.extend_from_slice(&chunk[..n]);
-    };
+    let first_line = read_request_line(stream).await?;
     let target = first_line.split_whitespace().nth(1).unwrap_or("");
     let callback_prefix = format!("{CALLBACK_PATH}?");
     if let Some(q) = target.strip_prefix(callback_prefix.as_str()) {
         Ok(Some(q.to_string()))
     } else {
         Ok(None)
+    }
+}
+
+pub(super) async fn read_request_line(
+    stream: &mut tokio::net::TcpStream,
+) -> Result<String, String> {
+    let mut acc = Vec::with_capacity(512);
+    let mut chunk = [0u8; 1024];
+    loop {
+        if let Some(pos) = acc.windows(2).position(|w| w == b"\r\n") {
+            break Ok(String::from_utf8_lossy(&acc[..pos]).into_owned());
+        }
+        if acc.len() >= MAX_REQUEST_LINE_BYTES {
+            break Ok(String::from_utf8_lossy(&acc).into_owned());
+        }
+        let n = stream.read(&mut chunk).await.map_err(|e| e.to_string())?;
+        if n == 0 {
+            break Ok(String::from_utf8_lossy(&acc).into_owned());
+        }
+        acc.extend_from_slice(&chunk[..n]);
     }
 }
 
@@ -419,7 +425,10 @@ fn callback_path_of(target: &str) -> &str {
     }
 }
 
-async fn write_http_response(stream: &mut tokio::net::TcpStream, body: &str) -> Result<(), String> {
+pub(super) async fn write_http_response(
+    stream: &mut tokio::net::TcpStream,
+    body: &str,
+) -> Result<(), String> {
     let resp = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),

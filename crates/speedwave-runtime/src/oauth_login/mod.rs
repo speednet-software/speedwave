@@ -2,6 +2,7 @@ mod credentials;
 mod device_code;
 mod disconnect;
 mod github;
+mod login_relay;
 mod loopback;
 mod plugin;
 mod sharepoint;
@@ -17,6 +18,7 @@ pub use disconnect::{
     remove_credential_file_guarded,
 };
 pub use github::GithubLogin;
+pub use login_relay::{relay_login_callback, RelayControls, RelayNotice};
 pub use plugin::{PluginLogin, PreparedPluginLogin};
 pub use sharepoint::{stored_app_ids, PreparedSharepointLogin, SharepointLogin};
 pub use slack::{PreparedSlackLogin, SlackLogin};
