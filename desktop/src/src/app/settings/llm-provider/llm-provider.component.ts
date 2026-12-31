@@ -614,6 +614,8 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
   oauthSignIn = signal<SignInDisplay>('pending');
   loggingOut = signal(false);
 
+  private statusRequest = 0;
+
   private readonly oauthWatcher = inject(OauthCompletionWatcher);
 
   extraProviders = signal<ExtraProviderEdit[]>(fixedExtraRows());
@@ -668,6 +670,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
   constructor() {
     this.oauthWatcher.attach({
       activeProject: () => this.activeProject(),
+      latestStatusRequest: () => this.statusRequest,
       lastKnown: () => this.oauthSignIn(),
       shouldProbe: () => this.effectiveTarget() === 'anthropic',
       onLoginDetected: () => this.onOAuthDone(true),
@@ -1018,15 +1021,17 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     () => this.baseUrl() || this.baseUrlByProvider['local'] || ''
   );
 
-  /** Loads the current Anthropic authentication status from the backend. */
+  /** Loads the current Anthropic authentication status; the newest started request wins. */
   async loadAuthStatus(): Promise<void> {
     const project = this.activeProject();
     if (!project) return;
+    const request = ++this.statusRequest;
+    const latest = (): boolean => request === this.statusRequest;
     try {
       const status = await getAuthStatus<AuthStatusResponse>(this.tauri, { project });
-      this.applyAuthStatusFor(project, status);
+      if (latest()) this.applyAuthStatusFor(project, status);
     } catch (e) {
-      if (this.activeProject() === project && this.oauthSignIn() === 'pending') {
+      if (latest() && this.activeProject() === project && this.oauthSignIn() === 'pending') {
         this.oauthSignIn.set('none');
         this.log.debug(
           `loadAuthStatus: get_auth_status failed for ${project}: ${e instanceof Error ? e.message : String(e)}`
