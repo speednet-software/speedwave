@@ -23,12 +23,13 @@ pub(crate) async fn list_conversations(
 pub(crate) async fn get_conversation(
     project: String,
     session_id: String,
+    until_offset: Option<u64>,
     state: tauri::State<'_, Arc<ChatService>>,
 ) -> Result<ConversationTranscript, String> {
     let chat = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         check_project(&project)?;
-        chat.conversation(&project, &session_id)
+        chat.conversation(&project, &session_id, until_offset)
     })
     .await
     .map_err(|e| e.to_string())?

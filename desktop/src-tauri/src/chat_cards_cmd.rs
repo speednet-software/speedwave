@@ -1,8 +1,6 @@
+use speedwave_runtime::api::chat::restorable_among;
 use speedwave_runtime::api::consts::data_dir;
-use speedwave_runtime::api::resources::MAX_CHAT_TABS;
-use speedwave_runtime::api::session::{
-    is_session_id, read_open_cards, write_open_cards, OpenCard, OpenCards,
-};
+use speedwave_runtime::api::session::{read_open_cards, write_open_cards, OpenCards};
 
 #[tauri::command]
 pub(crate) async fn save_open_cards(open: OpenCards) -> Result<(), String> {
@@ -24,47 +22,12 @@ pub(crate) async fn load_open_cards() -> Result<OpenCards, String> {
     .map_err(|e| e.to_string())?
 }
 
-fn restorable_among(
-    saved: OpenCards,
-    registered: anyhow::Result<Vec<String>>,
-) -> Result<OpenCards, String> {
-    registered
-        .map(|registered| restorable(saved, &registered))
-        .map_err(|e| format!("the registered projects could not be read: {e}"))
-}
-
-fn restorable(saved: OpenCards, registered: &[String]) -> OpenCards {
-    let total = saved.cards.len();
-    let cards: Vec<OpenCard> = saved
-        .cards
-        .into_iter()
-        .filter(|card| is_restorable(card) && registered.contains(&card.project))
-        .take(MAX_CHAT_TABS as usize)
-        .collect();
-    if cards.len() < total {
-        log::warn!(
-            "skipped {} of {total} saved chat cards",
-            total - cards.len()
-        );
-    }
-    let active_card_id = saved
-        .active_card_id
-        .filter(|id| cards.iter().any(|card| &card.card_id == id));
-    OpenCards {
-        cards,
-        active_card_id,
-    }
-}
-
-fn is_restorable(card: &OpenCard) -> bool {
-    speedwave_runtime::api::chat::validate_tab_id(&card.card_id).is_ok()
-        && crate::types::check_project(&card.project).is_ok()
-        && card.session_id.as_deref().is_none_or(is_session_id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use speedwave_runtime::api::chat::restorable;
+    use speedwave_runtime::api::resources::MAX_CHAT_TABS;
+    use speedwave_runtime::api::session::OpenCard;
 
     const ID_A: &str = "550e8400-e29b-41d4-a716-446655440000";
     const ID_B: &str = "550e8400-e29b-41d4-a716-446655440001";

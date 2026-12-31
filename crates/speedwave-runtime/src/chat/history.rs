@@ -1077,14 +1077,54 @@ fn is_turn_origin_message(msg: &ConversationMessage) -> bool {
 pub(crate) fn get_conversation(
     project: &str,
     session_id: &str,
+    until_offset: Option<u64>,
 ) -> anyhow::Result<ConversationTranscript> {
-    get_conversation_impl(consts::data_dir(), project, session_id)
+    get_conversation_impl(consts::data_dir(), project, session_id, until_offset)
+}
+
+pub(crate) fn transcript_len(project: &str, session_id: &str) -> Option<u64> {
+    transcript_len_impl(consts::data_dir(), project, session_id)
+}
+
+fn transcript_len_impl(data_dir: &Path, project: &str, session_id: &str) -> Option<u64> {
+    let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
+    match fs::metadata(path) {
+        Ok(meta) => Some(meta.len()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+        Err(_) => None,
+    }
+}
+
+struct LinesBefore<R> {
+    lines: std::io::Split<R>,
+    offset: u64,
+    until: Option<u64>,
+}
+
+impl<R: BufRead> Iterator for LinesBefore<R> {
+    type Item = std::io::Result<String>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let past = self.until.is_some_and(|limit| self.offset >= limit);
+        let raw = if past { None } else { self.lines.next() };
+        raw.map(|raw| {
+            raw.and_then(|mut bytes| {
+                self.offset += bytes.len() as u64 + 1;
+                if bytes.last() == Some(&b'\r') {
+                    bytes.pop();
+                }
+                String::from_utf8(bytes)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            })
+        })
+    }
 }
 
 fn get_conversation_impl(
     data_dir: &Path,
     project: &str,
     session_id: &str,
+    until_offset: Option<u64>,
 ) -> anyhow::Result<ConversationTranscript> {
     validate_session_id(session_id)?;
 
@@ -1092,10 +1132,14 @@ fn get_conversation_impl(
     let file = fs::File::open(&path)
         .map_err(|e| anyhow::anyhow!("cannot read session {session_id}: {e}"))?;
 
-    let reader = BufReader::new(file);
+    let lines = LinesBefore {
+        lines: BufReader::new(file).split(b'\n'),
+        offset: 0,
+        until: until_offset,
+    };
     let mut messages: Vec<ConversationMessage> = Vec::new();
     let mut dedupe = TranscriptDedupe::default();
-    for line in reader.lines().take(MAX_TRANSCRIPT_LINES) {
+    for line in lines.take(MAX_TRANSCRIPT_LINES) {
         let line = line.map_err(|e| anyhow::anyhow!("io error reading session: {e}"))?;
         let Some(parsed) = parse_jsonl_line(&line) else {
             continue;
@@ -2385,7 +2429,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(transcript.messages.len(), 2);
         assert_eq!(transcript.messages[0].role, "user");
         assert_eq!(transcript.messages[0].content, "real question");
@@ -2409,7 +2453,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(
             transcript.messages.len(),
             3,
@@ -2444,7 +2488,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(transcript.messages.len(), 1);
         match &transcript.messages[0].blocks.as_ref().unwrap()[0] {
             MessageBlock::ControlChip { command, argument } => {
@@ -2475,7 +2519,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(transcript.messages.len(), 3);
         match &transcript.messages[0].blocks.as_ref().unwrap()[0] {
             MessageBlock::ControlChip { command, argument } => {
@@ -2514,7 +2558,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         let shapes: Vec<String> = transcript
             .messages
             .iter()
@@ -2552,7 +2596,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(transcript.messages.len(), 1);
         match &transcript.messages[0].blocks.as_ref().unwrap()[0] {
             MessageBlock::ControlChip { command, argument } => {
@@ -2585,7 +2629,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         let contents: Vec<&str> = transcript
             .messages
             .iter()
@@ -2630,7 +2674,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         let contents: Vec<&str> = transcript
             .messages
             .iter()
@@ -2699,7 +2743,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(transcript.messages.len(), 1);
         assert_eq!(
             transcript.messages[0].content,
@@ -3381,7 +3425,7 @@ mod tests {
             ],
         );
 
-        let result = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let result = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(result.session_id, id);
         assert_eq!(result.messages.len(), 2);
         assert_eq!(result.messages[0].role, "user");
@@ -3414,7 +3458,7 @@ mod tests {
             format!(r#"{{"type":"user","message":{{"role":"user","content":"{tokenized}"}}}}"#);
         write_session(&dir, id, &[&line]);
 
-        let mut transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let mut transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert!(
             transcript.messages[0].content.contains("TOKEN_"),
             "history.rs must read the tokenized source as-is"
@@ -3438,7 +3482,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         setup_sessions_dir(tmp.path(), "proj");
 
-        let result = get_conversation_impl(tmp.path(), "proj", "../escape");
+        let result = get_conversation_impl(tmp.path(), "proj", "../escape", None);
         assert!(result.is_err());
     }
 
@@ -3447,9 +3491,103 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         setup_sessions_dir(tmp.path(), "proj");
 
-        let result =
-            get_conversation_impl(tmp.path(), "proj", "abcdef01-2345-6789-abcd-ef0123456789");
+        let result = get_conversation_impl(
+            tmp.path(),
+            "proj",
+            "abcdef01-2345-6789-abcd-ef0123456789",
+            None,
+        );
         assert!(result.is_err());
+    }
+
+    const QUESTION_LINE: &str = r#"{"type":"user","message":{"role":"user","content":"first question"},"timestamp":"2025-01-01T00:00:01Z"}"#;
+    const REPLY_LINE: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"reply"}]},"timestamp":"2025-01-01T00:00:02Z"}"#;
+    const SECOND_QUESTION_LINE: &str = r#"{"type":"user","message":{"role":"user","content":"second question"},"timestamp":"2025-01-01T00:00:03Z"}"#;
+
+    fn contents_until(until_offset: Option<u64>) -> Vec<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_sessions_dir(tmp.path(), "proj");
+        let id = "abcdef01-2345-6789-abcd-ef0123456789";
+        write_session(&dir, id, &[QUESTION_LINE, REPLY_LINE, SECOND_QUESTION_LINE]);
+        get_conversation_impl(tmp.path(), "proj", id, until_offset)
+            .unwrap()
+            .messages
+            .into_iter()
+            .map(|m| m.content)
+            .collect()
+    }
+
+    #[test]
+    fn get_conversation_without_an_offset_reads_every_line() {
+        assert_eq!(
+            contents_until(None),
+            ["first question", "reply", "second question"]
+        );
+    }
+
+    #[test]
+    fn get_conversation_reads_only_the_lines_that_start_before_the_offset() {
+        let after_first = QUESTION_LINE.len() as u64 + 1;
+        let after_second = after_first + REPLY_LINE.len() as u64 + 1;
+
+        assert!(contents_until(Some(0)).is_empty());
+        assert_eq!(contents_until(Some(after_first)), ["first question"]);
+        assert_eq!(
+            contents_until(Some(after_first + 1)),
+            ["first question", "reply"]
+        );
+        assert_eq!(
+            contents_until(Some(after_second)),
+            ["first question", "reply"]
+        );
+        assert_eq!(
+            contents_until(Some(u64::MAX)),
+            ["first question", "reply", "second question"]
+        );
+    }
+
+    #[test]
+    fn a_line_written_after_the_length_was_taken_is_left_out_of_the_bounded_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_sessions_dir(tmp.path(), "proj");
+        let id = "abcdef01-2345-6789-abcd-ef0123456789";
+        let path = dir.join(format!("{id}.jsonl"));
+        fs::write(&path, format!("{QUESTION_LINE}\n{REPLY_LINE}\n")).unwrap();
+        let history_until = transcript_len_impl(tmp.path(), "proj", id);
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut file, format!("{SECOND_QUESTION_LINE}\n").as_bytes())
+            .unwrap();
+
+        let bounded = get_conversation_impl(tmp.path(), "proj", id, history_until).unwrap();
+        let whole = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
+
+        let contents = |transcript: &ConversationTranscript| -> Vec<String> {
+            transcript
+                .messages
+                .iter()
+                .map(|m| m.content.clone())
+                .collect()
+        };
+        assert_eq!(contents(&bounded), ["first question", "reply"]);
+        assert_eq!(
+            contents(&whole),
+            ["first question", "reply", "second question"]
+        );
+    }
+
+    #[test]
+    fn the_transcript_length_is_the_file_size_and_zero_before_the_file_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_sessions_dir(tmp.path(), "proj");
+        let id = "abcdef01-2345-6789-abcd-ef0123456789";
+        assert_eq!(transcript_len_impl(tmp.path(), "proj", id), Some(0));
+
+        write_session(&dir, id, &[QUESTION_LINE]);
+
+        assert_eq!(
+            transcript_len_impl(tmp.path(), "proj", id),
+            Some(QUESTION_LINE.len() as u64)
+        );
     }
 
     #[test]
@@ -3468,7 +3606,7 @@ mod tests {
             ],
         );
 
-        let result = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let result = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(result.messages.len(), 1);
         assert_eq!(result.messages[0].content, "real msg");
     }
@@ -3620,7 +3758,7 @@ mod tests {
             ],
         );
 
-        let result = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let result = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(result.messages.len(), 2);
         assert_eq!(result.messages[0].role, "user");
         assert_eq!(result.messages[1].role, "assistant");
@@ -3642,7 +3780,7 @@ mod tests {
             ],
         );
 
-        let result = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let result = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(result.messages.len(), 2);
         assert_eq!(result.messages[0].role, "user");
         assert_eq!(result.messages[0].content, "/cost");
@@ -3666,7 +3804,7 @@ mod tests {
             ],
         );
 
-        let result = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let result = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(result.messages.len(), 2);
         assert_eq!(result.messages[0].role, "user");
         assert_eq!(result.messages[1].role, "assistant");
@@ -3710,7 +3848,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(
             tool_uses(&transcript),
@@ -3774,7 +3912,7 @@ mod tests {
         let id = "abcdef01-2345-6789-abcd-ef0123456789";
         write_session(&dir, id, &TURN_OF_THREE_RESPONSES);
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         let roles: Vec<&str> = transcript
             .messages
@@ -3805,7 +3943,7 @@ mod tests {
         let id = "abcdef01-2345-6789-abcd-ef0123456789";
         write_session(&dir, id, &TURN_OF_THREE_RESPONSES);
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(
             transcript.messages[1].usage,
@@ -3826,7 +3964,7 @@ mod tests {
         let id = "abcdef01-2345-6789-abcd-ef0123456789";
         write_session(&dir, id, &TURN_OF_THREE_RESPONSES);
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         let turn = &transcript.messages[1];
         assert_eq!(turn.uuid.as_deref(), Some("msg_3"));
@@ -3862,7 +4000,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         let rows: Vec<(&str, Option<&str>)> = transcript
             .messages
@@ -3891,7 +4029,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(transcript.messages.len(), 3);
         assert_eq!(block_kinds(&transcript.messages[2]), ["error"]);
@@ -3912,7 +4050,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(transcript.messages.len(), 2);
         let turn = &transcript.messages[1];
@@ -3937,7 +4075,7 @@ mod tests {
         write_session(&dir, id, &TURN_OF_THREE_RESPONSES);
 
         let summaries = list_conversations_impl(tmp.path(), "proj").unwrap();
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(transcript.messages.len(), 4);
         assert_eq!(summaries[0].message_count, transcript.messages.len());
@@ -3984,7 +4122,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(
             tool_uses(&transcript),
@@ -4012,7 +4150,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(transcript.messages.len(), 1);
         assert_eq!(
@@ -4037,7 +4175,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(
             tool_uses(&transcript),
@@ -4066,7 +4204,7 @@ mod tests {
         );
 
         let summaries = list_conversations_impl(tmp.path(), "proj").unwrap();
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(transcript.messages.len(), 2);
         assert_eq!(summaries[0].message_count, transcript.messages.len());
@@ -4090,7 +4228,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(
             tool_uses(&transcript),
@@ -4156,7 +4294,7 @@ mod tests {
         write_session(&dir, id, &MAIN_TRANSCRIPT);
         write_subagent(&dir, id, "a1", SUBAGENT_META, &SUBAGENT_FILE);
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         let roles: Vec<&str> = transcript
             .messages
@@ -4203,7 +4341,7 @@ mod tests {
         let orphan = dir.join(id).join("subagents").join("agent-a4.meta.json");
         fs::write(orphan, SUBAGENT_META).unwrap();
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert!(agent_activities(&transcript).is_empty());
         assert_eq!(tool_uses(&transcript).len(), 1);
@@ -4216,7 +4354,7 @@ mod tests {
         let id = "abcdef01-2345-6789-abcd-ef0123456789";
         write_session(&dir, id, &MAIN_TRANSCRIPT);
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert!(agent_activities(&transcript).is_empty());
     }
@@ -4232,7 +4370,7 @@ mod tests {
         write_session(&dir, id, &lines);
 
         let summaries = list_conversations_impl(tmp.path(), "proj").unwrap();
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(transcript.messages.len(), 2);
         assert_eq!(block_kinds(&transcript.messages[1]), ["tool_use", "text"]);
@@ -4255,7 +4393,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(
             tool_uses(&transcript),
@@ -5628,7 +5766,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         let rows: Vec<(String, Option<crate::chat::session::TurnOrigin>, String)> = transcript
             .messages
             .iter()
@@ -5694,7 +5832,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         let rows: Vec<(String, Option<crate::chat::session::TurnOrigin>, String)> = transcript
             .messages
             .iter()
@@ -6032,7 +6170,7 @@ mod tests {
             Some("Auth fix"),
             "the custom title written by /rename wins over the AI title"
         );
-        let transcript = get_conversation_impl(tmp.path(), "proj", session_id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", session_id, None).unwrap();
         let chips: Vec<(String, String)> = transcript
             .messages
             .iter()

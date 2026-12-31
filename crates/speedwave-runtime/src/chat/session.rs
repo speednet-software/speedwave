@@ -2266,14 +2266,36 @@ fn end_session_info(slot: &Mutex<SessionInfoState>, emit: Option<&SessionInfoEmi
     }
 }
 
-fn turn_end_event(chunks: &[StreamChunk]) -> Option<SessionEvent> {
-    chunks.iter().find_map(|c| match c {
+fn chunk_turn_end(chunk: &StreamChunk) -> Option<SessionEvent> {
+    match chunk {
         StreamChunk::Result { .. } => Some(SessionEvent::TurnFinished),
         StreamChunk::Error {
             turn_ended: true, ..
         } => Some(SessionEvent::SessionError),
         _ => None,
-    })
+    }
+}
+
+pub(crate) fn ends_turn(chunk: &StreamChunk) -> bool {
+    chunk_turn_end(chunk).is_some()
+}
+
+fn turn_end_event(chunks: &[StreamChunk]) -> Option<SessionEvent> {
+    chunks.iter().find_map(chunk_turn_end)
+}
+
+fn mark_turn_start(
+    ctx: &ChatContext,
+    tab_id: &str,
+    project: &str,
+    transcript: &Mutex<Option<String>>,
+) {
+    let session_id = transcript
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let history_until = session_id.and_then(|id| history::transcript_len(project, &id));
+    ctx.mark_history_until(tab_id, history_until);
 }
 
 fn unless_next_turn_started(
@@ -2382,6 +2404,7 @@ pub(crate) struct ChatSession {
     drain_handles: Vec<std::thread::JoinHandle<()>>,
     session_log_path: Option<std::path::PathBuf>,
     instance_id: Arc<Mutex<Option<String>>>,
+    running: Arc<std::sync::atomic::AtomicBool>,
     stopping: Arc<std::sync::atomic::AtomicBool>,
     awaited_result: AwaitedResult,
     model_settled: ModelSettled,
@@ -2413,6 +2436,7 @@ impl ChatSession {
             drain_handles: Vec::new(),
             session_log_path: None,
             instance_id: Arc::new(Mutex::new(None)),
+            running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             awaited_result: AwaitedResult::new(),
             model_settled: ModelSettled::default(),
@@ -2424,6 +2448,15 @@ impl ChatSession {
     pub(crate) fn sharing_instance(mut self, handle: Arc<Mutex<Option<String>>>) -> Self {
         self.instance_id = handle;
         self
+    }
+
+    pub(crate) fn sharing_running(mut self, handle: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.running = handle;
+        self
+    }
+
+    pub(crate) fn running_handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.running)
     }
 
     pub(crate) fn first_turn_gate(&self) -> FirstTurnGate {
@@ -2694,6 +2727,7 @@ impl ChatSession {
         let stdin_for_reader = shared_stdin;
         let stdout_log_path = session_log_path;
         let stopping_for_reader = self.stopping.clone();
+        let running_for_reader = self.running.clone();
         let info_for_reader = self.session_info.clone();
         let info_emitter_for_reader = self.session_info_emitter.clone();
         self.awaited_result = AwaitedResult::holding(ctx.hold_awake_for_turn());
@@ -2725,6 +2759,8 @@ impl ChatSession {
             }
         });
 
+        self.running
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let h = std::thread::spawn(move || {
             let mut parser = StreamParser::new();
             parser.set_slash_project(slash_project, consts::data_dir());
@@ -2975,6 +3011,14 @@ impl ChatSession {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sid.clone());
                     }
+                    if matches!(chunk, StreamChunk::TurnStarted { .. }) {
+                        mark_turn_start(
+                            &ctx,
+                            &tab_id_for_reader,
+                            &project_for_reader,
+                            &transcript_for_reader,
+                        );
+                    }
                     emit_sanitized_chunk(&ctx, &tab_id_for_reader, chunk, &display_policy);
                 }
                 title_for_reader.refresh_at_result(result_session_id.as_deref(), ended_in_error);
@@ -3012,6 +3056,10 @@ impl ChatSession {
             end_session_info(&info_for_reader, info_emitter_for_reader.as_ref());
 
             let stopping = stopping_for_reader.load(std::sync::atomic::Ordering::SeqCst);
+            if !stopping {
+                running_for_reader.store(false, std::sync::atomic::Ordering::SeqCst);
+                ctx.forget_tab(&tab_id_for_reader);
+            }
             if awaited_for_reader.is_awaited() && !stopping {
                 log::warn!("stdout reader stream ended without result");
                 let chunk = StreamChunk::Error {
@@ -3366,6 +3414,8 @@ impl ChatSession {
     pub(crate) fn stop(&mut self) -> anyhow::Result<()> {
         self.stopping
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.running
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         self.shared_stdin = None;
         self.control.close();
         self.awaited_result.release_turn();

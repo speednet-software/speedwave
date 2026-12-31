@@ -1,3 +1,4 @@
+mod cards;
 mod chat_registry;
 mod control_channel;
 mod events;
@@ -13,13 +14,17 @@ mod session_model;
 mod session_title;
 mod workflow_progress;
 
+pub use cards::{restorable, restorable_among};
 pub use chat_registry::validate_tab_id;
 pub use control_channel::{
     AccountInfo, ContextCategory, ContextKind, ContextUsage, ExtraUsage, ModelRow,
     ModelScopedWindow, ModelSwitchFailedEvent, ModelSwitchOutcome, PlanUsage, RateLimits,
     RateWindow, SessionInfo, SessionInfoEvent, SessionInfoState,
 };
-pub use events::{ChatEvent, ChatHost, ChatSubscription, SessionEvent, CHAT_EVENT_CAPACITY};
+pub use events::{
+    ChatEvent, ChatHost, ChatSnapshot, ChatSubscription, SessionEvent, TabSnapshot, TurnBuffer,
+    CHAT_EVENT_CAPACITY,
+};
 pub use history::{
     last_session_model_impl, validate_session_id, ConversationMessage, ConversationSummary,
     ConversationTranscript, MessageBlock,
@@ -52,6 +57,12 @@ mod tests {
             let src = std::fs::read_to_string(&path).unwrap();
             let prod = src.split("\n#[cfg(test)]").next().unwrap_or(&src);
             for (at, _) in prod.match_indices("ChatEvent::Chunk {") {
+                let after_fields = prod[at..]
+                    .find('}')
+                    .map_or("", |close| &prod[at + close + 1..]);
+                if after_fields.trim_start().starts_with('=') {
+                    continue;
+                }
                 let start = prod[..at].rfind("fn ").unwrap();
                 let end = prod[at..].find("\n}\n").map_or(prod.len(), |end| at + end);
                 creators.push(prod[start..end].to_string());

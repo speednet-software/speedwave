@@ -1,9 +1,10 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::resources::MAX_CHAT_TABS;
 
+use crate::chat::events::TabIdentity;
 use crate::chat::session::ChatSession;
 
 pub(crate) const MSG_TRANSCRIPT_OPEN_IN_OTHER_TAB: &str =
@@ -23,6 +24,7 @@ pub(crate) struct TabEntry {
     pub(crate) project: String,
     pub(crate) transcript: Arc<Mutex<Option<String>>>,
     instance: Arc<Mutex<Option<String>>>,
+    pub(crate) running: Arc<AtomicBool>,
     seq: u64,
 }
 
@@ -38,6 +40,7 @@ impl TabEntry {
     pub(crate) fn fresh_session(&self, tab_id: &str) -> ChatSession {
         ChatSession::new(&self.project, tab_id, self.transcript.clone())
             .sharing_instance(Arc::clone(&self.instance))
+            .sharing_running(Arc::clone(&self.running))
     }
 }
 
@@ -63,6 +66,7 @@ impl ChatSessions {
                     let session = ChatSession::new(project, tab_id, transcript.clone());
                     let entry = TabEntry {
                         instance: session.instance_handle(),
+                        running: session.running_handle(),
                         session: Arc::new(Mutex::new(session)),
                         start_serialize: Arc::new(Mutex::new(())),
                         project: project.to_string(),
@@ -99,6 +103,25 @@ impl ChatSessions {
 
     pub(crate) fn remove(&self, tab_id: &str) -> Option<Arc<Mutex<ChatSession>>> {
         self.lock_tabs().remove(tab_id).map(|e| e.session)
+    }
+
+    pub(crate) fn tab_identities(&self) -> Vec<TabIdentity> {
+        let mut identities: Vec<TabIdentity> = self
+            .lock_tabs()
+            .iter()
+            .map(|(tab_id, entry)| TabIdentity {
+                tab_id: tab_id.clone(),
+                project: entry.project.clone(),
+                session_id: entry
+                    .transcript
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone(),
+                running: entry.running.load(Ordering::SeqCst),
+            })
+            .collect();
+        identities.sort_by(|a, b| a.tab_id.cmp(&b.tab_id));
+        identities
     }
 
     pub(crate) fn drain_all(&self) -> Vec<TabEntry> {

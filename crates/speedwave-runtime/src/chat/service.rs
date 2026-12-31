@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::chat::cards::read_restorable;
 use crate::chat::chat_registry::{
     self, clear_chat_sessions, close_project_chat_sessions, ChatSessions, SharedChatSessions,
 };
@@ -14,7 +15,7 @@ use crate::chat::operations;
 use crate::chat::pii_display::{detokenize_summaries, detokenize_transcript, load_display_policy};
 use crate::chat::retry::{self, RetryError};
 use crate::chat::session::WireContentBlock;
-use crate::session::QueuedMessageService;
+use crate::session::{OpenCards, QueuedMessageService};
 use crate::stream::QueuedMessage;
 
 const MAX_QUEUED_LEN: usize = 1_000_000;
@@ -49,9 +50,18 @@ impl ChatService {
         })
     }
 
-    /// Subscribes to the events published from now on.
+    /// Subscribes to the events published from now on, with the state they continue from.
+    ///
+    /// The snapshot and the receiver are taken under the lock events are published under, so
+    /// the first event the receiver yields follows the snapshot with no gap and no duplicate.
+    /// Reads the saved open cards, so the call blocks. A receiver that gets
+    /// `RecvError::Lagged` calls `subscribe()` again and rebuilds its state from the snapshot.
     pub fn subscribe(&self) -> ChatSubscription {
-        self.ctx.subscribe()
+        let cards = read_restorable(self.ctx.data_dir()).unwrap_or_else(|e| {
+            log::warn!("open cards left out of the snapshot: {e}");
+            OpenCards::default()
+        });
+        self.ctx.subscribe(cards, || self.registry.tab_identities())
     }
 
     /// Starts a session in a tab, resuming a conversation when `resume_session_id` is given.
@@ -111,17 +121,26 @@ impl ChatService {
     /// Stops and removes the session of a tab.
     pub fn close_tab(&self, tab_id: &str) -> Result<(), String> {
         chat_registry::validate_tab_id(tab_id)?;
-        operations::close_chat_tab_inner(&self.registry, tab_id)
+        let closed = operations::close_chat_tab_inner(&self.registry, tab_id);
+        self.ctx.forget_tab(tab_id);
+        closed
     }
 
     /// Stops and removes every session of a project.
     pub fn close_project(&self, project: &str) {
         close_project_chat_sessions(&self.registry, project);
+        self.forget_closed_tabs();
     }
 
     /// Stops and removes every session.
     pub fn reset_tabs(&self) {
         clear_chat_sessions(&self.registry);
+        self.forget_closed_tabs();
+    }
+
+    fn forget_closed_tabs(&self) {
+        self.ctx
+            .retain_tabs(|tab_id| self.registry.entry(tab_id).is_some());
     }
 
     /// Returns the tab whose session owns a transcript.
@@ -242,16 +261,20 @@ impl ChatService {
     }
 
     /// Reads a conversation, detokenized for display.
+    ///
+    /// With `until_offset` it reads only the transcript lines that start before that byte.
     pub fn conversation(
         &self,
         project: &str,
         session_id: &str,
+        until_offset: Option<u64>,
     ) -> Result<ConversationTranscript, String> {
         log::info!("getting conversation for project={project}");
-        let mut transcript = history::get_conversation(project, session_id).map_err(|e| {
-            log::error!("failed to get conversation for project={project}: {e}");
-            e.to_string()
-        })?;
+        let mut transcript =
+            history::get_conversation(project, session_id, until_offset).map_err(|e| {
+                log::error!("failed to get conversation for project={project}: {e}");
+                e.to_string()
+            })?;
         let policy = load_display_policy(self.ctx.data_dir(), project);
         detokenize_transcript(&mut transcript, &policy);
         Ok(transcript)
@@ -281,8 +304,11 @@ impl ChatService {
 mod tests {
     use super::*;
     use crate::chat::chat_registry::test_support::TEST_TAB_ID;
+    use crate::chat::control_channel::SessionInfoEvent;
     use crate::chat::events::test_support::NoopHost;
-    use crate::chat::events::{ChatEvent, SessionEvent, CHAT_EVENT_CAPACITY};
+    use crate::chat::events::{
+        ChatEvent, SessionEvent, TabSnapshot, CHAT_EVENT_CAPACITY, MAX_TURN_BUFFER_BYTES,
+    };
     use crate::chat::pii_display::DisplayPolicy;
     use crate::chat::session::{emit_sanitized_chunk, StreamChunk, TurnOrigin};
     use tokio::sync::broadcast;
@@ -296,42 +322,61 @@ mod tests {
         )
     }
 
+    fn publish_chunk(chat: &ChatService, chunk: StreamChunk) {
+        emit_sanitized_chunk(&chat.ctx, TEST_TAB_ID, chunk, &DisplayPolicy::default());
+    }
+
+    fn turn_started() -> StreamChunk {
+        StreamChunk::TurnStarted {
+            origin: TurnOrigin::User,
+        }
+    }
+
+    fn text(content: &str) -> StreamChunk {
+        StreamChunk::Text {
+            content: content.to_string(),
+        }
+    }
+
+    fn result() -> StreamChunk {
+        StreamChunk::Result {
+            session_id: "s".to_string(),
+            total_cost: None,
+            usage: None,
+            result_text: None,
+            context_window_size: None,
+            assistant_uuid: None,
+            turn_usage: None,
+            turn_cost: None,
+            model: None,
+            context_usage: None,
+            response_ids: Vec::new(),
+        }
+    }
+
     fn publish_turn(chat: &ChatService) {
-        let policy = DisplayPolicy::default();
-        emit_sanitized_chunk(
-            &chat.ctx,
-            TEST_TAB_ID,
-            StreamChunk::TurnStarted {
-                origin: TurnOrigin::User,
-            },
-            &policy,
-        );
-        emit_sanitized_chunk(
-            &chat.ctx,
-            TEST_TAB_ID,
-            StreamChunk::Text {
-                content: "hello".to_string(),
-            },
-            &policy,
-        );
-        emit_sanitized_chunk(
-            &chat.ctx,
-            TEST_TAB_ID,
-            StreamChunk::Result {
-                session_id: "s".to_string(),
-                total_cost: None,
-                usage: None,
-                result_text: None,
-                context_window_size: None,
-                assistant_uuid: None,
-                turn_usage: None,
-                turn_cost: None,
-                model: None,
-                context_usage: None,
-                response_ids: Vec::new(),
-            },
-            &policy,
-        );
+        publish_chunk(chat, turn_started());
+        publish_chunk(chat, text("hello"));
+        publish_chunk(chat, result());
+    }
+
+    fn tab_snapshot(chat: &ChatService, tab_id: &str) -> Option<TabSnapshot> {
+        chat.subscribe()
+            .snapshot
+            .tabs
+            .into_iter()
+            .find(|tab| tab.tab_id == tab_id)
+    }
+
+    fn snapshot_chunk_types(tab: &TabSnapshot) -> Vec<String> {
+        tab.turn
+            .chunks
+            .iter()
+            .map(|chunk| {
+                let value = serde_json::to_value(chunk).unwrap();
+                value["chunk_type"].as_str().unwrap().to_string()
+            })
+            .collect()
     }
 
     fn chunk_names(events: &mut broadcast::Receiver<ChatEvent>) -> Vec<String> {
@@ -423,5 +468,240 @@ mod tests {
             chat.queue_message("", "hi".to_string()).unwrap_err(),
             "session_id required"
         );
+    }
+
+    const OTHER_TAB_ID: &str = "550e8400-e29b-41d4-a716-446655440001";
+
+    #[test]
+    fn the_snapshot_holds_the_running_turn_in_publication_order() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        publish_chunk(&chat, turn_started());
+        publish_chunk(&chat, text("one"));
+        publish_chunk(&chat, text("two"));
+
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(snapshot_chunk_types(&tab), ["TurnStarted", "Text", "Text"]);
+        assert!(!tab.turn.truncated);
+        assert_eq!(tab.project, "proj");
+    }
+
+    #[test]
+    fn the_snapshot_turn_is_empty_once_the_turn_ended() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        publish_turn(&chat);
+
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert!(tab.turn.chunks.is_empty());
+        assert!(!tab.turn.truncated);
+    }
+
+    #[test]
+    fn a_turn_that_ends_in_an_error_empties_the_snapshot_turn_and_other_errors_do_not() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        let error = |turn_ended| StreamChunk::Error {
+            content: "failed".to_string(),
+            turn_ended,
+            kind: None,
+            response_ids: Vec::new(),
+        };
+        publish_chunk(&chat, turn_started());
+        publish_chunk(&chat, error(false));
+        assert_eq!(
+            snapshot_chunk_types(&tab_snapshot(&chat, TEST_TAB_ID).unwrap()),
+            ["TurnStarted", "Error"]
+        );
+
+        publish_chunk(&chat, error(true));
+
+        assert!(tab_snapshot(&chat, TEST_TAB_ID)
+            .unwrap()
+            .turn
+            .chunks
+            .is_empty());
+    }
+
+    #[test]
+    fn a_new_turn_starts_a_fresh_buffer() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        publish_chunk(&chat, turn_started());
+        publish_chunk(&chat, text("cut off"));
+        publish_chunk(&chat, turn_started());
+
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(snapshot_chunk_types(&tab), ["TurnStarted"]);
+    }
+
+    #[test]
+    fn closing_a_tab_removes_it_and_its_buffer_from_the_snapshot() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        publish_chunk(&chat, turn_started());
+        publish_chunk(&chat, text("one"));
+
+        chat.close_tab(TEST_TAB_ID).unwrap();
+
+        assert!(tab_snapshot(&chat, TEST_TAB_ID).is_none());
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        let reopened = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+        assert!(reopened.turn.chunks.is_empty());
+        assert_eq!(reopened.history_until, None);
+    }
+
+    #[test]
+    fn closing_a_project_drops_the_buffers_of_its_tabs() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        publish_chunk(&chat, turn_started());
+
+        chat.close_project("proj");
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+
+        assert!(tab_snapshot(&chat, TEST_TAB_ID)
+            .unwrap()
+            .turn
+            .chunks
+            .is_empty());
+    }
+
+    #[test]
+    fn a_turn_over_the_byte_limit_is_dropped_and_stays_truncated_until_the_turn_ends() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        let megabyte = "word ".repeat(209_716);
+        publish_chunk(&chat, turn_started());
+        for _ in 0..7 {
+            publish_chunk(&chat, text(&megabyte));
+        }
+        let before = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+        assert_eq!(before.turn.chunks.len(), 8);
+        assert!(!before.turn.truncated);
+
+        publish_chunk(&chat, text(&megabyte));
+        publish_chunk(&chat, text(&megabyte));
+        let over = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+        publish_chunk(&chat, text("short"));
+        let still_over = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+        publish_chunk(&chat, result());
+        let after = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(MAX_TURN_BUFFER_BYTES, 8_388_608);
+        assert!(over.turn.chunks.is_empty() && over.turn.truncated);
+        assert!(still_over.turn.chunks.is_empty() && still_over.turn.truncated);
+        assert!(after.turn.chunks.is_empty() && !after.turn.truncated);
+    }
+
+    #[test]
+    fn the_history_mark_lives_from_the_turn_start_to_the_turn_end() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        chat.ctx.mark_history_until(TEST_TAB_ID, Some(18234));
+        publish_chunk(&chat, turn_started());
+        assert_eq!(
+            tab_snapshot(&chat, TEST_TAB_ID).unwrap().history_until,
+            Some(18234)
+        );
+
+        publish_chunk(&chat, result());
+
+        assert_eq!(
+            tab_snapshot(&chat, TEST_TAB_ID).unwrap().history_until,
+            None
+        );
+    }
+
+    #[test]
+    fn the_snapshot_carries_the_session_info_the_events_announced() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        chat.ctx.publish(ChatEvent::SessionInfo(SessionInfoEvent {
+            project: "proj".to_string(),
+            tab_id: TEST_TAB_ID.to_string(),
+            status: SessionInfoState::Pending,
+        }));
+
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(tab.session_info, SessionInfoState::Pending);
+    }
+
+    #[test]
+    fn the_receiver_continues_exactly_where_the_snapshot_stopped() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        publish_chunk(&chat, turn_started());
+
+        let mut subscription = chat.subscribe();
+        publish_chunk(&chat, text("live"));
+
+        let tab = subscription
+            .snapshot
+            .tabs
+            .iter()
+            .find(|tab| tab.tab_id == TEST_TAB_ID)
+            .unwrap();
+        assert_eq!(snapshot_chunk_types(tab), ["TurnStarted"]);
+        assert_eq!(
+            chunk_names(&mut subscription.events),
+            [format!("{TEST_TAB_ID}:Text")]
+        );
+    }
+
+    #[test]
+    fn resubscribing_after_lagging_returns_the_current_turn() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        let mut slow = chat.subscribe().events;
+        publish_chunk(&chat, turn_started());
+        publish_chunk(&chat, text("one"));
+        for _ in 0..=CHAT_EVENT_CAPACITY {
+            chat.ctx.publish(ChatEvent::SessionEvent {
+                project: "proj".to_string(),
+                tab_id: TEST_TAB_ID.to_string(),
+                kind: SessionEvent::TurnFinished,
+            });
+        }
+        assert!(matches!(slow.try_recv(), Err(TryRecvError::Lagged(_))));
+
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(snapshot_chunk_types(&tab), ["TurnStarted", "Text"]);
+    }
+
+    #[test]
+    fn subscribing_stops_no_session_and_lists_every_running_tab() {
+        let chat = service();
+        let first = chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        let second = chat.registry.prepare(OTHER_TAB_ID, "proj").unwrap();
+        for entry in [&first, &second] {
+            entry
+                .running
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        let tabs = chat.subscribe().snapshot.tabs;
+        let again = chat.subscribe().snapshot.tabs;
+
+        assert_eq!(tabs.len(), 2);
+        assert!(tabs.iter().chain(&again).all(|tab| tab.running));
+        for entry in [&first, &second] {
+            assert!(entry.running.load(std::sync::atomic::Ordering::SeqCst));
+        }
+        assert!(chat.registry.entry(TEST_TAB_ID).is_some());
+        assert!(chat.registry.entry(OTHER_TAB_ID).is_some());
+    }
+
+    #[test]
+    fn a_tab_without_a_running_session_is_listed_as_not_running() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+
+        assert!(!tab_snapshot(&chat, TEST_TAB_ID).unwrap().running);
     }
 }
