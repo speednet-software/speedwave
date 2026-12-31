@@ -38,6 +38,20 @@ const choices: HarnessChoice[] = [
     models: [],
     unavailable: { reason: 'needs a ChatGPT subscription or an OpenAI key', accepts: [] },
   },
+  {
+    slug: 'opencode',
+    name: 'OpenCode',
+    experimental: true,
+    models: [
+      {
+        model: 'gpt',
+        configuration_id: 'openai',
+        configuration_name: 'OpenAI',
+        unavailable: { reason: 'the harness cannot start sessions yet', by_policy: false },
+      },
+    ],
+    unavailable: null,
+  },
 ];
 
 describe('HarnessSelectorComponent', () => {
@@ -103,6 +117,25 @@ describe('HarnessSelectorComponent', () => {
     expect(codex.textContent).toContain('needs a ChatGPT subscription or an OpenAI key');
     const link = el('harness-add-configuration-codex') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe('/projects/proj/llm');
+  });
+
+  it('disables a harness none of whose models can start and gives the first reason', async () => {
+    flags.setFlag('experimental_harnesses', true);
+    const picked: string[] = [];
+    fixture.componentInstance.harnessSelected.subscribe((slug) => picked.push(slug));
+    fixture.detectChanges();
+    await settle();
+    el('composer-harness-badge')?.click();
+    await settle();
+
+    const openCode = el('harness-option-opencode') as HTMLButtonElement;
+    openCode.click();
+
+    expect(openCode.disabled).toBe(true);
+    expect(openCode.textContent).toContain('the harness cannot start sessions yet');
+    expect(openCode.textContent).not.toContain('1 models');
+    expect(el('harness-add-configuration-opencode')).toBeNull();
+    expect(picked).toEqual([]);
   });
 
   it('emits the slug of a harness that has configurations', async () => {

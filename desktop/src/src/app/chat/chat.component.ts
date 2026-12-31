@@ -667,7 +667,7 @@ export class ChatComponent implements OnInit, OnDestroy {
     const project = this.chat.activeTabProject();
     const harnesses = project ? this.pairs.choices(project) : [];
     const harness = harnesses.find((h) => h.slug === slug);
-    const first = harness?.models.find((m) => !m.unavailable) ?? harness?.models[0];
+    const first = harness?.models.find((m) => !m.unavailable);
     if (harness && first) {
       const current = harnesses.find((h) => h.slug === this.chatPair()?.harness)?.name ?? '';
       this.requestPairChange(

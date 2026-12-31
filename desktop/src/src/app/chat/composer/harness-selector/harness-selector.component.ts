@@ -10,6 +10,7 @@ import {
 import { RouterLink } from '@angular/router';
 import { FeatureFlagsService } from '../../../services/feature-flags.service';
 import { LlmPairsService } from '../../../services/llm-pairs.service';
+import type { HarnessChoice } from '../../../models/llm-configuration';
 
 /** Harness button of the composer. */
 @Component({
@@ -48,7 +49,7 @@ import { LlmPairsService } from '../../../services/llm-pairs.service';
                   type="button"
                   class="mono hover-bg flex w-full items-center justify-between gap-2 text-left text-[11px] text-[var(--ink)] disabled:cursor-not-allowed disabled:opacity-50"
                   [attr.data-testid]="'harness-option-' + choice.slug"
-                  [disabled]="choice.models.length === 0"
+                  [disabled]="!startable(choice)"
                   (click)="select(choice.slug)"
                 >
                   <span class="flex items-center gap-2">
@@ -61,10 +62,10 @@ import { LlmPairsService } from '../../../services/llm-pairs.service';
                     }
                   </span>
                   <small class="text-[var(--ink-mute)]">
-                    @if (choice.models.length > 0) {
+                    @if (startable(choice)) {
                       {{ choice.models.length }} models
                     } @else {
-                      {{ choice.unavailable?.reason }}
+                      {{ (choice.unavailable ?? choice.models[0]?.unavailable)?.reason }}
                     }
                   </small>
                 </button>
@@ -109,6 +110,10 @@ export class HarnessSelectorComponent {
   protected readonly currentName = computed(
     () => this.choices().find((c) => c.slug === this.harness())?.name ?? this.harness()
   );
+
+  protected startable(choice: HarnessChoice): boolean {
+    return choice.models.some((model) => !model.unavailable);
+  }
 
   protected select(slug: string): void {
     this.open.set(false);
