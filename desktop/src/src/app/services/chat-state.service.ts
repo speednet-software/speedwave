@@ -232,8 +232,13 @@ export class ChatStateService {
   }
 
   private syncCards(tabs: ReadonlyMap<string, ChatSessionStore>, active: string): void {
-    for (const store of tabs.values()) {
-      if (this._cardsKnown.has(store.tabId)) continue;
+    this.openNewCards(tabs);
+    this.activateCard(active);
+  }
+
+  private openNewCards(tabs: ReadonlyMap<string, ChatSessionStore>): void {
+    const added = Array.from(tabs.values()).filter((store) => !this._cardsKnown.has(store.tabId));
+    for (const store of added) {
       this._cardsKnown.add(store.tabId);
       this.enqueueCardCall('open_chat_card', () =>
         this._tabs().has(store.tabId)
@@ -241,6 +246,9 @@ export class ChatStateService {
           : Promise.resolve()
       );
     }
+  }
+
+  private activateCard(active: string): void {
     if (active === '' || active === this._activeCardSent) return;
     this._activeCardSent = active;
     this.enqueueCardCall('set_active_chat_card', () =>
@@ -1191,5 +1199,5 @@ export class ChatStateService {
 }
 
 function runningTab(tabs: readonly TabSnapshot[], tabId: string): TabSnapshot | undefined {
-  return tabs.find((tab) => tab.tab_id === tabId && tab.running && tab.session_id !== null);
+  return tabs.find((tab) => tab.tab_id === tabId && tab.running);
 }

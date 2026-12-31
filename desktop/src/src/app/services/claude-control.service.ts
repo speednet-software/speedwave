@@ -50,7 +50,7 @@ export class ClaudeControlService {
   }
 
   /**
-   * Takes the session-info state the backend reported in a snapshot, for a webview that missed the event.
+   * Takes the session-info state from a snapshot.
    * @param project - Project the chat session belongs to.
    * @param status - State of the session info.
    */

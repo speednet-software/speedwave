@@ -516,7 +516,11 @@ describe('ChatStateService', () => {
       turn: { chunks: unknown[]; truncated: boolean };
     };
 
-    function liveTab(id: string, session: string, over: Partial<SnapshotTab> = {}): SnapshotTab {
+    function liveTab(
+      id: string,
+      session: string | null,
+      over: Partial<SnapshotTab> = {}
+    ): SnapshotTab {
       return {
         tab_id: id,
         project: 'test',
@@ -1036,6 +1040,31 @@ describe('ChatStateService', () => {
 
         await startApp();
 
+        expect(TestBed.inject(ClaudeControlService).sessionInfoState('test')).toEqual({
+          state: 'pending',
+        });
+      });
+
+      it('attaches a running card that has no session id yet, without any start', async () => {
+        answerWith([card(CARD_A, null)], CARD_A, [liveTab(CARD_A, null, { history_until: null })]);
+
+        await startApp();
+
+        expect(Array.from(service.tabs().keys())).toEqual([CARD_A]);
+        expect(invoked('start_chat')).toEqual([]);
+        expect(invoked('resume_conversation')).toEqual([]);
+        expect(invoked('get_conversation')).toEqual([]);
+        expect(invoked('close_chat_tab')).toEqual([]);
+        expect(invoked('stop_chat')).toEqual([]);
+      });
+
+      it('replays the turn and takes the session info of a running card without a session id', async () => {
+        answerWith([card(CARD_A, null)], CARD_A, [liveTab(CARD_A, null, { history_until: null })]);
+
+        await startApp();
+
+        expect(service.tabs().get(CARD_A)!.isStreaming).toBe(true);
+        expect(shownText(CARD_A)).toContain('Checking');
         expect(TestBed.inject(ClaudeControlService).sessionInfoState('test')).toEqual({
           state: 'pending',
         });

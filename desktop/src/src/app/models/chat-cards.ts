@@ -10,13 +10,13 @@ export interface OpenCard {
 }
 
 /** The saved chat cards in strip order; mirrors `OpenCards` in `speedwave-runtime`. */
-export interface OpenCards {
+interface OpenCards {
   cards: OpenCard[];
   active_card_id: string | null;
 }
 
 /** The fragments of a tab's running turn; mirrors `TurnBuffer` in `speedwave-runtime`. */
-export interface TurnBuffer {
+interface TurnBuffer {
   chunks: StreamChunk[];
   truncated: boolean;
 }
@@ -38,5 +38,4 @@ export interface ChatSnapshot {
   tabs: TabSnapshot[];
 }
 
-/** Tauri event the backend emits when the webview lost chat events and must read `attach_chat` again. */
 export const CHAT_RESYNC_REQUIRED_EVENT = 'chat_resync_required';

@@ -2528,42 +2528,50 @@ export class ChatSessionStore {
   }
 
   /**
-   * Shows a session that kept running in the backend: its history, the turn in progress and its
-   * session info. Starts and resumes nothing.
+   * Shows a session that kept running in the backend.
    * @param tab - The chat module's view of the tab.
    */
   async attachRunningTab(tab: TabSnapshot): Promise<void> {
-    if (this._disposed || tab.session_id === null) return;
-    const sessionId = tab.session_id;
+    if (this._disposed) return;
     this.resetForNewConversation();
     this.initialized = true;
     this._attachBuffer = [];
     this.beginTranscriptLoad();
     const gen = this._sessionGeneration;
-    const until = tab.turn.truncated ? null : tab.history_until;
-    const transcript = await getConversation<ConversationTranscript>(this.deps.tauri, {
-      project: this.project,
-      sessionId,
-      ...(until === null ? {} : { untilOffset: until }),
-    }).catch((err: unknown) => {
-      this.deps.log.error(`[chat-state] get_conversation failed: ${String(err)}`);
-      return null;
-    });
-    if (gen === this._sessionGeneration && !this._disposed) {
-      this.showTranscript(transcript);
-      this.seedSessionId(sessionId);
-      this.seedContextFromTranscript();
-      this.deps.control.seedSessionInfo(this.project, tab.session_info);
-      this.replayTurn(tab);
-    }
+    const transcript = await this.loadAttachedHistory(tab);
+    if (gen === this._sessionGeneration && !this._disposed) this.showAttached(tab, transcript);
     this._attachBuffer = null;
     this.endTranscriptLoad();
+  }
+
+  private async loadAttachedHistory(tab: TabSnapshot): Promise<ConversationTranscript | null> {
+    const until = tab.turn.truncated ? null : tab.history_until;
+    return tab.session_id === null
+      ? null
+      : await getConversation<ConversationTranscript>(this.deps.tauri, {
+          project: this.project,
+          sessionId: tab.session_id,
+          ...(until === null ? {} : { untilOffset: until }),
+        }).catch((err: unknown) => {
+          this.deps.log.error(`[chat-state] get_conversation failed: ${String(err)}`);
+          return null;
+        });
+  }
+
+  private showAttached(tab: TabSnapshot, transcript: ConversationTranscript | null): void {
+    if (tab.session_id !== null) {
+      this.showTranscript(transcript);
+      this.seedSessionId(tab.session_id);
+      this.seedContextFromTranscript();
+    }
+    this.deps.control.seedSessionInfo(this.project, tab.session_info);
+    this.replayTurn(tab);
   }
 
   private replayTurn(tab: TabSnapshot): void {
     const buffered = this._attachBuffer ?? [];
     this._attachBuffer = null;
-    if (tab.history_until !== null) this.openTurn(null);
+    if (tab.history_until !== null || tab.turn.chunks.length > 0) this.openTurn(null);
     for (const chunk of [...tab.turn.chunks, ...buffered]) this.receiveChunk(chunk);
     this.notifyChange();
   }
