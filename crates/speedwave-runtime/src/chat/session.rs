@@ -3055,7 +3055,7 @@ impl ChatSession {
                     if starts_on_its_own(&chunk) {
                         mark_turn_start(
                             &ctx,
-                            consts::data_dir(),
+                            ctx.data_dir(),
                             &tab_id_for_reader,
                             &project_for_reader,
                             &transcript_for_reader,
@@ -12627,5 +12627,20 @@ mod tests {
             .find("std::thread::spawn(move||{letmutparser=StreamParser::new();")
             .expect("the stdout reader");
         assert!(announced < begun && begun < reader);
+    }
+
+    #[test]
+    fn the_reader_marks_the_history_of_a_self_started_turn_in_the_data_dir_of_its_context() {
+        let source = include_str!("session.rs");
+        let from = source
+            .find("std::thread::spawn(move || {\n            let mut parser = StreamParser::new();")
+            .expect("the stdout reader");
+        let to = from
+            + source[from..]
+                .find("title_for_reader.refresh_at_result(")
+                .expect("the end of the chunk loop");
+        let body: String = source[from..to].split_whitespace().collect();
+
+        assert!(body.contains("mark_turn_start(&ctx,ctx.data_dir(),&tab_id_for_reader,"));
     }
 }
