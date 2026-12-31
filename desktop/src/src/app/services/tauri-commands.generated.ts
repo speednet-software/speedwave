@@ -27,7 +27,6 @@ export type CommandName =
   | 'get_default_base_url'
   | 'get_openrouter_default_model'
   | 'list_anthropic_models'
-  | 'update_llm_config'
   | 'set_llm_provider_key'
   | 'set_provider_model'
   | 'clear_active_llm_provider'
@@ -59,7 +58,6 @@ export type CommandName =
   | 'update_llm_configuration'
   | 'remove_llm_configuration'
   | 'test_llm_configuration'
-  | 'get_llm_sign_in_command'
   | 'sign_out_of_llm_configuration'
   | 'get_default_llm_pair'
   | 'set_default_llm_pair'
@@ -307,13 +305,6 @@ export function listAnthropicModels<T = unknown>(
   return tauri.invoke<T>('list_anthropic_models', ...rest);
 }
 
-export function updateLlmConfig<T = unknown>(
-  tauri: TauriInvoker,
-  ...rest: CommandRest
-): Promise<T> {
-  return tauri.invoke<T>('update_llm_config', ...rest);
-}
-
 export function setLlmProviderKey<T = unknown>(
   tauri: TauriInvoker,
   ...rest: CommandRest
@@ -505,13 +496,6 @@ export function testLlmConfiguration<T = unknown>(
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('test_llm_configuration', ...rest);
-}
-
-export function getLlmSignInCommand<T = unknown>(
-  tauri: TauriInvoker,
-  ...rest: CommandRest
-): Promise<T> {
-  return tauri.invoke<T>('get_llm_sign_in_command', ...rest);
 }
 
 export function signOutOfLlmConfiguration<T = unknown>(

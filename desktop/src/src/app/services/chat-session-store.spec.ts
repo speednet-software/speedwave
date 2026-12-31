@@ -574,9 +574,14 @@ describe('ChatSessionStore', () => {
   });
 
   describe('launchModel', () => {
-    function handlerWithPin(pin: () => string | null | Promise<string | null>) {
+    function handlerWithPin(
+      pin: () => string | null | Promise<string | null>,
+      pairModel: string | null = null
+    ) {
       return async (cmd: string) => {
         if (cmd === 'get_model_pin') return pin();
+        if (cmd === 'get_default_llm_pair')
+          return { harness: 'claude-code', model: pairModel, configuration_id: 'anthropic' };
         if (cmd === 'list_projects')
           return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
         if (cmd === 'get_bundle_reconcile_state') return MOCK_BUNDLE_RECONCILE_DONE;
@@ -615,6 +620,40 @@ describe('ChatSessionStore', () => {
         tabId: 'test-tab-id',
         model: 'claude-opus-5-5[1m]',
       });
+    });
+
+    it('launches with the model of the default pair over the project pin', async () => {
+      const spy = vi.spyOn(mockTauri, 'invoke');
+      mockTauri.invokeHandler = handlerWithPin(() => 'claude-opus-5-5[1m]', 'claude-sonnet-5');
+
+      await store.init();
+      await settle();
+
+      expect(store.launchModel()).toBe('claude-sonnet-5');
+      expect(spy).toHaveBeenCalledWith('start_chat', {
+        project: 'test',
+        tabId: 'test-tab-id',
+        model: 'claude-sonnet-5',
+      });
+    });
+
+    it('falls back to the pin when the default pair names no model', async () => {
+      mockTauri.invokeHandler = handlerWithPin(() => 'claude-opus-5-5[1m]', null);
+
+      await store.init();
+      await settle();
+
+      expect(store.launchModel()).toBe('claude-opus-5-5[1m]');
+    });
+
+    it('keeps a tab pick over the model of the default pair', async () => {
+      mockTauri.invokeHandler = handlerWithPin(() => null, 'claude-sonnet-5');
+      setTabModel('claude-haiku-5');
+
+      await store.init();
+      await settle();
+
+      expect(store.launchModel()).toBe('claude-haiku-5');
     });
 
     it('records the account default when the project has no pin', async () => {

@@ -135,7 +135,6 @@ export function isSubscriptionKind(kind: ConfigurationKind): boolean {
   return kind === 'anthropic_oauth' || kind === 'chatgpt_oauth';
 }
 
-/** Order and headings of the add-configuration menu groups. */
 export const KIND_GROUP_HEADINGS: ReadonlyArray<{ group: KindGroup; heading: string }> = [
   { group: 'subscription', heading: 'Subscription' },
   { group: 'api_key', heading: 'API key' },

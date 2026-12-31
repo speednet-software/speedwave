@@ -5,6 +5,7 @@ import {
   lastAssistantText,
   openChat,
   openLlmSettings,
+  pickComposerPair,
   requireLocalLlm,
   sendMessageAndWait,
   startNewConversation,
@@ -76,6 +77,23 @@ describe('LLM configurations', function () {
       { project, tabId: await activeTabId() }
     );
     expect(pair?.harness).toBe('claude-code');
+  });
+
+  it('moves the tab to another configuration picked in the composer', async function () {
+    this.timeout(RESTART_WAIT_MS + 60_000);
+    await pickComposerPair('anthropic');
+
+    const project = await defaultProjectSlug();
+    await browser.waitUntil(
+      async () => {
+        const pair = await invokeOr<{ configuration_id: string } | null>(null, 'get_chat_pair', {
+          project,
+          tabId: await activeTabId(),
+        });
+        return pair?.configuration_id === 'anthropic';
+      },
+      { timeout: 60_000, timeoutMsg: 'the tab never moved to the Anthropic configuration' }
+    );
   });
 
   it('converses on the chosen pair', async function () {

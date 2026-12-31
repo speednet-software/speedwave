@@ -291,6 +291,25 @@ describe('LlmConfigurationsComponent', () => {
     expect(q('llm-config-error').textContent).toContain('Fix the connection');
   });
 
+  it.each([
+    ['auth', 'Authentication failed'],
+    ['unsupported', 'does not list its models'],
+    ['empty', 'lists no models'],
+    ['LLM server returned an HTML response', 'answered with a web page'],
+    ['LLM server returned HTTP 502', 'answered with an error (502)'],
+    ['connection refused', 'Connection failed'],
+  ])('explains a failed connection test of %s', async (message, shown) => {
+    backend.fail['discover_llm_models'] = message;
+    await render();
+    await click('llm-add-configuration');
+    await click('llm-add-local');
+    await type('llm-config-base-url', 'http://host.docker.internal:4000');
+
+    await click('llm-config-test');
+
+    expect(q('llm-config-test-error').textContent).toContain(shown);
+  });
+
   it('saves a local server with the model found by its connection test', async () => {
     await render();
     await click('llm-add-configuration');
@@ -376,6 +395,18 @@ describe('LlmConfigurationsComponent', () => {
       project: 'proj',
       pair: { harness: 'claude-code', model: 'qwen', configuration_id: 'local' },
     });
+  });
+
+  it('shows the account default for a default pair with no model instead of the first model', async () => {
+    backend.pair = { harness: 'claude-code', model: null, configuration_id: 'anthropic' };
+    await render();
+
+    const model = q<HTMLSelectElement>('llm-default-model');
+
+    expect(model.selectedOptions[0].textContent).toContain('account default');
+    expect(model.selectedOptions[0].textContent).toContain('Anthropic subscription');
+    expect(model.selectedOptions[0].textContent).not.toContain('opus');
+    expect(called('set_default_llm_pair')).toHaveLength(0);
   });
 
   it('renders no key value even when a result carries one in an unexpected field', async () => {

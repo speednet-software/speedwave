@@ -625,29 +625,27 @@ export class ChatComponent implements OnInit, OnDestroy {
     await this.resetConversation();
   }
 
-  /**
-   * User confirmed a harness or configuration change: closes the dialog and starts the new chat.
-   */
+  /** Confirms the harness change. */
   async onPairChangeConfirm(): Promise<void> {
     this.pairChangeOpen.set(false);
     await this.applyPairChange();
   }
 
-  /** User dismissed the harness change dialog: the conversation stays as it is. */
+  /** Cancels the harness change. */
   onPairChangeCancel(): void {
     this.pairChangeOpen.set(false);
     this.pendingSelection = null;
     this.cdr.markForCheck();
   }
 
-  /** User chose to sign in again: opens the configurations of the project. */
+  /** Opens the LLM configurations of the project. */
   async onSignInConfirm(): Promise<void> {
     const project = this.chat.activeTabProject();
     this.signInDismissedFor.set(this.chatPair()?.configuration?.id ?? null);
     if (project) await this.router.navigateByUrl(projectSectionPath(project, 'llm'));
   }
 
-  /** User left the sign-in dialog for later: the messages stay and the dialog stays closed. */
+  /** Dismisses the sign-in dialog. */
   onSignInDismiss(): void {
     this.signInDismissedFor.set(this.chatPair()?.configuration?.id ?? null);
   }

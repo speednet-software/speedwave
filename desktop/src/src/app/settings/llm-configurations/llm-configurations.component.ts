@@ -68,10 +68,6 @@ const STATUS_TEXT: Record<ConfigurationStatus, { text: string; good: boolean }> 
 
 const NO_MODEL_LABEL = 'account default';
 
-function pairValue(configurationId: string, model: string | null | undefined): string {
-  return `${configurationId}|${model ?? ''}`;
-}
-
 /** Project tab that lists the LLM configurations and the default pair for new chats. */
 @Component({
   selector: 'app-llm-configurations',
@@ -395,20 +391,30 @@ export class LlmConfigurationsComponent {
 
   protected readonly defaultModels = computed(() => {
     const harness = this.harnessChoices().find((h) => h.slug === this.defaultHarness());
-    return (harness?.models ?? []).map((m) => ({
+    const listed = (harness?.models ?? []).map((m) => ({
       value: pairValue(m.configuration_id, m.model),
       label: `${m.model ?? NO_MODEL_LABEL} · ${m.configuration_name}`,
     }));
+    const current = this.currentDefault();
+    const unlisted = current && !listed.some((m) => m.value === current.value);
+    return unlisted ? [current, ...listed] : listed;
   });
 
-  protected readonly defaultModelValue = computed(() => {
+  private readonly currentDefault = computed(() => {
     const pair = this.defaultPair();
+    const name = this.configurations().find((c) => c.id === pair?.configuration_id)?.name;
     return pair && pair.harness === this.defaultHarness()
-      ? pairValue(pair.configuration_id, pair.model)
-      : (this.defaultModels()[0]?.value ?? '');
+      ? {
+          value: pairValue(pair.configuration_id, pair.model),
+          label: `${pair.model ?? NO_MODEL_LABEL} · ${name ?? pair.configuration_id}`,
+        }
+      : null;
   });
 
-  /** Reloads everything whenever the project changes. */
+  protected readonly defaultModelValue = computed(
+    () => this.currentDefault()?.value ?? this.defaultModels()[0]?.value ?? ''
+  );
+
   constructor() {
     effect(() => {
       const project = this.project();
@@ -577,17 +583,22 @@ export class LlmConfigurationsComponent {
         listLlmPairs<HarnessChoice[]>(this.tauri, { project }),
         getDefaultLlmPair<DefaultPair | null>(this.tauri, { project }),
       ]);
-      if (this.project() !== project) return;
-      this.configurations.set(list.configurations);
-      this.managedByPolicy.set(list.managed_by_policy);
-      this.kinds.set(kinds);
-      this.harnessChoices.set(choices.filter((h) => h.models.length > 0));
-      this.defaultPair.set(pair);
-      this.pickedHarness.set(null);
-      this.loadError.set('');
+      if (this.project() === project) {
+        this.configurations.set(list.configurations);
+        this.managedByPolicy.set(list.managed_by_policy);
+        this.kinds.set(kinds);
+        this.harnessChoices.set(choices.filter((h) => h.models.length > 0));
+        this.defaultPair.set(pair);
+        this.pickedHarness.set(null);
+        this.loadError.set('');
+      }
     } catch (e: unknown) {
       this.log.warn(`llm-configurations: load failed: ${e instanceof Error ? e.name : 'error'}`);
       this.loadError.set('Could not load the LLM configurations.');
     }
   }
+}
+
+function pairValue(configurationId: string, model: string | null | undefined): string {
+  return `${configurationId}|${model ?? ''}`;
 }

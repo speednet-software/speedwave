@@ -467,18 +467,17 @@ export class ChatStateService {
   /** Catalog id of the active tab's last composer pick (optimistic badge source). */
   readonly pickedModel: Signal<string> = computed(() => this.activeStore().pickedModel());
 
-  /** Harness, model and configuration the active tab runs; null before its first start. */
   readonly chatPair: Signal<ChatPair | null> = computed(() => this.activeStore().chatPair());
 
   /**
-   * Pins the pair the active tab starts its next conversation with.
-   * @param selection - harness, model and configuration chosen for the tab.
+   * Pins the pair of the next start of the active tab.
+   * @param selection - the pair.
    */
   chooseSelection(selection: ChatSelection): void {
     this.activeStore().chooseSelection(selection);
   }
 
-  /** Re-reads the pair the active tab runs, e.g. after a sign-out. */
+  /** Reads the pair of the active tab. */
   refreshChatPair(): Promise<void> {
     return this.activeStore().refreshChatPair();
   }

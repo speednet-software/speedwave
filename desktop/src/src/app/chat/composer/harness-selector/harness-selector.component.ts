@@ -113,7 +113,6 @@ export class HarnessSelectorComponent {
     () => this.choices().find((c) => c.slug === this.harness())?.name ?? this.harness()
   );
 
-  /** Loads the choices of the project the selector shows. */
   constructor() {
     effect(() => {
       const project = this.projectId();

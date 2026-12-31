@@ -63,10 +63,6 @@ const OPENROUTER_NAME = 'e2e OpenRouter';
 const ANTHROPIC_KEY_NAME = 'e2e Anthropic key';
 const LOCAL_NAME = 'e2e local server';
 
-function configurationRow(kind: string): string {
-  return `[data-kind="${kind}"]`;
-}
-
 export async function openAddConfigurationForm(kind: string): Promise<void> {
   await clickUntil('[data-testid="llm-add-configuration"]', `[data-testid="llm-add-${kind}"]`, {
     timeout: 20_000,
@@ -76,78 +72,6 @@ export async function openAddConfigurationForm(kind: string): Promise<void> {
   await $('[data-testid="llm-configuration-form"]').waitForExist({
     timeout: 15_000,
     timeoutMsg: `the ${kind} form never opened`,
-  });
-}
-
-async function openReplaceKeyForm(kind: string): Promise<void> {
-  const row = await $(configurationRow(kind));
-  await (await row.$('[data-testid="llm-action-replace-key"]')).click();
-  await $('[data-testid="llm-configuration-form"]').waitForExist({
-    timeout: 15_000,
-    timeoutMsg: `the replace key form of ${kind} never opened`,
-  });
-}
-
-async function typeInto(testId: string, value: string): Promise<void> {
-  await browser.waitUntil(
-    async () => {
-      const input = await $(`[data-testid="${testId}"]`);
-      if (!(await input.isExisting())) return false;
-      if ((await input.getValue()) !== value) await input.setValue(value);
-      return (await input.getValue()) === value;
-    },
-    { timeout: 20_000, interval: 500, timeoutMsg: `${testId} never held the typed value` }
-  );
-}
-
-async function saveConfigurationForm(): Promise<void> {
-  const save = '[data-testid="llm-config-save"]';
-  await browser.waitUntil(async () => await $(save).isEnabled(), {
-    timeout: 10_000,
-    timeoutMsg: 'the save button of the configuration form never enabled',
-  });
-  await (await $(save)).click();
-  await browser.waitUntil(
-    async () =>
-      !(await $('[data-testid="llm-configuration-form"]').isExisting()) ||
-      (await $('[data-testid="llm-config-error"]').isExisting()),
-    { timeout: 60_000, timeoutMsg: 'the configuration form never closed after save' }
-  );
-  if (await $('[data-testid="llm-config-error"]').isExisting()) {
-    throw new Error(
-      `saving the configuration failed: ${await (await $('[data-testid="llm-config-error"]')).getText()}`
-    );
-  }
-}
-
-async function makeDefaultPair(configurationName: string): Promise<void> {
-  await $('[data-testid="llm-default-model"]').waitForExist({
-    timeout: 20_000,
-    timeoutMsg: 'the default pair section never listed a model',
-  });
-  await browser.waitUntil(
-    async () =>
-      await browser.execute((suffix: string) => {
-        const select = document.querySelector(
-          '[data-testid="llm-default-model"]'
-        ) as HTMLSelectElement | null;
-        const option = Array.from(select?.options ?? []).find((o) =>
-          (o.textContent ?? '').trim().endsWith(suffix)
-        );
-        if (!select || !option) return false;
-        select.value = option.value;
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
-      }, ` · ${configurationName}`),
-    {
-      timeout: 20_000,
-      interval: 500,
-      timeoutMsg: `no model of the configuration ${configurationName} in the default pair list`,
-    }
-  );
-  await $('[data-testid="llm-default-saved"]').waitForExist({
-    timeout: 20_000,
-    timeoutMsg: 'the default pair was never saved',
   });
 }
 
@@ -281,6 +205,82 @@ export async function configureLocalProvider(baseUrl: string, apiKey: string): P
   await makeDefaultPair(LOCAL_NAME);
 }
 
+function configurationRow(kind: string): string {
+  return `[data-kind="${kind}"]`;
+}
+
+async function openReplaceKeyForm(kind: string): Promise<void> {
+  const row = await $(configurationRow(kind));
+  await (await row.$('[data-testid="llm-action-replace-key"]')).click();
+  await $('[data-testid="llm-configuration-form"]').waitForExist({
+    timeout: 15_000,
+    timeoutMsg: `the replace key form of ${kind} never opened`,
+  });
+}
+
+async function typeInto(testId: string, value: string): Promise<void> {
+  await browser.waitUntil(
+    async () => {
+      const input = await $(`[data-testid="${testId}"]`);
+      if (!(await input.isExisting())) return false;
+      if ((await input.getValue()) !== value) await input.setValue(value);
+      return (await input.getValue()) === value;
+    },
+    { timeout: 20_000, interval: 500, timeoutMsg: `${testId} never held the typed value` }
+  );
+}
+
+async function saveConfigurationForm(): Promise<void> {
+  const save = '[data-testid="llm-config-save"]';
+  await browser.waitUntil(async () => await $(save).isEnabled(), {
+    timeout: 10_000,
+    timeoutMsg: 'the save button of the configuration form never enabled',
+  });
+  await (await $(save)).click();
+  await browser.waitUntil(
+    async () =>
+      !(await $('[data-testid="llm-configuration-form"]').isExisting()) ||
+      (await $('[data-testid="llm-config-error"]').isExisting()),
+    { timeout: 60_000, timeoutMsg: 'the configuration form never closed after save' }
+  );
+  if (await $('[data-testid="llm-config-error"]').isExisting()) {
+    throw new Error(
+      `saving the configuration failed: ${await (await $('[data-testid="llm-config-error"]')).getText()}`
+    );
+  }
+}
+
+async function makeDefaultPair(configurationName: string): Promise<void> {
+  await $('[data-testid="llm-default-model"]').waitForExist({
+    timeout: 20_000,
+    timeoutMsg: 'the default pair section never listed a model',
+  });
+  await browser.waitUntil(
+    async () =>
+      await browser.execute((suffix: string) => {
+        const select = document.querySelector(
+          '[data-testid="llm-default-model"]'
+        ) as HTMLSelectElement | null;
+        const option = Array.from(select?.options ?? []).find((o) =>
+          (o.textContent ?? '').trim().endsWith(suffix)
+        );
+        if (!select || !option) return false;
+        select.value = option.value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }, ` · ${configurationName}`),
+    {
+      timeout: 20_000,
+      interval: 500,
+      timeoutMsg: `no model of the configuration ${configurationName} in the default pair list`,
+    }
+  );
+  await $('[data-testid="llm-default-saved"]').waitForExist({
+    timeout: 20_000,
+    timeoutMsg: 'the default pair was never saved',
+  });
+}
+
 export async function composerModelLabel(): Promise<string> {
   const badge = await $('[data-testid="composer-model-badge"]');
   const text = await badge.getText();
@@ -310,6 +310,18 @@ export async function pickComposerModel(catalogId: string): Promise<void> {
     timeout: 10_000,
     timeoutMsg: 'model selector never closed after the pick',
   });
+}
+
+export async function pickComposerPair(configurationId: string): Promise<string> {
+  await (await $('[data-testid="composer-model-badge"]')).click();
+  const choice = await $(`[data-testid^="model-selector-pair-${configurationId}-"]`);
+  await choice.waitForExist({
+    timeout: 30_000,
+    timeoutMsg: `the composer selector listed no pair of the configuration ${configurationId}`,
+  });
+  const text = await choice.getText();
+  await choice.click();
+  return text;
 }
 
 export async function useCheapOpenRouterModel(): Promise<void> {

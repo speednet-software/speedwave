@@ -10,6 +10,7 @@ import {
   getConversation,
   getConversationCost,
   getChatPair,
+  getDefaultLlmPair,
   getEffortPin,
   getLlmConfig,
   getModelPin,
@@ -37,7 +38,7 @@ import { DEFAULT_ALIAS } from './model-picker.service';
 import type { ClaudeContextUsage, ModelSwitchOutcome } from '../models/claude-control';
 import type { ChatSessionEventKind } from '../models/notifications';
 import type { CardState } from '../models/chat-cards';
-import type { ChatPair, ChatSelection } from '../models/llm-configuration';
+import type { ChatPair, ChatSelection, DefaultPair } from '../models/llm-configuration';
 import {
   isBlankOrSlashOnly,
   isControlShaped,
@@ -660,23 +661,17 @@ export class ChatSessionStore {
   private readonly _selection = signal<ChatSelection | null>(null);
   private readonly _chatPair = signal<ChatPair | null>(null);
 
-  /** Harness, model and configuration this tab runs, as the backend reports them. */
   readonly chatPair: Signal<ChatPair | null> = this._chatPair.asReadonly();
 
   /**
-   * Pins the pair the next start or resume of this tab launches with.
-   * @param selection - harness, model and configuration chosen in this tab.
+   * Pins the pair of the next start of this tab.
+   * @param selection - the pair.
    */
   chooseSelection(selection: ChatSelection): void {
     this._selection.set(selection);
   }
 
-  private selectionArg(): { selection?: ChatSelection } {
-    const selection = this._selection();
-    return selection ? { selection } : {};
-  }
-
-  /** Reads the pair this tab runs from the backend. */
+  /** Reads the pair of this tab. */
   async refreshChatPair(): Promise<void> {
     const project = this.project;
     if (!project) return;
@@ -714,20 +709,16 @@ export class ChatSessionStore {
     await this.takeModelPick(pick, false);
   }
 
-  /**
-   * Resolves this tab's spawn model: the tab override if one is already recorded, else the
-   * project's `settings.json` pin (recorded as the tab's model so a restart reuses it), else
-   * `null` on a read failure so the backend falls back to the pin or `default` itself.
-   */
   private async resolveLaunchModel(): Promise<string | null> {
     if (this._tabModel() === null) {
       const project = this.project;
       if (project) {
         try {
-          const pin = await getModelPin<string | null>(this.deps.tauri, {
-            projectId: project,
-          });
-          if (this._tabModel() === null) this._tabModel.set(pin ?? DEFAULT_ALIAS);
+          const [pair, pin] = await Promise.all([
+            getDefaultLlmPair<DefaultPair | null>(this.deps.tauri, { project }),
+            getModelPin<string | null>(this.deps.tauri, { projectId: project }),
+          ]);
+          if (this._tabModel() === null) this._tabModel.set(pair?.model ?? pin ?? DEFAULT_ALIAS);
         } catch (err) {
           this.deps.log.debug(`[chat-state] launch model: get_model_pin failed: ${String(err)}`);
         }
@@ -1496,6 +1487,11 @@ export class ChatSessionStore {
       return outcome;
     }
     return 'skipped';
+  }
+
+  private selectionArg(): { selection?: ChatSelection } {
+    const selection = this._selection();
+    return selection ? { selection } : {};
   }
 
   private async replaceConversation(): Promise<void> {

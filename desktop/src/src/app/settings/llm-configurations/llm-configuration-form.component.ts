@@ -36,22 +36,6 @@ const PRIMARY_CLASS =
 const SECONDARY_CLASS =
   'mono rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-3 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-3)] disabled:cursor-not-allowed disabled:opacity-40';
 
-function blankToNull(value: string): string | null {
-  return value.trim() === '' ? null : value;
-}
-
-function classifyDiscoveryFailure(msg: string): string {
-  let text = 'Connection failed. Check the network and the address, then test again.';
-  if (msg === 'auth') text = 'Authentication failed. Check the API key.';
-  else if (msg === 'unsupported') text = 'The server does not list its models.';
-  else if (msg === 'empty') text = 'The server lists no models.';
-  else if (msg === 'LLM server returned an HTML response')
-    text = 'The address answered with a web page, not an LLM server.';
-  else if (msg.startsWith(HTTP_STATUS_ERR_PREFIX))
-    text = `The server answered with an error (${msg.slice(HTTP_STATUS_ERR_PREFIX.length)}).`;
-  return text;
-}
-
 /** Form to add a configuration, edit one, or replace its key. */
 @Component({
   selector: 'app-llm-configuration-form',
@@ -380,4 +364,20 @@ export class LlmConfigurationFormComponent {
     this.models.set(null);
     this.testError.set('');
   }
+}
+
+function blankToNull(value: string): string | null {
+  return value.trim() === '' ? null : value;
+}
+
+function classifyDiscoveryFailure(msg: string): string {
+  let text = 'Connection failed. Check the network and the address, then test again.';
+  if (msg === 'auth') text = 'Authentication failed. Check the API key.';
+  else if (msg === 'unsupported') text = 'The server does not list its models.';
+  else if (msg === 'empty') text = 'The server lists no models.';
+  else if (msg === 'LLM server returned an HTML response')
+    text = 'The address answered with a web page, not an LLM server.';
+  else if (msg.startsWith(HTTP_STATUS_ERR_PREFIX))
+    text = `The server answered with an error (${msg.slice(HTTP_STATUS_ERR_PREFIX.length)}).`;
+  return text;
 }

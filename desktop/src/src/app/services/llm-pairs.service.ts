@@ -10,16 +10,16 @@ export class LlmPairsService {
   private readonly byProject = signal<Record<string, HarnessChoice[]>>({});
 
   /**
-   * Choices last loaded for a project.
+   * Choices loaded for a project.
    * @param project - project name.
-   * @returns the harnesses with their models or the reason they are unavailable.
+   * @returns the choices.
    */
   choices(project: string): HarnessChoice[] {
     return this.byProject()[project] ?? [];
   }
 
   /**
-   * Reads the choices of a project again.
+   * Loads the choices of a project.
    * @param project - project name.
    */
   async load(project: string): Promise<void> {
