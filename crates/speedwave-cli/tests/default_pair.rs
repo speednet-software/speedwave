@@ -1,22 +1,29 @@
+//! `speedwave default` shows, lists and sets the default harness and model pair of a project.
+
+#![expect(
+    clippy::expect_used,
+    reason = "test code: panics on setup failure are acceptable"
+)]
+
 use std::path::Path;
 use std::process::{Command, Output};
 
 const PROJECT: &str = "acme";
 
 fn data_dir_with_project(settings: &str) -> tempfile::TempDir {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().expect("tempdir");
     let data = root.path().join("speedwave-test");
     let project_dir = root.path().join("code");
-    std::fs::create_dir_all(&project_dir).unwrap();
+    std::fs::create_dir_all(&project_dir).expect("create project dir");
     speedwave_runtime::api::settings::register_project_in(
         &data,
         PROJECT,
-        project_dir.to_str().unwrap(),
+        project_dir.to_str().expect("utf-8 project dir"),
     )
-    .unwrap();
+    .expect("register project");
     let file = data.join("projects").join(PROJECT).join("settings.json");
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(file, settings).unwrap();
+    std::fs::create_dir_all(file.parent().expect("settings parent")).expect("create settings dir");
+    std::fs::write(file, settings).expect("write settings");
     root
 }
 
@@ -26,7 +33,7 @@ fn speedwave(root: &Path, args: &[&str]) -> Output {
         .env("SPEEDWAVE_DATA_DIR", root.join("speedwave-test"))
         .env("HOME", root)
         .output()
-        .unwrap()
+        .expect("run speedwave")
 }
 
 fn stdout(output: &Output) -> String {
