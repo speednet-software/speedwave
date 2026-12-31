@@ -6,6 +6,7 @@ use tokio::sync::broadcast::error::RecvError;
 pub(crate) const SESSION_INFO_EVENT: &str = "chat_session_info";
 pub(crate) const MODEL_SWITCH_FAILED_EVENT: &str = "chat_model_switch_failed";
 pub(crate) const TITLE_CHANGED_EVENT: &str = "chat_title_changed";
+pub(crate) const RESYNC_REQUIRED_EVENT: &str = "chat_resync_required";
 
 pub(crate) fn start(app: tauri::AppHandle, chat: &ChatService) {
     let mut events = chat.subscribe().events;
@@ -16,6 +17,7 @@ pub(crate) fn start(app: tauri::AppHandle, chat: &ChatService) {
                 Ok(event) => forward(&app, event),
                 Err(RecvError::Lagged(missed)) => {
                     log::warn!("chat events lagged, {missed} events were dropped");
+                    emit(&app, RESYNC_REQUIRED_EVENT, &());
                 }
                 Err(RecvError::Closed) => break,
             }

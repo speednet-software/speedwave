@@ -965,7 +965,6 @@ fn main() {
             chat_session_cmd::open_chat_card,
             chat_session_cmd::set_active_chat_card,
             chat_session_cmd::attach_chat,
-            chat_session_cmd::reset_chat_tabs,
             chat_session_cmd::get_chat_session_info,
             chat_session_cmd::switch_chat_model,
             chat_session_cmd::apply_chat_effort,
@@ -1426,6 +1425,34 @@ mod tests {
             mcp_os_health_outcome(false, 4, 5),
             (HealthOutcome::Cooldown, 0)
         );
+    }
+
+    #[test]
+    fn the_chat_cards_belong_to_the_chat_module() {
+        let source = include_str!("main.rs");
+        let start = source
+            .find("tauri::generate_handler![")
+            .expect("main.rs must register the Tauri commands");
+        let end = source[start..]
+            .find("])")
+            .expect("the handler list must end");
+        let handlers = &source[start..start + end];
+        for registered in [
+            "chat_session_cmd::attach_chat",
+            "chat_session_cmd::open_chat_card",
+            "chat_session_cmd::set_active_chat_card",
+        ] {
+            assert!(
+                handlers.contains(registered),
+                "{registered} must be registered"
+            );
+        }
+        for removed in ["reset_chat_tabs", "save_open_cards", "load_open_cards"] {
+            assert!(
+                !handlers.contains(removed),
+                "{removed} must not be registered"
+            );
+        }
     }
 
     #[test]

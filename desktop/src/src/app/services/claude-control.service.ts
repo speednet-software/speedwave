@@ -50,6 +50,16 @@ export class ClaudeControlService {
   }
 
   /**
+   * Takes the session-info state the backend reported in a snapshot, for a webview that missed the event.
+   * @param project - Project the chat session belongs to.
+   * @param status - State of the session info.
+   */
+  seedSessionInfo(project: string, status: ClaudeSessionInfoState): void {
+    this.pushes.set(project, this.pushCount(project) + 1);
+    this.apply(project, status);
+  }
+
+  /**
    * Session-info state of a project (signal read); `unavailable` until the backend reports one.
    * @param project - Project the chat session belongs to.
    */

@@ -34,6 +34,7 @@ import { LoggerService } from './logger.service';
 import { DEFAULT_ALIAS } from './model-picker.service';
 import type { ClaudeContextUsage, ModelSwitchOutcome } from '../models/claude-control';
 import type { ChatSessionEventKind } from '../models/notifications';
+import type { TabSnapshot } from '../models/chat-cards';
 import {
   isBlankOrSlashOnly,
   isControlShaped,
@@ -1023,6 +1024,7 @@ export class ChatSessionStore {
     this._stagedTranscript.set(null);
   }
 
+  private _attachBuffer: StreamChunk[] | null = null;
   private readonly _turnCutOffSession = signal<string | null>(null);
 
   /**
@@ -1771,6 +1773,10 @@ export class ChatSessionStore {
    * @param chunk - The stream chunk addressed to this tab.
    */
   receiveChunk(chunk: StreamChunk): void {
+    if (this._attachBuffer !== null) {
+      this._attachBuffer.push(chunk);
+      return;
+    }
     if (this.sessionStartInFlightFromState()) return;
     if (!this.isStreaming && !CHUNK_ACCEPTED_OUTSIDE_TURN[chunk.chunk_type]) return;
     this.handleStreamChunk(chunk);
@@ -2455,26 +2461,7 @@ export class ChatSessionStore {
         return null;
       });
       if (gen !== this._sessionGeneration) return false;
-      if (transcript) {
-        this.loadMessages(toChatMessages(transcript));
-        this._subagentRuns.update(
-          (live) => new Map([...agentRunsFromTranscript(transcript), ...live])
-        );
-      } else {
-        this.loadMessages([
-          {
-            role: 'assistant',
-            blocks: [
-              {
-                type: 'error' as const,
-                content:
-                  'Could not load this conversation’s history. The session was resumed — new messages will work, but earlier ones are not shown.',
-              },
-            ],
-            timestamp: Date.now(),
-          },
-        ]);
-      }
+      this.showTranscript(transcript);
       this.seedSessionId(sessionId);
       this.seedContextFromTranscript();
     } catch (err) {
@@ -2515,6 +2502,70 @@ export class ChatSessionStore {
     if (!sessionKept) this.dropPendingPicks();
     this.returnStartSlot();
     return false;
+  }
+
+  private showTranscript(transcript: ConversationTranscript | null): void {
+    if (transcript) {
+      this.loadMessages(toChatMessages(transcript));
+      this._subagentRuns.update(
+        (live) => new Map([...agentRunsFromTranscript(transcript), ...live])
+      );
+    } else {
+      this.loadMessages([
+        {
+          role: 'assistant',
+          blocks: [
+            {
+              type: 'error' as const,
+              content:
+                'Could not load this conversation’s history. The session was resumed — new messages will work, but earlier ones are not shown.',
+            },
+          ],
+          timestamp: Date.now(),
+        },
+      ]);
+    }
+  }
+
+  /**
+   * Shows a session that kept running in the backend: its history, the turn in progress and its
+   * session info. Starts and resumes nothing.
+   * @param tab - The chat module's view of the tab.
+   */
+  async attachRunningTab(tab: TabSnapshot): Promise<void> {
+    if (this._disposed || tab.session_id === null) return;
+    const sessionId = tab.session_id;
+    this.resetForNewConversation();
+    this.initialized = true;
+    this._attachBuffer = [];
+    this.beginTranscriptLoad();
+    const gen = this._sessionGeneration;
+    const until = tab.turn.truncated ? null : tab.history_until;
+    const transcript = await getConversation<ConversationTranscript>(this.deps.tauri, {
+      project: this.project,
+      sessionId,
+      ...(until === null ? {} : { untilOffset: until }),
+    }).catch((err: unknown) => {
+      this.deps.log.error(`[chat-state] get_conversation failed: ${String(err)}`);
+      return null;
+    });
+    if (gen === this._sessionGeneration && !this._disposed) {
+      this.showTranscript(transcript);
+      this.seedSessionId(sessionId);
+      this.seedContextFromTranscript();
+      this.deps.control.seedSessionInfo(this.project, tab.session_info);
+      this.replayTurn(tab);
+    }
+    this._attachBuffer = null;
+    this.endTranscriptLoad();
+  }
+
+  private replayTurn(tab: TabSnapshot): void {
+    const buffered = this._attachBuffer ?? [];
+    this._attachBuffer = null;
+    if (tab.history_until !== null) this.openTurn(null);
+    for (const chunk of [...tab.turn.chunks, ...buffered]) this.receiveChunk(chunk);
+    this.notifyChange();
   }
 
   private async outlastRestart(): Promise<void> {

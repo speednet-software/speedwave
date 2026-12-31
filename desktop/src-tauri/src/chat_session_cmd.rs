@@ -91,17 +91,6 @@ pub(crate) async fn attach_chat(
 }
 
 #[tauri::command]
-pub(crate) async fn reset_chat_tabs(
-    state: tauri::State<'_, Arc<ChatService>>,
-) -> Result<(), String> {
-    log::info!("resetting chat tab registry for a freshly booted webview");
-    let chat = state.inner().clone();
-    tokio::task::spawn_blocking(move || chat.reset_tabs())
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
 pub(crate) async fn send_message(
     tab_id: String,
     blocks: Vec<WireContentBlock>,
@@ -312,22 +301,6 @@ mod tests {
         assert!(
             body.contains(".await") && body.contains("map_err(|e| e.to_string())"),
             "submit_question_answer must handle JoinError from spawn_blocking via .await.map_err"
-        );
-    }
-
-    #[test]
-    fn reset_chat_tabs_clears_the_registry_inside_spawn_blocking() {
-        let source = include_str!("chat_session_cmd.rs");
-        let body = extract_fn_body(source, "async fn reset_chat_tabs(");
-        let spawn_pos = body
-            .find("spawn_blocking")
-            .expect("reset_chat_tabs must use spawn_blocking to avoid blocking the main thread");
-        let clear_pos = body
-            .find("reset_tabs")
-            .expect("reset_chat_tabs must delegate to ChatService::reset_tabs");
-        assert!(
-            clear_pos > spawn_pos,
-            "reset_tabs must run INSIDE spawn_blocking, not before it"
         );
     }
 

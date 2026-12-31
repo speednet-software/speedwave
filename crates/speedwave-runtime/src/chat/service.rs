@@ -6,7 +6,7 @@ use crate::chat::cards::{
     open_card, remove_card, remove_project_cards, set_active_card, CardUpdate,
 };
 use crate::chat::chat_registry::{
-    self, clear_chat_sessions, close_project_chat_sessions, ChatSessions, SharedChatSessions,
+    self, close_project_chat_sessions, ChatSessions, SharedChatSessions,
 };
 use crate::chat::control_channel::{
     ContextUsage, ModelSwitchOutcome, PlanUsage, SessionInfo, SessionInfoState,
@@ -146,12 +146,6 @@ impl ChatService {
         let _ = self
             .ctx
             .edit_cards(|open| Ok(remove_project_cards(open, project)));
-    }
-
-    /// Stops and removes every session.
-    pub fn reset_tabs(&self) {
-        clear_chat_sessions(&self.registry);
-        self.forget_closed_tabs();
     }
 
     fn forget_closed_tabs(&self) {

@@ -13,7 +13,6 @@ import {
   attachChat,
   closeChatTab,
   openChatCard,
-  resetChatTabs,
   setActiveChatCard,
   tabOwningTranscript,
 } from './tauri-commands.generated';
@@ -43,7 +42,12 @@ import {
 } from '../models/claude-control';
 import { CHAT_SESSION_EVENT, type ChatSessionEvent } from '../models/notifications';
 import type { ConversationStateTree } from '../models/state-tree';
-import type { ChatSnapshot, OpenCard, OpenCards } from '../models/chat-cards';
+import {
+  CHAT_RESYNC_REQUIRED_EVENT,
+  type ChatSnapshot,
+  type OpenCard,
+  type TabSnapshot,
+} from '../models/chat-cards';
 import {
   type ChatInput,
   type ChatMessage,
@@ -117,10 +121,12 @@ export class ChatStateService {
   private listenerSetup: Promise<void> | null = null;
   private readonly noTab: ChatSessionStore;
   private _resumeDecider: (() => Promise<'resume' | 'fresh'>) | null = null;
-  private _boot: Promise<OpenCards | null> | null = null;
+  private _boot: Promise<ChatSnapshot | null> | null = null;
   private _restoreStarted = false;
   private _recentTabIds: readonly string[] = [];
   private _cardCalls: Promise<void> = Promise.resolve();
+  private _resyncs: Promise<void> = Promise.resolve();
+  private _resyncAfterRestore = false;
   private _activeCardSent = '';
   private readonly _cardsKnown = new Set<string>();
   private _restorePending = false;
@@ -603,6 +609,7 @@ export class ChatStateService {
   private ensureListeners(): Promise<void> {
     this.listenerSetup ??= (async () => {
       await this.setupStreamListener();
+      await this.setupResyncListener();
       await this.setupModelSwitchListener();
       await this.setupSessionEventListener();
       await this.setupTitleChangedListener();
@@ -637,20 +644,11 @@ export class ChatStateService {
     return started;
   }
 
-  private async bootTabs(): Promise<OpenCards | null> {
-    try {
-      await resetChatTabs(this.tauri);
-    } catch (err) {
-      this.log.warn(`[chat-state] init: reset_chat_tabs invoke failed: ${String(err)}`);
-    }
-    return this.loadSavedCards();
-  }
-
-  private async loadSavedCards(): Promise<OpenCards | null> {
-    let loaded: OpenCards | null = null;
+  private async bootTabs(): Promise<ChatSnapshot | null> {
+    let loaded: ChatSnapshot | null = null;
     try {
       const snapshot = await attachChat<ChatSnapshot | undefined>(this.tauri);
-      if (snapshot && snapshot.cards.cards.length > 0) loaded = snapshot.cards;
+      if (snapshot && snapshot.cards.cards.length > 0) loaded = snapshot;
     } catch (err) {
       this._cardsUnreadable = true;
       this.log.warn(
@@ -660,29 +658,66 @@ export class ChatStateService {
     return loaded;
   }
 
-  private async restoreCards(saved: OpenCards): Promise<void> {
+  private queueResync(): void {
+    this._resyncs = this._resyncs
+      .then(() => this.resync())
+      .catch((err: unknown) => {
+        this.log.warn(`[chat-state] resync: attach_chat invoke failed: ${String(err)}`);
+      });
+  }
+
+  private async resync(): Promise<void> {
+    if (this._restorePending) {
+      this._resyncAfterRestore = true;
+    } else {
+      const snapshot = await attachChat<ChatSnapshot | undefined>(this.tauri);
+      if (snapshot) await this.restoreSavedCards(snapshot);
+    }
+  }
+
+  private async restoreCards(boot: ChatSnapshot): Promise<void> {
     try {
-      await this.restoreSavedCards(saved);
+      await this.ensureListeners();
+      await this.projectState.whenLoaded();
+      await this.restoreSavedCards(await this.currentSnapshot(boot));
     } finally {
       this._restorePending = false;
       this._placeholder = null;
       this._cardsLive.set(true);
+      if (this._resyncAfterRestore) {
+        this._resyncAfterRestore = false;
+        this.queueResync();
+      }
     }
   }
 
-  private async restoreSavedCards(saved: OpenCards): Promise<void> {
+  private async currentSnapshot(boot: ChatSnapshot): Promise<ChatSnapshot> {
+    let current = boot;
+    if (boot.tabs.some((tab) => tab.running)) {
+      const fresh = await attachChat<ChatSnapshot | undefined>(this.tauri).catch((err: unknown) => {
+        this.log.warn(`[chat-state] restore: attach_chat invoke failed again: ${String(err)}`);
+        return undefined;
+      });
+      current = fresh ?? boot;
+    }
+    return current;
+  }
+
+  private async restoreSavedCards(snapshot: ChatSnapshot): Promise<void> {
     await this.ensureListeners();
     await this.projectState.whenLoaded();
     const placeholder = this.takePlaceholder();
     const replaced = placeholder?.isUntouched() ? placeholder : null;
     replaced?.dispose();
     const kept = Array.from(this._tabs().values()).filter((store) => store !== replaced);
-    const cards = saved.cards.slice(0, MAX_CHAT_TABS - kept.length);
-    if (cards.length < saved.cards.length) {
+    const keptIds = new Set(kept.map((store) => store.tabId));
+    const missing = snapshot.cards.cards.filter((card) => !keptIds.has(card.card_id));
+    const cards = missing.slice(0, MAX_CHAT_TABS - kept.length);
+    if (cards.length < missing.length) {
       this.log.warn(
-        `[chat-state] restore: skipped ${saved.cards.length - cards.length} saved cards beyond the tab limit`
+        `[chat-state] restore: skipped ${missing.length - cards.length} saved cards beyond the tab limit`
       );
-      for (const card of saved.cards.slice(cards.length)) this.dropSavedCard(card.card_id);
+      for (const card of missing.slice(cards.length)) this.dropSavedCard(card.card_id);
     }
     for (const card of cards) this._cardsKnown.add(card.card_id);
     const stores = cards.map((card) => {
@@ -691,13 +726,26 @@ export class ChatStateService {
       return store;
     });
     this._tabs.set(new Map([...stores, ...kept].map((store) => [store.tabId, store])));
-    if (stores.length === 0) {
+    if (stores.length > 0) {
+      await this.restoreStores(stores, cards, snapshot);
+    } else if (missing.length > 0) {
       this.openInitialTabIfNone();
       await this.activeStore().init();
-    } else {
-      await this.restoreStores(stores, cards, saved.active_card_id);
     }
+    await this.reattachRunning(kept, snapshot.tabs);
     if (placeholder !== null && placeholder !== replaced) await placeholder.init();
+  }
+
+  private async reattachRunning(
+    stores: readonly ChatSessionStore[],
+    tabs: readonly TabSnapshot[]
+  ): Promise<void> {
+    for (const store of stores) {
+      const tab = runningTab(tabs, store.tabId);
+      if (tab !== undefined && !store.sessionStartInFlightFromState()) {
+        await store.attachRunningTab(tab);
+      }
+    }
   }
 
   private dropSavedCard(tabId: string): void {
@@ -715,20 +763,27 @@ export class ChatStateService {
   private async restoreStores(
     stores: readonly ChatSessionStore[],
     cards: readonly OpenCard[],
-    activeCardId: string | null
+    snapshot: ChatSnapshot
   ): Promise<void> {
-    const active = stores.find((store) => store.tabId === activeCardId) ?? stores[0];
+    const active =
+      stores.find((store) => store.tabId === snapshot.cards.active_card_id) ?? stores[0];
     if (!this._tabs().has(this._activeTabId())) this.setActiveTab(active.tabId);
 
     const resumeOrder = [active, ...stores.filter((store) => store !== active)];
     for (const store of resumeOrder) {
       const card = cards[stores.indexOf(store)];
-      await this.restoreCard(store, card);
+      await this.restoreCard(store, card, runningTab(snapshot.tabs, card.card_id));
     }
   }
 
-  private async restoreCard(store: ChatSessionStore, card: OpenCard): Promise<void> {
-    if (card.session_id === null) {
+  private async restoreCard(
+    store: ChatSessionStore,
+    card: OpenCard,
+    running: TabSnapshot | undefined
+  ): Promise<void> {
+    if (running !== undefined) {
+      await store.attachRunningTab(running);
+    } else if (card.session_id === null) {
       await store.init();
     } else {
       if (card.turn_in_progress) store.expectTurnCutOff(card.session_id);
@@ -1071,6 +1126,14 @@ export class ChatStateService {
     return Array.from(this._tabs().values()).filter((store) => store.project === project);
   }
 
+  private async setupResyncListener(): Promise<void> {
+    try {
+      await this.tauri.listen<null>(CHAT_RESYNC_REQUIRED_EVENT, () => this.queueResync());
+    } catch (err) {
+      this.log.warn(`[chat-state] Failed to listen for chat resync requests: ${String(err)}`);
+    }
+  }
+
   private async setupModelSwitchListener(): Promise<void> {
     try {
       await this.tauri.listen<ClaudeModelSwitchFailedEvent>(
@@ -1125,4 +1188,8 @@ export class ChatStateService {
       }
     }
   }
+}
+
+function runningTab(tabs: readonly TabSnapshot[], tabId: string): TabSnapshot | undefined {
+  return tabs.find((tab) => tab.tab_id === tabId && tab.running && tab.session_id !== null);
 }

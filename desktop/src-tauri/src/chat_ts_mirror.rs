@@ -712,17 +712,44 @@ mod tests {
 
     #[test]
     fn chat_snapshot_matches_the_ts_mirror() {
-        use speedwave_runtime::api::chat::ChatSnapshot;
+        use speedwave_runtime::api::chat::{ChatSnapshot, TabSnapshot, TurnBuffer};
         use speedwave_runtime::api::session::OpenCards;
         let ts = include_str!("../../src/src/app/models/chat-cards.ts");
+        let tab = TabSnapshot {
+            tab_id: "t".to_string(),
+            project: "p".to_string(),
+            session_id: Some("s".to_string()),
+            running: true,
+            history_until: Some(1),
+            session_info: SessionInfoState::Pending,
+            turn: TurnBuffer::default(),
+        };
         let snapshot = ChatSnapshot {
             cards: OpenCards::default(),
-            tabs: Vec::new(),
+            tabs: vec![tab.clone()],
         };
 
         assert_eq!(
             crate::ts_mirror::rust_fields(&snapshot),
             crate::ts_mirror::ts_interface_fields(ts, "ChatSnapshot")
+        );
+        assert_eq!(
+            crate::ts_mirror::rust_fields(&tab),
+            crate::ts_mirror::ts_interface_fields(ts, "TabSnapshot")
+        );
+        assert_eq!(
+            crate::ts_mirror::rust_fields(&tab.turn),
+            crate::ts_mirror::ts_interface_fields(ts, "TurnBuffer")
+        );
+    }
+
+    #[test]
+    fn the_resync_event_is_named_in_ts() {
+        let ts = include_str!("../../src/src/app/models/chat-cards.ts");
+        assert!(
+            ts.contains(&format!("'{}'", crate::chat_events::RESYNC_REQUIRED_EVENT)),
+            "chat-cards.ts must name the {} event",
+            crate::chat_events::RESYNC_REQUIRED_EVENT
         );
     }
 }
