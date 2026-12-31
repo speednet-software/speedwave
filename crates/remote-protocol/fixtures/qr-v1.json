@@ -1,0 +1,100 @@
+{
+  "description": "QR texts of the Desktop. The pair code carries the test pair_secret of crypto-v1.json; a real code carries a fresh secret.",
+  "invalid": [
+    {
+      "expected_error": "PairFieldMissing",
+      "name": "pair code with method of null",
+      "text": "{\"v\":1,\"kind\":\"pair\",\"method\":null,\"pairing_id\":\"WlpaWlpaWlpaWlpaWlpaWg\",\"pair_secret\":\"gYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6A\",\"desktop_pub\":\"BB8UAUa_sbJR-E9N2-DUzc_Xev2YSpUg41eUAh-DErue7JlaCLH6dwTfPcwLUKlmUmP7dxH5X5-KRJxQluR8iSs\",\"addrs\":[\"192.168.1.20\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "expected_error": "LocateFieldPresent",
+      "name": "locate code with method",
+      "text": "{\"v\":1,\"kind\":\"locate\",\"method\":\"qr\",\"pairing_id\":null,\"pair_secret\":null,\"desktop_pub\":null,\"addrs\":[\"192.168.1.20\",\"fd00::20\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "expected_error": "PairFieldMissing",
+      "name": "pair code with pairing_id of null",
+      "text": "{\"v\":1,\"kind\":\"pair\",\"method\":\"qr\",\"pairing_id\":null,\"pair_secret\":\"gYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6A\",\"desktop_pub\":\"BB8UAUa_sbJR-E9N2-DUzc_Xev2YSpUg41eUAh-DErue7JlaCLH6dwTfPcwLUKlmUmP7dxH5X5-KRJxQluR8iSs\",\"addrs\":[\"192.168.1.20\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "expected_error": "LocateFieldPresent",
+      "name": "locate code with pairing_id",
+      "text": "{\"v\":1,\"kind\":\"locate\",\"method\":null,\"pairing_id\":\"WlpaWlpaWlpaWlpaWlpaWg\",\"pair_secret\":null,\"desktop_pub\":null,\"addrs\":[\"192.168.1.20\",\"fd00::20\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "expected_error": "PairFieldMissing",
+      "name": "pair code with pair_secret of null",
+      "text": "{\"v\":1,\"kind\":\"pair\",\"method\":\"qr\",\"pairing_id\":\"WlpaWlpaWlpaWlpaWlpaWg\",\"pair_secret\":null,\"desktop_pub\":\"BB8UAUa_sbJR-E9N2-DUzc_Xev2YSpUg41eUAh-DErue7JlaCLH6dwTfPcwLUKlmUmP7dxH5X5-KRJxQluR8iSs\",\"addrs\":[\"192.168.1.20\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "expected_error": "LocateFieldPresent",
+      "name": "locate code with pair_secret",
+      "text": "{\"v\":1,\"kind\":\"locate\",\"method\":null,\"pairing_id\":null,\"pair_secret\":\"gYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6A\",\"desktop_pub\":null,\"addrs\":[\"192.168.1.20\",\"fd00::20\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "expected_error": "PairFieldMissing",
+      "name": "pair code with desktop_pub of null",
+      "text": "{\"v\":1,\"kind\":\"pair\",\"method\":\"qr\",\"pairing_id\":\"WlpaWlpaWlpaWlpaWlpaWg\",\"pair_secret\":\"gYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6A\",\"desktop_pub\":null,\"addrs\":[\"192.168.1.20\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "expected_error": "LocateFieldPresent",
+      "name": "locate code with desktop_pub",
+      "text": "{\"v\":1,\"kind\":\"locate\",\"method\":null,\"pairing_id\":null,\"pair_secret\":null,\"desktop_pub\":\"BB8UAUa_sbJR-E9N2-DUzc_Xev2YSpUg41eUAh-DErue7JlaCLH6dwTfPcwLUKlmUmP7dxH5X5-KRJxQluR8iSs\",\"addrs\":[\"192.168.1.20\",\"fd00::20\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "expected_error": "AddrCount",
+      "name": "no address",
+      "text": "{\"v\":1,\"kind\":\"locate\",\"method\":null,\"pairing_id\":null,\"pair_secret\":null,\"desktop_pub\":null,\"addrs\":[],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "expected_error": "AddrCount",
+      "name": "nine addresses",
+      "text": "{\"v\":1,\"kind\":\"locate\",\"method\":null,\"pairing_id\":null,\"pair_secret\":null,\"desktop_pub\":null,\"addrs\":[\"10.0.0.1\",\"10.0.0.2\",\"10.0.0.3\",\"10.0.0.4\",\"10.0.0.5\",\"10.0.0.6\",\"10.0.0.7\",\"10.0.0.8\",\"10.0.0.9\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "expected_error": "Malformed",
+      "name": "address with a host name",
+      "text": "{\"v\":1,\"kind\":\"locate\",\"method\":null,\"pairing_id\":null,\"pair_secret\":null,\"desktop_pub\":null,\"addrs\":[\"192.168.1.20\",\"example.com\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "expected_error": "Malformed",
+      "name": "address with a zone",
+      "text": "{\"v\":1,\"kind\":\"locate\",\"method\":null,\"pairing_id\":null,\"pair_secret\":null,\"desktop_pub\":null,\"addrs\":[\"192.168.1.20\",\"fe80::1%en0\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "expected_error": "PortZero",
+      "name": "port 0",
+      "text": "{\"v\":1,\"kind\":\"locate\",\"method\":null,\"pairing_id\":null,\"pair_secret\":null,\"desktop_pub\":null,\"addrs\":[\"192.168.1.20\",\"fd00::20\"],\"port\":0,\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "expected_error": "Malformed",
+      "name": "fields as an array",
+      "text": "[1,\"locate\",null,null,null,null,[\"192.168.1.20\",\"fd00::20\"],49213,\"MacBook Kamila\"]"
+    },
+    {
+      "expected_error": "Malformed",
+      "name": "unknown key",
+      "text": "{\"x\":1,\"v\":1,\"kind\":\"locate\",\"method\":null,\"pairing_id\":null,\"pair_secret\":null,\"desktop_pub\":null,\"addrs\":[\"192.168.1.20\",\"fd00::20\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "expected_error": "Malformed",
+      "name": "missing key",
+      "text": "{\"v\":1,\"kind\":\"locate\",\"method\":null,\"pairing_id\":null,\"pair_secret\":null,\"desktop_pub\":null,\"addrs\":[\"192.168.1.20\",\"fd00::20\"],\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "expected_error": "Malformed",
+      "name": "repeated key",
+      "text": "{\"v\":1,\"v\":1,\"kind\":\"locate\",\"method\":null,\"pairing_id\":null,\"pair_secret\":null,\"desktop_pub\":null,\"addrs\":[\"192.168.1.20\",\"fd00::20\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    }
+  ],
+  "valid": [
+    {
+      "name": "pair",
+      "text": "{\"v\":1,\"kind\":\"pair\",\"method\":\"qr\",\"pairing_id\":\"WlpaWlpaWlpaWlpaWlpaWg\",\"pair_secret\":\"gYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6A\",\"desktop_pub\":\"BB8UAUa_sbJR-E9N2-DUzc_Xev2YSpUg41eUAh-DErue7JlaCLH6dwTfPcwLUKlmUmP7dxH5X5-KRJxQluR8iSs\",\"addrs\":[\"192.168.1.20\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    },
+    {
+      "name": "locate",
+      "text": "{\"v\":1,\"kind\":\"locate\",\"method\":null,\"pairing_id\":null,\"pair_secret\":null,\"desktop_pub\":null,\"addrs\":[\"192.168.1.20\",\"fd00::20\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
+    }
+  ]
+}

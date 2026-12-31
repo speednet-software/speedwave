@@ -3,12 +3,12 @@ use std::fmt;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use speedwave_secure_channel::{nullable, push_lp, Digest, DirectionKey};
 
-use crate::body::{Body, Digest};
+use crate::body::Body;
 use crate::codes::{Direction, ErrorCode, FrameType};
 use crate::consts::PROTOCOL_CURRENT;
-use crate::crypto::DirectionKey;
-use crate::wire::{nullable, FrameId, SessionId};
+use crate::wire::{FrameId, SessionId};
 
 const MAC_LABEL: &[u8] = b"speedwave-browser-frame-v1";
 
@@ -311,12 +311,6 @@ impl FrameSender {
     }
 }
 
-pub(crate) fn push_lp(out: &mut Vec<u8>, bytes: &[u8]) {
-    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(bytes);
-}
-
 fn mac_input(
     v: u32,
     frame_type: FrameType,
@@ -343,14 +337,6 @@ fn mac_input(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lp_is_a_big_endian_length_then_the_bytes() {
-        let mut out = Vec::new();
-        push_lp(&mut out, b"ab");
-        push_lp(&mut out, b"");
-        assert_eq!(out, [0, 0, 0, 2, b'a', b'b', 0, 0, 0, 0]);
-    }
 
     #[test]
     fn mac_input_writes_absent_values_as_empty_strings() {

@@ -24,9 +24,9 @@ jobs:
         run: |
           if [ "$EVENT_NAME" != "pull_request" ] && [ "$EVENT_NAME" != "merge_group" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --quiet "$BASE_SHA...HEAD" -- browser-extension crates/browser-protocol .github/workflows/lane-browser-extension.yml .github/actions/setup-toolchain .node-version; then
+          elif git diff --quiet "$BASE_SHA...HEAD" -- browser-extension crates/secure-channel crates/browser-protocol .github/workflows/lane-browser-extension.yml .github/actions/setup-toolchain .node-version; then
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::No change in browser-extension/, crates/browser-protocol/, .github/workflows/lane-browser-extension.yml, .github/actions/setup-toolchain or .node-version, skipping the extension check."
+            echo "::notice::No change in browser-extension/, crates/secure-channel/, crates/browser-protocol/, .github/workflows/lane-browser-extension.yml, .github/actions/setup-toolchain or .node-version, skipping the extension check."
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi

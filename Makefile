@@ -399,7 +399,7 @@ endif
 	@echo "✅ Build phase complete"
 
 test-rust-run: guard-not-prod-data-dir
-	$(call RUN_CARGO_ISOLATED,cargo test -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-runtime/test-support,speedwave-version/cli)
+	$(call RUN_CARGO_ISOLATED,cargo test -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-secure-channel -p speedwave-remote-protocol -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-runtime/test-support,speedwave-version/cli)
 	"$(MAKE)" test-transcription
 	@echo "✅ Rust tests passed"
 
@@ -438,7 +438,7 @@ test-proxy: guard-not-prod-data-dir
 	@echo "✅ proxy tests passed"
 
 test-rust: guard-not-prod-data-dir
-	$(call RUN_CARGO_ISOLATED,cargo test -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-runtime/test-support,speedwave-version/cli)
+	$(call RUN_CARGO_ISOLATED,cargo test -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-secure-channel -p speedwave-remote-protocol -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-runtime/test-support,speedwave-version/cli)
 	"$(MAKE)" test-transcription
 	@echo "✅ Rust tests passed"
 
@@ -731,7 +731,7 @@ setup-e2e-vms:
 	@bash scripts/e2e-vm-setup.sh all
 
 check-clippy:
-	cargo clippy -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-version/cli --all-targets -- -D warnings
+	cargo clippy -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-secure-channel -p speedwave-remote-protocol -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-version/cli --all-targets -- -D warnings
 	cargo clippy -p speedwave-runtime --all-targets --features test-support,audio-transcription -- -D warnings
 	cargo clippy -p speedwave-pii-ner --all-targets --features bench,model-e2e -- -D warnings
 	@echo "✅ Clippy: 0 warnings"
@@ -895,7 +895,7 @@ fmt:
 	@echo "✅ Formatted"
 
 lint: $(MCP_NPM_INSTALL) $(ANGULAR_NPM_INSTALL)
-	cargo clippy -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-version/cli -- -D warnings
+	cargo clippy -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-secure-channel -p speedwave-remote-protocol -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-version/cli -- -D warnings
 	cd desktop/src-tauri && cargo clippy -- -D warnings
 	cd mcp-servers && $(NPX) eslint --fix .
 	cd desktop/src && $(NPX) eslint --fix 'src/**/*.ts'

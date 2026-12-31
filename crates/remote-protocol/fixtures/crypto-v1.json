@@ -1,0 +1,207 @@
+{
+  "auth_connection": {
+    "client_eph_key": {
+      "jwk": {
+        "crv": "P-256",
+        "d": "0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5ufo6err7O3u7_A",
+        "kty": "EC",
+        "x": "PAaxx_xpnM13ZB9G8MBJLP12v3hOTtGWjxOuHWRlaMs",
+        "y": "rpC0j3z0rP3k_AmxJMQkrrpm9gSu8YxyAb4GJyuQWJk"
+      },
+      "public": "BDwGscf8aZzNd2QfRvDASSz9dr94Tk7Rlo8Trh1kZWjLrpC0j3z0rP3k_AmxJMQkrrpm9gSu8YxyAb4GJyuQWJk",
+      "scalar": "0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5ufo6err7O3u7_A"
+    },
+    "client_hello": "{\"v\":1,\"type\":\"client.hello\",\"id\":\"c1\",\"re\":null,\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"app_version\":\"1.0.0\",\"capabilities\":[],\"mode\":\"auth\",\"pairing_id\":null,\"client_nonce\":\"oaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v8A\",\"eph_pub\":\"BDwGscf8aZzNd2QfRvDASSz9dr94Tk7Rlo8Trh1kZWjLrpC0j3z0rP3k_AmxJMQkrrpm9gSu8YxyAb4GJyuQWJk\"}}",
+    "client_nonce": "oaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v8A",
+    "k_c2s": "uPhLA4A3OMRoQqeSICflzAtKBi-g5O1sm_duje2PrnQ",
+    "k_s2c": "OIthr5tZxp4A2HALoaF5GqAFZyTQYJG5AYkN1DuIhIA",
+    "server_eph_key": {
+      "jwk": {
+        "crv": "P-256",
+        "d": "8fLz9PX29_j5-vv8_f7_AAECAwQFBgcICQoLDA0ODxA",
+        "kty": "EC",
+        "x": "uKVb1oHRKxTJw-q3A61zNcdykZLjKd5FLypiTiIj7D4",
+        "y": "z6nNqkONY0ktEHvlhDTpCVVxpKgdrNi6_oktvhDXSto"
+      },
+      "public": "BLilW9aB0SsUycPqtwOtczXHcpGS4yneRS8qYk4iI-w-z6nNqkONY0ktEHvlhDTpCVVxpKgdrNi6_oktvhDXSto",
+      "scalar": "8fLz9PX29_j5-vv8_f7_AAECAwQFBgcICQoLDA0ODxA"
+    },
+    "server_hello": "{\"v\":1,\"type\":\"server.hello\",\"id\":\"s1\",\"re\":\"c1\",\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"server_version\":\"0.24.0\",\"capabilities\":[],\"server_nonce\":\"sbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3Oz9A\",\"eph_pub\":\"BLilW9aB0SsUycPqtwOtczXHcpGS4yneRS8qYk4iI-w-z6nNqkONY0ktEHvlhDTpCVVxpKgdrNi6_oktvhDXSto\"}}",
+    "server_nonce": "sbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3Oz9A",
+    "t_auth": "6FoziPraI16P-G5f8JJQnTRXvF56d42-q6Z33ZZ3YzM",
+    "z_e": "8--YOVytTCBxzM3nMxGG-tg-puq8jASiA_EJhSMUyZg"
+  },
+  "description": "Test-only keys, nonces and secrets. Binary values are base64url without padding. The pairing connection and the authentication connection use their own nonces and ephemeral keys; the other connection has the same K and other nonces and ephemeral keys.",
+  "device_auth_proof": "q7ERDgA2BLkwY-stW4p5TT0DkICjTrPHeBbG8Zhi0jw",
+  "other_connection": {
+    "client_eph_key": {
+      "jwk": {
+        "crv": "P-256",
+        "d": "0tPU1dbX2Nna29zd3t_g4eLj5OXm5-jp6uvs7e7v8PE",
+        "kty": "EC",
+        "x": "TATxZMa3xxydouq9DEwsItcUlIfcNS89yQv32bpTy08",
+        "y": "IgARXy1I6NQQMphxro9aajxGTBlXfTZcVdO1RLOkmF8"
+      },
+      "public": "BEwE8WTGt8ccnaLqvQxMLCLXFJSH3DUvPckL99m6U8tPIgARXy1I6NQQMphxro9aajxGTBlXfTZcVdO1RLOkmF8",
+      "scalar": "0tPU1dbX2Nna29zd3t_g4eLj5OXm5-jp6uvs7e7v8PE"
+    },
+    "client_hello": "{\"v\":1,\"type\":\"client.hello\",\"id\":\"c1\",\"re\":null,\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"app_version\":\"1.0.0\",\"capabilities\":[],\"mode\":\"auth\",\"pairing_id\":null,\"client_nonce\":\"oqOkpaanqKmqq6ytrq-wsbKztLW2t7i5uru8vb6_wME\",\"eph_pub\":\"BEwE8WTGt8ccnaLqvQxMLCLXFJSH3DUvPckL99m6U8tPIgARXy1I6NQQMphxro9aajxGTBlXfTZcVdO1RLOkmF8\"}}",
+    "client_nonce": "oqOkpaanqKmqq6ytrq-wsbKztLW2t7i5uru8vb6_wME",
+    "k_c2s": "f0NOu8t_U0iVnJHcAlXyox6-cDPBTFcInlKaV1NN798",
+    "k_s2c": "u8DitN5R_tH7ekLg7QyHWBxC-5l1-9XmH-iLKlEnfwI",
+    "server_eph_key": {
+      "jwk": {
+        "crv": "P-256",
+        "d": "8vP09fb3-Pn6-_z9_v8AAQIDBAUGBwgJCgsMDQ4PEBE",
+        "kty": "EC",
+        "x": "ZFdtXfS53gEyxkIq3fuY4V63BOtLvAK6hia7F-4S3jM",
+        "y": "f-J5bVQvuOr3NkO0e1fHMqVnIZ-VYUeJzyXSAnzAY8Y"
+      },
+      "public": "BGRXbV30ud4BMsZCKt37mOFetwTrS7wCuoYmuxfuEt4zf-J5bVQvuOr3NkO0e1fHMqVnIZ-VYUeJzyXSAnzAY8Y",
+      "scalar": "8vP09fb3-Pn6-_z9_v8AAQIDBAUGBwgJCgsMDQ4PEBE"
+    },
+    "server_hello": "{\"v\":1,\"type\":\"server.hello\",\"id\":\"s1\",\"re\":\"c1\",\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"server_version\":\"0.24.0\",\"capabilities\":[],\"server_nonce\":\"srO0tba3uLm6u7y9vr_AwcLDxMXGx8jJysvMzc7P0NE\",\"eph_pub\":\"BGRXbV30ud4BMsZCKt37mOFetwTrS7wCuoYmuxfuEt4zf-J5bVQvuOr3NkO0e1fHMqVnIZ-VYUeJzyXSAnzAY8Y\"}}",
+    "server_nonce": "srO0tba3uLm6u7y9vr_AwcLDxMXGx8jJysvMzc7P0NE",
+    "t_auth": "7k3DGWaYlbKOh_qW-Ick0LXJH4jUOgzY04fU0L9kZYo",
+    "z_e": "jkyxQQBxcAIPRXdmZ9EjohrjXV6sbj0MjqIV1iWca74"
+  },
+  "pair_connection": {
+    "client_eph_key": {
+      "jwk": {
+        "crv": "P-256",
+        "d": "wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A",
+        "kty": "EC",
+        "x": "kOleBcrTt4geOzemutvHQ7nSrOmTzsubZMJBe5cw1iM",
+        "y": "aznLndtaUzzo0W3uMhiZswHOKGI6njm38OGDHPo_mt0"
+      },
+      "public": "BJDpXgXK07eIHjs3prrbx0O50qzpk87Lm2TCQXuXMNYjaznLndtaUzzo0W3uMhiZswHOKGI6njm38OGDHPo_mt0",
+      "scalar": "wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A"
+    },
+    "client_hello": "{\"v\":1,\"type\":\"client.hello\",\"id\":\"c1\",\"re\":null,\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"app_version\":\"1.0.0\",\"capabilities\":[],\"mode\":\"pair\",\"pairing_id\":\"WlpaWlpaWlpaWlpaWlpaWg\",\"client_nonce\":\"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A\",\"eph_pub\":\"BJDpXgXK07eIHjs3prrbx0O50qzpk87Lm2TCQXuXMNYjaznLndtaUzzo0W3uMhiZswHOKGI6njm38OGDHPo_mt0\"}}",
+    "client_nonce": "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A",
+    "server_eph_key": {
+      "jwk": {
+        "crv": "P-256",
+        "d": "4eLj5OXm5-jp6uvs7e7v8PHy8_T19vf4-fr7_P3-_wA",
+        "kty": "EC",
+        "x": "JJLug0Ed0zF9vd7KC08xMQ-pTa-XD_idf3GD6pCISnA",
+        "y": "9co7WjYoUS6k_79boSPHDUJEWA_eRdUqq9H4BRDGKxA"
+      },
+      "public": "BCSS7oNBHdMxfb3eygtPMTEPqU2vlw_4nX9xg-qQiEpw9co7WjYoUS6k_79boSPHDUJEWA_eRdUqq9H4BRDGKxA",
+      "scalar": "4eLj5OXm5-jp6uvs7e7v8PHy8_T19vf4-fr7_P3-_wA"
+    },
+    "server_hello": "{\"v\":1,\"type\":\"server.hello\",\"id\":\"s1\",\"re\":\"c1\",\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"server_version\":\"0.24.0\",\"capabilities\":[],\"server_nonce\":\"YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A\",\"eph_pub\":\"BCSS7oNBHdMxfb3eygtPMTEPqU2vlw_4nX9xg-qQiEpw9co7WjYoUS6k_79boSPHDUJEWA_eRdUqq9H4BRDGKxA\"}}",
+    "server_nonce": "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A"
+  },
+  "pair_done_proof": "X_Jn3f7plyMG85bh3vcoTNtTI3Kklei3rzMuu4Y1Wrk",
+  "pair_secret": "gYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6A",
+  "pair_secret_proof": "PivcbU1o0mNRs7_VitsjgLeQtZOf2MudviWn4DvrFgw",
+  "pairing": {
+    "desktop_key": {
+      "jwk": {
+        "crv": "P-256",
+        "d": "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
+        "kty": "EC",
+        "x": "HxQBRr-xslH4T03b4NTNz9d6_ZhKlSDjV5QCH4MSu54",
+        "y": "7JlaCLH6dwTfPcwLUKlmUmP7dxH5X5-KRJxQluR8iSs"
+      },
+      "public": "BB8UAUa_sbJR-E9N2-DUzc_Xev2YSpUg41eUAh-DErue7JlaCLH6dwTfPcwLUKlmUmP7dxH5X5-KRJxQluR8iSs",
+      "scalar": "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A"
+    },
+    "device_key": {
+      "jwk": {
+        "crv": "P-256",
+        "d": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+        "kty": "EC",
+        "x": "UVw9brnjlrkE0_7Kf1T9zQzB6Ze_N13KUVrQpsO0A18",
+        "y": "RTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q"
+      },
+      "public": "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q",
+      "scalar": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+    },
+    "device_kind": "phone",
+    "device_name": "Pixel 9",
+    "install_id": "6f9619ff-8b86-4d01-b42d-00c04fc964ff",
+    "k": "4HixA_YqAJPH8cLlOXBMrQaK8VOWJTotNCj0bKMw_4M",
+    "pairing_id": "WlpaWlpaWlpaWlpaWlpaWg",
+    "t_pair": "QryOrEKZhsGlkOdmGdD9QKlDnYzCWwm1oIQupo8XBeI",
+    "z": "T-JDkI83iqHCppU4gi5u2QjDIl2GkldVB8ZJkBJFFQo"
+  },
+  "sealed_frames": [
+    {
+      "aad": "c3BlZWR3YXZlLXJlbW90ZS1mcmFtZS12MQAAAAExAAAAATA",
+      "ciphertext": "p4ZsSBMUn-rIHGNpWNaIOH1r13jDxODWeaPQ269B6FixUEXaS469UwUxt3j-GpMf34gizcujU3IYwKCJzebe8CN1lUVKp-6WyIuXPloPKde4ugBbQ_6SYEES0SV_YNtMzIioV7oFVdHFkQEbIg",
+      "direction": "server_to_client",
+      "frame": "{\"v\":1,\"seq\":0,\"ct\":\"p4ZsSBMUn-rIHGNpWNaIOH1r13jDxODWeaPQ269B6FixUEXaS469UwUxt3j-GpMf34gizcujU3IYwKCJzebe8CN1lUVKp-6WyIuXPloPKde4ugBbQ_6SYEES0SV_YNtMzIioV7oFVdHFkQEbIg\"}",
+      "key": "k_s2c",
+      "nonce": "AAAAAAAAAAAAAAAA",
+      "plaintext": "{\"type\":\"auth.ok\",\"id\":\"s3\",\"re\":null,\"body\":{\"level\":\"full\",\"server_name\":\"MacBook Kamila\"}}",
+      "seq": 0
+    },
+    {
+      "aad": "c3BlZWR3YXZlLXJlbW90ZS1mcmFtZS12MQAAAAExAAAAATE",
+      "ciphertext": "5R4SqQ_AK2zL2Gg_-Kf7_TcLhjpHmdcAjsxQv51pcWevA6URMOoazdrbZJ8wxMEmbmZqp-NcrOyK4VyRQD0WifLieZUbiA_dg55pJY3dsvQB0bIIOLGmWshGHsMi4aQyz_muzzel-rk72xWOSfTBcFH5iV3B_H8nOFCaudsX5URpWpV8EqAKephumqRR10HeZwFPOFeUVSShz4WnYk9W_F6MpLBugdc_-s11eP9chDuPNxhgOe6IrAkpEMM0ZLal0rSq92CH42NloVrdr3MkJXdiqNni4sjEdytnssg07takqXwbttdQPZXV2LoPxSs92_3_mcwZjh5JxZjJgIwKbHqyiO1GqmrRV-s",
+      "direction": "server_to_client",
+      "frame": "{\"v\":1,\"seq\":1,\"ct\":\"5R4SqQ_AK2zL2Gg_-Kf7_TcLhjpHmdcAjsxQv51pcWevA6URMOoazdrbZJ8wxMEmbmZqp-NcrOyK4VyRQD0WifLieZUbiA_dg55pJY3dsvQB0bIIOLGmWshGHsMi4aQyz_muzzel-rk72xWOSfTBcFH5iV3B_H8nOFCaudsX5URpWpV8EqAKephumqRR10HeZwFPOFeUVSShz4WnYk9W_F6MpLBugdc_-s11eP9chDuPNxhgOe6IrAkpEMM0ZLal0rSq92CH42NloVrdr3MkJXdiqNni4sjEdytnssg07takqXwbttdQPZXV2LoPxSs92_3_mcwZjh5JxZjJgIwKbHqyiO1GqmrRV-s\"}",
+      "key": "k_s2c",
+      "nonce": "AAAAAAAAAAAAAAAB",
+      "plaintext": "{\"type\":\"projects\",\"id\":\"s4\",\"re\":\"c3\",\"body\":{\"projects\":[{\"name\":\"speedwave\",\"read_only\":false,\"tabs\":[{\"tab_id\":\"0b6f3c2e-7a41-4c1e-9f0a-2d8e5b7c9a11\",\"title\":\"Refaktor modułu czatu\",\"model\":\"claude-opus-4-1\",\"turn\":\"running\",\"queued\":false}]}]}}",
+      "seq": 1
+    },
+    {
+      "aad": "c3BlZWR3YXZlLXJlbW90ZS1mcmFtZS12MQAAAAExAAAAATA",
+      "ciphertext": "akmjwyL6NZpsYmz29yhl-xzo97hjm4KLoMrUuuxuvJ0pAdiaNGLEYWbaL2z4Y9Lh4EhmNWw9RVQdlvw5dP86Q0ahcA_5nw",
+      "direction": "client_to_server",
+      "frame": "{\"v\":1,\"seq\":0,\"ct\":\"akmjwyL6NZpsYmz29yhl-xzo97hjm4KLoMrUuuxuvJ0pAdiaNGLEYWbaL2z4Y9Lh4EhmNWw9RVQdlvw5dP86Q0ahcA_5nw\"}",
+      "key": "k_c2s",
+      "nonce": "AAAAAAAAAAAAAAAA",
+      "plaintext": "{\"type\":\"projects.list\",\"id\":\"c3\",\"re\":null,\"body\":{}}",
+      "seq": 0
+    },
+    {
+      "aad": "c3BlZWR3YXZlLXJlbW90ZS1mcmFtZS12MQAAAAExAAAAATE",
+      "ciphertext": "iYpPxiP2gEyHQfWuQ_AUXkaXBN8kLbk8tXS1vCdvU6Yytw8kGNOy9GvG_6wHsvfiJTsdZIK91S987qhx1WFTgtx0NHDI0_IWQCPh_H5usjbk_7MZ052FVuZVF8bHDZ5VP0rE",
+      "direction": "client_to_server",
+      "frame": "{\"v\":1,\"seq\":1,\"ct\":\"iYpPxiP2gEyHQfWuQ_AUXkaXBN8kLbk8tXS1vCdvU6Yytw8kGNOy9GvG_6wHsvfiJTsdZIK91S987qhx1WFTgtx0NHDI0_IWQCPh_H5usjbk_7MZ052FVuZVF8bHDZ5VP0rE\"}",
+      "key": "k_c2s",
+      "nonce": "AAAAAAAAAAAAAAAB",
+      "plaintext": "{\"type\":\"tab.open\",\"id\":\"c4\",\"re\":null,\"body\":{\"project\":\"speedwave\",\"model\":null}}",
+      "seq": 1
+    }
+  ],
+  "second_pairing": {
+    "device_auth_proof": "v4UxExGOUOwzUriCvSo-wzPGNE11LMaKSBrRShi9GiA",
+    "pairing": {
+      "desktop_key": {
+        "jwk": {
+          "crv": "P-256",
+          "d": "UVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3A",
+          "kty": "EC",
+          "x": "vld7WzO4w9z6gYWFk9hJOCA-eLoQ-H-3U3buqTfVWSo",
+          "y": "9SvcZBxDreqeNC_8b9v-XIY8n27TBHGZmh0B7PVAZb4"
+        },
+        "public": "BL5Xe1szuMPc-oGFhZPYSTggPni6EPh_t1N27qk31Vkq9SvcZBxDreqeNC_8b9v-XIY8n27TBHGZmh0B7PVAZb4",
+        "scalar": "UVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3A"
+      },
+      "device_key": {
+        "jwk": {
+          "crv": "P-256",
+          "d": "cXJzdHV2d3h5ent8fX5_gIGCg4SFhoeIiYqLjI2Oj5A",
+          "kty": "EC",
+          "x": "irVHxg4xwAMhFciV3e7W2DGbXaYuSpLe0d8DqHmxkM0",
+          "y": "xQGq-hDD0s9FZsbFNme5Ym0S6X7SKc6QuMopoGQn3Vg"
+        },
+        "public": "BIq1R8YOMcADIRXIld3u1tgxm12mLkqS3tHfA6h5sZDNxQGq-hDD0s9FZsbFNme5Ym0S6X7SKc6QuMopoGQn3Vg",
+        "scalar": "cXJzdHV2d3h5ent8fX5_gIGCg4SFhoeIiYqLjI2Oj5A"
+      },
+      "device_kind": "tablet",
+      "device_name": "Galaxy Tab",
+      "install_id": "3b241101-e2bb-4255-8caf-4136c566a962",
+      "k": "Xk5OGlxKhgNZ1sYgw9q3_exfuDT4y2ZsvQ3AmrElx3A",
+      "pairing_id": "a2tra2tra2tra2tra2traw",
+      "t_pair": "5_4oHVqc0PK0-jLg1aSni_zhIpRbBB2JL5oAIybvCtQ",
+      "z": "pumIysB7uJKuuOg4Kkny4xmOIrRYgIzlwD9sOSgXDow"
+    }
+  },
+  "server_auth_proof": "zepqJWfiGhZAjAeYYRBk48cVcr5tYpYSHs_V8sdoPk4"
+}

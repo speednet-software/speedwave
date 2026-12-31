@@ -19,13 +19,13 @@ use speedwave_browser_policy::{
     ScreenshotAccess, Session, Settlement, SiteWait, Tool, UploadRefusal,
 };
 use speedwave_browser_protocol::{
-    instance_id, ActionEffect, Body, ConsentAnswerBody, ConsentId, ConsentMode as WireConsent,
-    ConsentRequestBody, EcdhKeyPair, EmptyBody, ErrorCode, EventBody, EventKind, InstanceId, Level,
-    Op, OpCallBody, OpCancelBody, OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody,
-    OpResultBody, Origin, PairRevokeBody, PairingId, PrepareId, PreparedReport, ProjectActiveBody,
-    SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, SessionPagesBody,
-    SessionPolicyBody, SiteRequestBody, SitesPolicy, TabRef, UserStep, INSTANCE_PURPOSE,
-    MAX_PREPARE_TTL_MS,
+    desktop_pairing, instance_id, ActionEffect, Body, ConsentAnswerBody, ConsentId,
+    ConsentMode as WireConsent, ConsentRequestBody, EcdhKeyPair, EmptyBody, ErrorCode, EventBody,
+    EventKind, InstanceId, Level, Op, OpCallBody, OpCancelBody, OpCommitBody, OpOutput,
+    OpPrepareBody, OpPreparedBody, OpResultBody, Origin, PairRevokeBody, PairingId, PrepareId,
+    PreparedReport, ProjectActiveBody, SessionCloseBody, SessionCloseReason, SessionId,
+    SessionOpenBody, SessionPagesBody, SessionPolicyBody, SiteRequestBody, SitesPolicy, TabRef,
+    UserStep, INSTANCE_PURPOSE, MAX_PREPARE_TTL_MS,
 };
 use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
@@ -253,7 +253,7 @@ impl Channel {
     }
 
     pub(super) fn pairing_key_pair(&self, id: &PairingId) -> Result<EcdhKeyPair, String> {
-        EcdhKeyPair::desktop_pairing(id, |purpose, context| (self.secret)(purpose, context))
+        desktop_pairing(id, |purpose, context| (self.secret)(purpose, context))
             .map_err(|e| e.to_string())
     }
 

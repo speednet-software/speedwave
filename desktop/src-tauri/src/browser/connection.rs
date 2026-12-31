@@ -6,13 +6,13 @@ use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use speedwave_browser_journal::RevokedBy;
 use speedwave_browser_policy::{announced, Announced};
 use speedwave_browser_protocol::{
-    auth_transcript_hash, desktop_auth_proof, extension_auth_proof, negotiate, pair_done_proof,
-    pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys, verify_commitment,
-    AuthHelloBody, Body, ByeBody, ByeReason, DesktopHelloBody, Direction, EmptyBody, ErrorBody,
-    ErrorCode, ExtHelloBody, Frame, FrameId, FrameReceiver, FrameSender, Limits, Nonce,
-    OpPreparedBody, OpResultBody, PairOfferBody, PairRequestBody, PairTranscript, PairingId,
-    ProofBody, SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, VersionRange,
-    CAPABILITY_ACT_SCREENSHOTS, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
+    auth_transcript_hash, desktop_auth_proof, extension_auth_proof, local_version_range, negotiate,
+    pair_done_proof, pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys,
+    verify_commitment, AuthHelloBody, Body, ByeBody, ByeReason, DesktopHelloBody, Direction,
+    EmptyBody, ErrorBody, ErrorCode, ExtHelloBody, Frame, FrameId, FrameReceiver, FrameSender,
+    Limits, Nonce, OpPreparedBody, OpResultBody, PairOfferBody, PairRequestBody, PairTranscript,
+    PairingId, ProofBody, SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody,
+    VersionRange, CAPABILITY_ACT_SCREENSHOTS, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
@@ -108,7 +108,7 @@ where
             return Err(unexpected(&host.body));
         };
 
-        let local = VersionRange::local();
+        let local = local_version_range();
         let desktop_nonce = Nonce::new(random_bytes().map_err(End::Error)?);
         let instance = self
             .channel

@@ -90,3 +90,14 @@ c9b92498acbc02d5196eb9f70e5973552982fa00:mcp-servers/redmine/src/client.test.ts:
 c9b92498acbc02d5196eb9f70e5973552982fa00:mcp-servers/redmine/src/client.test.ts:generic-api-key:4635
 c9b92498acbc02d5196eb9f70e5973552982fa00:mcp-servers/redmine/src/client.test.ts:generic-api-key:4654
 c9b92498acbc02d5196eb9f70e5973552982fa00:mcp-servers/redmine/src/client.test.ts:generic-api-key:4681
+
+36140e2d278037186f32bd1025e86d5c2e2cd31c:docs/guides/remote-protocol.md:generic-api-key:235
+38dab8f401779fa25cdb53b85036147a7514e193:crates/remote-protocol/src/qr.rs:generic-api-key:109
+38dab8f401779fa25cdb53b85036147a7514e193:crates/remote-protocol/src/qr.rs:generic-api-key:167
+75137fff85a220b11690a1aaaa91706826eea759:crates/remote-protocol/src/qr.rs:generic-api-key:156
+e34b265e8067c129deaf675797434507fda0ea61:crates/remote-protocol/fixtures/crypto-v1.json:generic-api-key:173
+e34b265e8067c129deaf675797434507fda0ea61:crates/remote-protocol/fixtures/crypto-v1.json:generic-api-key:206
+e34b265e8067c129deaf675797434507fda0ea61:crates/remote-protocol/fixtures/crypto-v1.json:generic-api-key:31
+e34b265e8067c129deaf675797434507fda0ea61:crates/remote-protocol/fixtures/crypto-v1.json:generic-api-key:65
+e34b265e8067c129deaf675797434507fda0ea61:crates/remote-protocol/fixtures/crypto-v1.json:generic-api-key:97
+e34b265e8067c129deaf675797434507fda0ea61:crates/remote-protocol/fixtures/crypto-v1.json:generic-api-key:98

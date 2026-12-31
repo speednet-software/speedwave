@@ -19,11 +19,11 @@ pub use action::{
 };
 pub use body::{
     ActionOutput, AuthHelloBody, Body, BrowserInfo, ByeBody, ClosedTabOutput, ConsentAnswerBody,
-    ConsentRequestBody, ControlChange, DesktopHelloBody, Digest, EmptyBody, ErrorBody, EventBody,
-    ExtHelloBody, ExtPolicy, HostHelloBody, KeyTarget, Limits, ListTabsOutput, Nonce, OpCallBody,
+    ConsentRequestBody, ControlChange, DesktopHelloBody, EmptyBody, ErrorBody, EventBody,
+    ExtHelloBody, ExtPolicy, HostHelloBody, KeyTarget, Limits, ListTabsOutput, OpCallBody,
     OpCancelBody, OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody,
-    PairOfferBody, PairRequestBody, PairRevealBody, PairRevokeBody, PairingId, PreparedReport,
-    ProjectActiveBody, ProofBody, PublicKey, ReadPageOutput, ScreenshotOutput, SessionCloseBody,
+    PairOfferBody, PairRequestBody, PairRevealBody, PairRevokeBody, PreparedReport,
+    ProjectActiveBody, ProofBody, ReadPageOutput, ScreenshotOutput, SessionCloseBody,
     SessionOpenBody, SessionPagesBody, SessionPolicyBody, SessionRequestBody, SiteRequestBody,
     SkippedFrame, TabInfo, TabOutput, WaitOutput,
 };
@@ -41,18 +41,21 @@ pub use consts::{
     MAX_UPLOAD_FILES, NATIVE_HOST_NAME, PAIRING_WINDOW_SECS, PROTOCOL_CURRENT, PROTOCOL_PREVIOUS,
 };
 pub use crypto::{
-    auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, instance_id,
-    pair_done_proof, pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys,
-    verify_commitment, DirectionKey, EcdhKeyPair, InvalidKey, PairTranscript, PairingKey,
-    PairingKeyError, SessionKeys, SharedSecret, INSTANCE_PURPOSE, PAIRING_ECDH_PURPOSE,
+    auth_transcript_hash, desktop_auth_proof, desktop_pairing, extension_auth_proof, instance_id,
+    pair_done_proof, pair_transcript_hash, pairing_code, pairing_key, session_keys, PairTranscript,
+    SessionKeys, INSTANCE_PURPOSE, PAIRING_ECDH_PURPOSE,
 };
 pub use extension::{extension_origin, is_unpacked_origin};
 pub use frame::{Frame, FrameError, FrameReceiver, FrameSender};
 pub use schema::protocol_schema;
 pub use sites::{denied, SitesPolicy, FIXED_DENYLIST};
-pub use version::{negotiate, UpdateSide, VersionRange};
+pub use speedwave_secure_channel::{
+    commitment, proofs_match, verify_commitment, Bytes, Digest, DirectionKey, EcdhKeyPair,
+    InvalidKey, InvalidValue, Nonce, PairingId, PairingKey, PairingKeyError, PublicKey,
+    SharedSecret, VersionRange,
+};
+pub use version::{local_version_range, negotiate, UpdateSide};
 pub use wire::{
-    AxRole, BrowserBrand, Bytes, ConsentId, ExtensionId, FrameId, InstallId, InstanceId,
-    InvalidValue, JpegImage, LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, Site,
-    TabRef,
+    AxRole, BrowserBrand, ConsentId, ExtensionId, FrameId, InstallId, InstanceId, JpegImage,
+    LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, Site, TabRef,
 };

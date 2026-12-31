@@ -1,0 +1,2081 @@
+{
+  "$defs": {
+    "AnsweredOn": {
+      "enum": [
+        "desktop",
+        "device"
+      ],
+      "type": "string"
+    },
+    "AuthOkBody": {
+      "additionalProperties": false,
+      "description": "Body of `auth.ok`.",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/Level",
+          "description": "Level of the device."
+        },
+        "server_name": {
+          "description": "Name of the computer.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "level",
+        "server_name"
+      ],
+      "type": "object"
+    },
+    "Base64Url16": {
+      "pattern": "^[A-Za-z0-9_-]{22}$",
+      "type": "string"
+    },
+    "Base64Url32": {
+      "pattern": "^[A-Za-z0-9_-]{43}$",
+      "type": "string"
+    },
+    "Base64Url65": {
+      "pattern": "^[A-Za-z0-9_-]{87}$",
+      "type": "string"
+    },
+    "Block": {
+      "description": "A block of a message.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Text.",
+          "properties": {
+            "text": {
+              "description": "The text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "text",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Thinking.",
+          "properties": {
+            "text": {
+              "description": "The text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "thinking",
+              "type": "string"
+            }
+          },
+          "required": [
+            "text",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Tool call.",
+          "properties": {
+            "input_json": {
+              "description": "Input as JSON text.",
+              "type": "string"
+            },
+            "name": {
+              "description": "Tool name.",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ToolResult"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Result, `null` while the tool runs."
+            },
+            "tool_id": {
+              "$ref": "#/$defs/ToolUseId",
+              "description": "Tool use id."
+            },
+            "type": {
+              "const": "tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "input_json",
+            "name",
+            "result",
+            "tool_id",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Image, kept on the computer.",
+          "properties": {
+            "type": {
+              "const": "image",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ByeBody": {
+      "additionalProperties": false,
+      "description": "Body of `bye`.",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/ByeReason",
+          "description": "Reason."
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ByeReason": {
+      "enum": [
+        "shutdown",
+        "revoked",
+        "policy",
+        "update",
+        "auth_failed"
+      ],
+      "type": "string"
+    },
+    "ClientHelloBody": {
+      "additionalProperties": false,
+      "description": "Body of `client.hello`.",
+      "properties": {
+        "app_version": {
+          "description": "App version.",
+          "type": "string"
+        },
+        "capabilities": {
+          "description": "Capabilities, unknown entries are ignored.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "client_nonce": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Client nonce."
+        },
+        "eph_pub": {
+          "$ref": "#/$defs/Base64Url65",
+          "description": "Ephemeral public key."
+        },
+        "mode": {
+          "$ref": "#/$defs/HelloMode",
+          "description": "Mode of the connection."
+        },
+        "pairing_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Base64Url16"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Pairing id, only when pairing."
+        },
+        "protocol_max": {
+          "description": "Highest protocol version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol_min": {
+          "description": "Lowest protocol version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "app_version",
+        "capabilities",
+        "client_nonce",
+        "eph_pub",
+        "mode",
+        "pairing_id",
+        "protocol_max",
+        "protocol_min"
+      ],
+      "type": "object"
+    },
+    "DeviceChangedBody": {
+      "additionalProperties": false,
+      "description": "Body of `device.changed`.",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/Level",
+          "description": "Effective level of the device."
+        }
+      },
+      "required": [
+        "level"
+      ],
+      "type": "object"
+    },
+    "DeviceKind": {
+      "enum": [
+        "phone",
+        "tablet",
+        "other"
+      ],
+      "type": "string"
+    },
+    "DeviceName": {
+      "maxLength": 64,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u0890-\\u0891\\u08e2\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u206f\\ufeff\\ufff9-\\ufffb]+$",
+      "type": "string"
+    },
+    "EffortLevel": {
+      "pattern": "^[a-z]{1,16}$",
+      "type": "string"
+    },
+    "EffortSetBody": {
+      "additionalProperties": false,
+      "description": "Body of `effort.set`.",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/EffortLevel",
+          "description": "Effort level."
+        },
+        "tab_id": {
+          "$ref": "#/$defs/TabId",
+          "description": "Tab."
+        }
+      },
+      "required": [
+        "level",
+        "tab_id"
+      ],
+      "type": "object"
+    },
+    "EmptyBody": {
+      "additionalProperties": false,
+      "description": "Body of `projects.list` and `ok`.",
+      "type": "object"
+    },
+    "ErrorBody": {
+      "additionalProperties": false,
+      "description": "Body of `error`.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode",
+          "description": "Error code."
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "ErrorCode": {
+      "enum": [
+        "BAD_FRAME",
+        "FRAME_TOO_LARGE",
+        "BAD_TAG",
+        "UPDATE_SERVER",
+        "UPDATE_CLIENT",
+        "AUTH_FAILED",
+        "PAIRING_UNAVAILABLE",
+        "PAIRING_REJECTED",
+        "PAIRING_EXPIRED",
+        "PAIRING_LIMIT_REACHED",
+        "PERMISSION_DENIED",
+        "PROJECT_NOT_FOUND",
+        "TAB_NOT_FOUND",
+        "TAB_LIMIT_REACHED",
+        "NO_SESSION",
+        "SESSION_BUSY",
+        "QUESTION_NOT_FOUND",
+        "QUESTION_ALREADY_ANSWERED",
+        "INVALID_ARGUMENT",
+        "INTERNAL"
+      ],
+      "type": "string"
+    },
+    "FrameId": {
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+    },
+    "HandshakeEnvelope": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClientHelloBody"
+            },
+            {
+              "$ref": "#/$defs/ServerHelloBody"
+            },
+            {
+              "$ref": "#/$defs/PairRequestBody"
+            },
+            {
+              "$ref": "#/$defs/ProofBody"
+            },
+            {
+              "$ref": "#/$defs/ErrorBody"
+            },
+            {
+              "$ref": "#/$defs/ByeBody"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/FrameId"
+        },
+        "re": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "enum": [
+            "client.hello",
+            "server.hello",
+            "pair.request",
+            "pair.done",
+            "auth.proof",
+            "auth.confirm",
+            "error",
+            "bye"
+          ],
+          "type": "string"
+        },
+        "v": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "body",
+        "id",
+        "re",
+        "type",
+        "v"
+      ],
+      "type": "object"
+    },
+    "HelloMode": {
+      "enum": [
+        "pair",
+        "auth"
+      ],
+      "type": "string"
+    },
+    "HistoryBody": {
+      "additionalProperties": false,
+      "description": "Body of `history`.",
+      "properties": {
+        "messages": {
+          "description": "Messages of the page.",
+          "items": {
+            "$ref": "#/$defs/Message"
+          },
+          "type": "array"
+        },
+        "older": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HistoryCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Cursor of the older messages."
+        },
+        "tab_id": {
+          "$ref": "#/$defs/TabId",
+          "description": "Tab."
+        }
+      },
+      "required": [
+        "messages",
+        "older",
+        "tab_id"
+      ],
+      "type": "object"
+    },
+    "HistoryCursor": {
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "type": "string"
+    },
+    "HistoryPageBody": {
+      "additionalProperties": false,
+      "description": "Body of `history.page`.",
+      "properties": {
+        "before": {
+          "$ref": "#/$defs/HistoryCursor",
+          "description": "Cursor to read before."
+        },
+        "limit": {
+          "description": "Messages wanted.",
+          "format": "uint",
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "tab_id": {
+          "$ref": "#/$defs/TabId",
+          "description": "Tab."
+        }
+      },
+      "required": [
+        "before",
+        "limit",
+        "tab_id"
+      ],
+      "type": "object"
+    },
+    "HostAddr": {
+      "pattern": "^[0-9A-Fa-f:.]{2,45}$",
+      "type": "string"
+    },
+    "InnerFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AuthOkBody"
+            },
+            {
+              "$ref": "#/$defs/EmptyBody"
+            },
+            {
+              "$ref": "#/$defs/ProjectsBody"
+            },
+            {
+              "$ref": "#/$defs/TabOpenBody"
+            },
+            {
+              "$ref": "#/$defs/TabOpenedBody"
+            },
+            {
+              "$ref": "#/$defs/TabRefBody"
+            },
+            {
+              "$ref": "#/$defs/TabSnapshotBody"
+            },
+            {
+              "$ref": "#/$defs/TabEventBody"
+            },
+            {
+              "$ref": "#/$defs/HistoryPageBody"
+            },
+            {
+              "$ref": "#/$defs/HistoryBody"
+            },
+            {
+              "$ref": "#/$defs/MessageSendBody"
+            },
+            {
+              "$ref": "#/$defs/QueueSetBody"
+            },
+            {
+              "$ref": "#/$defs/QuestionAnswerBody"
+            },
+            {
+              "$ref": "#/$defs/ModelSetBody"
+            },
+            {
+              "$ref": "#/$defs/EffortSetBody"
+            },
+            {
+              "$ref": "#/$defs/DeviceChangedBody"
+            },
+            {
+              "$ref": "#/$defs/ErrorBody"
+            },
+            {
+              "$ref": "#/$defs/ByeBody"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/FrameId"
+        },
+        "re": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "enum": [
+            "auth.ok",
+            "projects.list",
+            "projects",
+            "tab.open",
+            "tab.opened",
+            "tab.close",
+            "tab.subscribe",
+            "tab.snapshot",
+            "tab.unsubscribe",
+            "tab.event",
+            "tab.closed",
+            "history.page",
+            "history",
+            "message.send",
+            "queue.set",
+            "queue.cancel",
+            "turn.stop",
+            "question.answer",
+            "model.set",
+            "effort.set",
+            "device.changed",
+            "ok",
+            "error",
+            "bye"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "body",
+        "id",
+        "re",
+        "type"
+      ],
+      "type": "object"
+    },
+    "InstallId": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "Level": {
+      "enum": [
+        "read",
+        "full"
+      ],
+      "type": "string"
+    },
+    "Message": {
+      "additionalProperties": false,
+      "description": "A finished message.",
+      "properties": {
+        "blocks": {
+          "description": "Content.",
+          "items": {
+            "$ref": "#/$defs/Block"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "#/$defs/MessageId",
+          "description": "Message id."
+        },
+        "role": {
+          "$ref": "#/$defs/Role",
+          "description": "Author."
+        }
+      },
+      "required": [
+        "blocks",
+        "id",
+        "role"
+      ],
+      "type": "object"
+    },
+    "MessageId": {
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+    },
+    "MessageSendBody": {
+      "additionalProperties": false,
+      "description": "Body of `message.send`.",
+      "properties": {
+        "tab_id": {
+          "$ref": "#/$defs/TabId",
+          "description": "Tab."
+        },
+        "text": {
+          "description": "Text of the message.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "tab_id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ModelId": {
+      "pattern": "^[!-~]{1,128}$",
+      "type": "string"
+    },
+    "ModelSetBody": {
+      "additionalProperties": false,
+      "description": "Body of `model.set`.",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/ModelId",
+          "description": "Model."
+        },
+        "tab_id": {
+          "$ref": "#/$defs/TabId",
+          "description": "Tab."
+        }
+      },
+      "required": [
+        "model",
+        "tab_id"
+      ],
+      "type": "object"
+    },
+    "PairMethod": {
+      "enum": [
+        "qr"
+      ],
+      "type": "string"
+    },
+    "PairRequestBody": {
+      "additionalProperties": false,
+      "description": "Body of `pair.request`.",
+      "properties": {
+        "device_kind": {
+          "$ref": "#/$defs/DeviceKind",
+          "description": "Kind of the device."
+        },
+        "device_name": {
+          "$ref": "#/$defs/DeviceName",
+          "description": "Name of the device."
+        },
+        "device_pub": {
+          "$ref": "#/$defs/Base64Url65",
+          "description": "Public key of the device."
+        },
+        "install_id": {
+          "$ref": "#/$defs/InstallId",
+          "description": "Install id of the device."
+        },
+        "method": {
+          "$ref": "#/$defs/PairMethod",
+          "description": "Pairing method."
+        },
+        "proof": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Proof of the QR secret."
+        }
+      },
+      "required": [
+        "device_kind",
+        "device_name",
+        "device_pub",
+        "install_id",
+        "method",
+        "proof"
+      ],
+      "type": "object"
+    },
+    "ProjectInfo": {
+      "additionalProperties": false,
+      "description": "A project in `projects`.",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/ProjectName",
+          "description": "Project name."
+        },
+        "read_only": {
+          "description": "Read-only mode is on.",
+          "type": "boolean"
+        },
+        "tabs": {
+          "description": "Open tabs.",
+          "items": {
+            "$ref": "#/$defs/TabInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "read_only",
+        "tabs"
+      ],
+      "type": "object"
+    },
+    "ProjectName": {
+      "pattern": "^[a-z0-9][a-z0-9_.-]{0,62}$",
+      "type": "string"
+    },
+    "ProjectsBody": {
+      "additionalProperties": false,
+      "description": "Body of `projects`.",
+      "properties": {
+        "projects": {
+          "description": "Projects open to remote access.",
+          "items": {
+            "$ref": "#/$defs/ProjectInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "projects"
+      ],
+      "type": "object"
+    },
+    "ProofBody": {
+      "additionalProperties": false,
+      "description": "Body of `pair.done`, `auth.proof` and `auth.confirm`.",
+      "properties": {
+        "proof": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Proof."
+        }
+      },
+      "required": [
+        "proof"
+      ],
+      "type": "object"
+    },
+    "QrKind": {
+      "enum": [
+        "pair",
+        "locate"
+      ],
+      "type": "string"
+    },
+    "QrPayload": {
+      "additionalProperties": false,
+      "description": "Content of the QR code Desktop shows.",
+      "properties": {
+        "addrs": {
+          "description": "Addresses of the computer.",
+          "items": {
+            "$ref": "#/$defs/HostAddr"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        },
+        "desktop_pub": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Base64Url65"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Desktop public key, only for `pair`."
+        },
+        "kind": {
+          "$ref": "#/$defs/QrKind",
+          "description": "Kind of the code."
+        },
+        "method": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairMethod"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Pairing method, only for `pair`."
+        },
+        "name": {
+          "description": "Name of the computer.",
+          "type": "string"
+        },
+        "pair_secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Base64Url32"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Pairing secret, only for `pair`."
+        },
+        "pairing_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Base64Url16"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Pairing id, only for `pair`."
+        },
+        "port": {
+          "description": "Port of the server.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "v": {
+          "description": "Protocol version Desktop shows.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "addrs",
+        "desktop_pub",
+        "kind",
+        "method",
+        "name",
+        "pair_secret",
+        "pairing_id",
+        "port",
+        "v"
+      ],
+      "type": "object"
+    },
+    "Question": {
+      "additionalProperties": false,
+      "description": "A question of the agent.",
+      "properties": {
+        "header": {
+          "description": "Short header.",
+          "type": "string"
+        },
+        "multi_select": {
+          "description": "More than one option can be chosen.",
+          "type": "boolean"
+        },
+        "options": {
+          "description": "Options.",
+          "items": {
+            "$ref": "#/$defs/QuestionOption"
+          },
+          "type": "array"
+        },
+        "question": {
+          "description": "Question text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "header",
+        "multi_select",
+        "options",
+        "question"
+      ],
+      "type": "object"
+    },
+    "QuestionAnswerBody": {
+      "additionalProperties": false,
+      "description": "Body of `question.answer`.",
+      "properties": {
+        "answer": {
+          "description": "The answer.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "question_index": {
+          "description": "Index of the question.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tab_id": {
+          "$ref": "#/$defs/TabId",
+          "description": "Tab."
+        },
+        "tool_use_id": {
+          "$ref": "#/$defs/ToolUseId",
+          "description": "Tool use that asked."
+        }
+      },
+      "required": [
+        "answer",
+        "question_index",
+        "tab_id",
+        "tool_use_id"
+      ],
+      "type": "object"
+    },
+    "QuestionOption": {
+      "additionalProperties": false,
+      "description": "An option of a question.",
+      "properties": {
+        "label": {
+          "description": "Label.",
+          "type": "string"
+        },
+        "value": {
+          "description": "Value sent back as the answer.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "value"
+      ],
+      "type": "object"
+    },
+    "QueueSetBody": {
+      "additionalProperties": false,
+      "description": "Body of `queue.set`.",
+      "properties": {
+        "tab_id": {
+          "$ref": "#/$defs/TabId",
+          "description": "Tab."
+        },
+        "text": {
+          "description": "Text to queue.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "tab_id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "QueuedText": {
+      "additionalProperties": false,
+      "description": "The queued message.",
+      "properties": {
+        "text": {
+          "description": "Text.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "Role": {
+      "enum": [
+        "user",
+        "assistant"
+      ],
+      "type": "string"
+    },
+    "SealedEnvelope": {
+      "additionalProperties": false,
+      "properties": {
+        "ct": {
+          "pattern": "^[A-Za-z0-9_-]{22,}$",
+          "type": "string"
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "v": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ct",
+        "seq",
+        "v"
+      ],
+      "type": "object"
+    },
+    "ServerHelloBody": {
+      "additionalProperties": false,
+      "description": "Body of `server.hello`.",
+      "properties": {
+        "capabilities": {
+          "description": "Capabilities, unknown entries are ignored.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "eph_pub": {
+          "$ref": "#/$defs/Base64Url65",
+          "description": "Ephemeral public key."
+        },
+        "protocol_max": {
+          "description": "Highest protocol version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol_min": {
+          "description": "Lowest protocol version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "server_nonce": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Server nonce."
+        },
+        "server_version": {
+          "description": "Server version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "capabilities",
+        "eph_pub",
+        "protocol_max",
+        "protocol_min",
+        "server_nonce",
+        "server_version"
+      ],
+      "type": "object"
+    },
+    "SessionInfo": {
+      "additionalProperties": false,
+      "description": "State of a session.",
+      "properties": {
+        "effort": {
+          "$ref": "#/$defs/EffortLevel",
+          "description": "Effort level."
+        },
+        "model": {
+          "$ref": "#/$defs/ModelId",
+          "description": "Model."
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectName",
+          "description": "Project."
+        },
+        "queued": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueuedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The queued message."
+        },
+        "read_only": {
+          "description": "Read-only mode is on.",
+          "type": "boolean"
+        },
+        "tab_id": {
+          "$ref": "#/$defs/TabId",
+          "description": "Tab."
+        },
+        "title": {
+          "description": "Title.",
+          "type": "string"
+        },
+        "turn": {
+          "$ref": "#/$defs/TurnState",
+          "description": "State of the turn."
+        }
+      },
+      "required": [
+        "effort",
+        "model",
+        "project",
+        "queued",
+        "read_only",
+        "tab_id",
+        "title",
+        "turn"
+      ],
+      "type": "object"
+    },
+    "TabEventBody": {
+      "additionalProperties": false,
+      "description": "Body of `tab.event`.",
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/TurnEvent",
+          "description": "Event."
+        },
+        "tab_id": {
+          "$ref": "#/$defs/TabId",
+          "description": "Tab."
+        }
+      },
+      "required": [
+        "event",
+        "tab_id"
+      ],
+      "type": "object"
+    },
+    "TabId": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "TabInfo": {
+      "additionalProperties": false,
+      "description": "A tab in `projects`.",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/ModelId",
+          "description": "Model."
+        },
+        "queued": {
+          "description": "A message waits in the queue.",
+          "type": "boolean"
+        },
+        "tab_id": {
+          "$ref": "#/$defs/TabId",
+          "description": "Tab."
+        },
+        "title": {
+          "description": "Title.",
+          "type": "string"
+        },
+        "turn": {
+          "$ref": "#/$defs/TurnState",
+          "description": "State of the turn."
+        }
+      },
+      "required": [
+        "model",
+        "queued",
+        "tab_id",
+        "title",
+        "turn"
+      ],
+      "type": "object"
+    },
+    "TabOpenBody": {
+      "additionalProperties": false,
+      "description": "Body of `tab.open`.",
+      "properties": {
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Model, `null` for the default of the project."
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectName",
+          "description": "Project."
+        }
+      },
+      "required": [
+        "model",
+        "project"
+      ],
+      "type": "object"
+    },
+    "TabOpenedBody": {
+      "additionalProperties": false,
+      "description": "Body of `tab.opened`.",
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/ProjectName",
+          "description": "Project."
+        },
+        "tab_id": {
+          "$ref": "#/$defs/TabId",
+          "description": "Tab."
+        }
+      },
+      "required": [
+        "project",
+        "tab_id"
+      ],
+      "type": "object"
+    },
+    "TabRefBody": {
+      "additionalProperties": false,
+      "description": "Body of `tab.close`, `tab.subscribe`, `tab.unsubscribe`, `tab.closed`, `queue.cancel` and `turn.stop`.",
+      "properties": {
+        "tab_id": {
+          "$ref": "#/$defs/TabId",
+          "description": "Tab."
+        }
+      },
+      "required": [
+        "tab_id"
+      ],
+      "type": "object"
+    },
+    "TabSnapshotBody": {
+      "additionalProperties": false,
+      "description": "Body of `tab.snapshot`.",
+      "properties": {
+        "messages": {
+          "description": "Latest finished messages.",
+          "items": {
+            "$ref": "#/$defs/Message"
+          },
+          "type": "array"
+        },
+        "older": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HistoryCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Cursor of the older messages."
+        },
+        "session": {
+          "$ref": "#/$defs/SessionInfo",
+          "description": "Session of the tab."
+        },
+        "truncated": {
+          "description": "The server shortened the content to fit the frame.",
+          "type": "boolean"
+        },
+        "turn": {
+          "description": "Events of the running turn.",
+          "items": {
+            "$ref": "#/$defs/TurnEvent"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "messages",
+        "older",
+        "session",
+        "truncated",
+        "turn"
+      ],
+      "type": "object"
+    },
+    "ToolResult": {
+      "additionalProperties": false,
+      "description": "Result of a tool.",
+      "properties": {
+        "is_error": {
+          "description": "The tool failed.",
+          "type": "boolean"
+        },
+        "text": {
+          "description": "Output text.",
+          "type": "string"
+        },
+        "truncated": {
+          "description": "The server shortened the text.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "is_error",
+        "text",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "ToolUseId": {
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+    },
+    "TurnEvent": {
+      "description": "An event of a turn.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The turn started.",
+          "properties": {
+            "kind": {
+              "const": "turn.started",
+              "type": "string"
+            },
+            "origin": {
+              "$ref": "#/$defs/TurnOrigin",
+              "description": "Origin of the turn."
+            }
+          },
+          "required": [
+            "kind",
+            "origin"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A message was sent.",
+          "properties": {
+            "kind": {
+              "const": "user.message",
+              "type": "string"
+            },
+            "message": {
+              "$ref": "#/$defs/Message",
+              "description": "The message."
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Text of the answer.",
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "text": {
+              "description": "The text.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Thinking.",
+          "properties": {
+            "kind": {
+              "const": "thinking",
+              "type": "string"
+            },
+            "text": {
+              "description": "The text.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A tool started.",
+          "properties": {
+            "kind": {
+              "const": "tool.started",
+              "type": "string"
+            },
+            "name": {
+              "description": "Tool name.",
+              "type": "string"
+            },
+            "tool_id": {
+              "$ref": "#/$defs/ToolUseId",
+              "description": "Tool use id."
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "tool_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Input of a tool.",
+          "properties": {
+            "input_json": {
+              "description": "Input as JSON text.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "tool.input",
+              "type": "string"
+            },
+            "tool_id": {
+              "$ref": "#/$defs/ToolUseId",
+              "description": "Tool use id."
+            }
+          },
+          "required": [
+            "input_json",
+            "kind",
+            "tool_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Result of a tool.",
+          "properties": {
+            "is_error": {
+              "description": "The tool failed.",
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "tool.result",
+              "type": "string"
+            },
+            "text": {
+              "description": "Output text.",
+              "type": "string"
+            },
+            "tool_id": {
+              "$ref": "#/$defs/ToolUseId",
+              "description": "Tool use id."
+            },
+            "truncated": {
+              "description": "The server shortened the text.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "is_error",
+            "kind",
+            "text",
+            "tool_id",
+            "truncated"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The agent asks.",
+          "properties": {
+            "kind": {
+              "const": "question.asked",
+              "type": "string"
+            },
+            "questions": {
+              "description": "Questions.",
+              "items": {
+                "$ref": "#/$defs/Question"
+              },
+              "maxItems": 4,
+              "type": "array"
+            },
+            "tool_use_id": {
+              "$ref": "#/$defs/ToolUseId",
+              "description": "Tool use that asks."
+            }
+          },
+          "required": [
+            "kind",
+            "questions",
+            "tool_use_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A question was answered.",
+          "properties": {
+            "answered_on": {
+              "$ref": "#/$defs/AnsweredOn",
+              "description": "Where it was answered."
+            },
+            "device_name": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DeviceName"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Device that answered, `null` on the computer."
+            },
+            "kind": {
+              "const": "question.answered",
+              "type": "string"
+            },
+            "question_index": {
+              "description": "Index of the question.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tool_use_id": {
+              "$ref": "#/$defs/ToolUseId",
+              "description": "Tool use that asked."
+            }
+          },
+          "required": [
+            "answered_on",
+            "device_name",
+            "kind",
+            "question_index",
+            "tool_use_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The queue changed.",
+          "properties": {
+            "kind": {
+              "const": "queue.changed",
+              "type": "string"
+            },
+            "queued": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QueuedText"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The queued message."
+            }
+          },
+          "required": [
+            "kind",
+            "queued"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The session changed.",
+          "properties": {
+            "kind": {
+              "const": "session.changed",
+              "type": "string"
+            },
+            "session": {
+              "$ref": "#/$defs/SessionInfo",
+              "description": "The session."
+            }
+          },
+          "required": [
+            "kind",
+            "session"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The turn failed.",
+          "properties": {
+            "kind": {
+              "const": "turn.error",
+              "type": "string"
+            },
+            "text": {
+              "description": "Error text.",
+              "type": "string"
+            },
+            "turn_ended": {
+              "description": "The turn ended with the error.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "turn_ended"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The turn ended.",
+          "properties": {
+            "kind": {
+              "const": "turn.ended",
+              "type": "string"
+            },
+            "model": {
+              "$ref": "#/$defs/ModelId",
+              "description": "Model of the turn."
+            }
+          },
+          "required": [
+            "kind",
+            "model"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TurnOrigin": {
+      "enum": [
+        "user",
+        "scheduled",
+        "task_notification"
+      ],
+      "type": "string"
+    },
+    "TurnState": {
+      "enum": [
+        "idle",
+        "running",
+        "waiting_answer"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/HandshakeEnvelope"
+    },
+    {
+      "$ref": "#/$defs/SealedEnvelope"
+    }
+  ],
+  "title": "Speedwave remote protocol v1 frame",
+  "x-byte-limits": {
+    "HandshakeEnvelope": 4096,
+    "MessageSendBody.text": 1000000,
+    "QuestionAnswerBody.answer": 12288,
+    "QueueSetBody.text": 1000000,
+    "QueuedText.text": 1000000,
+    "SealedEnvelope": 4194304
+  },
+  "x-event-kinds": {
+    "question.answered": {
+      "additionalProperties": false,
+      "description": "A question was answered.",
+      "properties": {
+        "answered_on": {
+          "$ref": "#/$defs/AnsweredOn",
+          "description": "Where it was answered."
+        },
+        "device_name": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Device that answered, `null` on the computer."
+        },
+        "kind": {
+          "const": "question.answered",
+          "type": "string"
+        },
+        "question_index": {
+          "description": "Index of the question.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool_use_id": {
+          "$ref": "#/$defs/ToolUseId",
+          "description": "Tool use that asked."
+        }
+      },
+      "required": [
+        "answered_on",
+        "device_name",
+        "kind",
+        "question_index",
+        "tool_use_id"
+      ],
+      "type": "object"
+    },
+    "question.asked": {
+      "additionalProperties": false,
+      "description": "The agent asks.",
+      "properties": {
+        "kind": {
+          "const": "question.asked",
+          "type": "string"
+        },
+        "questions": {
+          "description": "Questions.",
+          "items": {
+            "$ref": "#/$defs/Question"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
+        "tool_use_id": {
+          "$ref": "#/$defs/ToolUseId",
+          "description": "Tool use that asks."
+        }
+      },
+      "required": [
+        "kind",
+        "questions",
+        "tool_use_id"
+      ],
+      "type": "object"
+    },
+    "queue.changed": {
+      "additionalProperties": false,
+      "description": "The queue changed.",
+      "properties": {
+        "kind": {
+          "const": "queue.changed",
+          "type": "string"
+        },
+        "queued": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueuedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The queued message."
+        }
+      },
+      "required": [
+        "kind",
+        "queued"
+      ],
+      "type": "object"
+    },
+    "session.changed": {
+      "additionalProperties": false,
+      "description": "The session changed.",
+      "properties": {
+        "kind": {
+          "const": "session.changed",
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionInfo",
+          "description": "The session."
+        }
+      },
+      "required": [
+        "kind",
+        "session"
+      ],
+      "type": "object"
+    },
+    "text": {
+      "additionalProperties": false,
+      "description": "Text of the answer.",
+      "properties": {
+        "kind": {
+          "const": "text",
+          "type": "string"
+        },
+        "text": {
+          "description": "The text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "type": "object"
+    },
+    "thinking": {
+      "additionalProperties": false,
+      "description": "Thinking.",
+      "properties": {
+        "kind": {
+          "const": "thinking",
+          "type": "string"
+        },
+        "text": {
+          "description": "The text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "type": "object"
+    },
+    "tool.input": {
+      "additionalProperties": false,
+      "description": "Input of a tool.",
+      "properties": {
+        "input_json": {
+          "description": "Input as JSON text.",
+          "type": "string"
+        },
+        "kind": {
+          "const": "tool.input",
+          "type": "string"
+        },
+        "tool_id": {
+          "$ref": "#/$defs/ToolUseId",
+          "description": "Tool use id."
+        }
+      },
+      "required": [
+        "input_json",
+        "kind",
+        "tool_id"
+      ],
+      "type": "object"
+    },
+    "tool.result": {
+      "additionalProperties": false,
+      "description": "Result of a tool.",
+      "properties": {
+        "is_error": {
+          "description": "The tool failed.",
+          "type": "boolean"
+        },
+        "kind": {
+          "const": "tool.result",
+          "type": "string"
+        },
+        "text": {
+          "description": "Output text.",
+          "type": "string"
+        },
+        "tool_id": {
+          "$ref": "#/$defs/ToolUseId",
+          "description": "Tool use id."
+        },
+        "truncated": {
+          "description": "The server shortened the text.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "is_error",
+        "kind",
+        "text",
+        "tool_id",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "tool.started": {
+      "additionalProperties": false,
+      "description": "A tool started.",
+      "properties": {
+        "kind": {
+          "const": "tool.started",
+          "type": "string"
+        },
+        "name": {
+          "description": "Tool name.",
+          "type": "string"
+        },
+        "tool_id": {
+          "$ref": "#/$defs/ToolUseId",
+          "description": "Tool use id."
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "tool_id"
+      ],
+      "type": "object"
+    },
+    "turn.ended": {
+      "additionalProperties": false,
+      "description": "The turn ended.",
+      "properties": {
+        "kind": {
+          "const": "turn.ended",
+          "type": "string"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelId",
+          "description": "Model of the turn."
+        }
+      },
+      "required": [
+        "kind",
+        "model"
+      ],
+      "type": "object"
+    },
+    "turn.error": {
+      "additionalProperties": false,
+      "description": "The turn failed.",
+      "properties": {
+        "kind": {
+          "const": "turn.error",
+          "type": "string"
+        },
+        "text": {
+          "description": "Error text.",
+          "type": "string"
+        },
+        "turn_ended": {
+          "description": "The turn ended with the error.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "text",
+        "turn_ended"
+      ],
+      "type": "object"
+    },
+    "turn.started": {
+      "additionalProperties": false,
+      "description": "The turn started.",
+      "properties": {
+        "kind": {
+          "const": "turn.started",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/TurnOrigin",
+          "description": "Origin of the turn."
+        }
+      },
+      "required": [
+        "kind",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "user.message": {
+      "additionalProperties": false,
+      "description": "A message was sent.",
+      "properties": {
+        "kind": {
+          "const": "user.message",
+          "type": "string"
+        },
+        "message": {
+          "$ref": "#/$defs/Message",
+          "description": "The message."
+        }
+      },
+      "required": [
+        "kind",
+        "message"
+      ],
+      "type": "object"
+    }
+  },
+  "x-frame-bodies": {
+    "auth.confirm": {
+      "$ref": "#/$defs/ProofBody"
+    },
+    "auth.ok": {
+      "$ref": "#/$defs/AuthOkBody"
+    },
+    "auth.proof": {
+      "$ref": "#/$defs/ProofBody"
+    },
+    "bye": {
+      "$ref": "#/$defs/ByeBody"
+    },
+    "client.hello": {
+      "$ref": "#/$defs/ClientHelloBody"
+    },
+    "device.changed": {
+      "$ref": "#/$defs/DeviceChangedBody"
+    },
+    "effort.set": {
+      "$ref": "#/$defs/EffortSetBody"
+    },
+    "error": {
+      "$ref": "#/$defs/ErrorBody"
+    },
+    "history": {
+      "$ref": "#/$defs/HistoryBody"
+    },
+    "history.page": {
+      "$ref": "#/$defs/HistoryPageBody"
+    },
+    "message.send": {
+      "$ref": "#/$defs/MessageSendBody"
+    },
+    "model.set": {
+      "$ref": "#/$defs/ModelSetBody"
+    },
+    "ok": {
+      "$ref": "#/$defs/EmptyBody"
+    },
+    "pair.done": {
+      "$ref": "#/$defs/ProofBody"
+    },
+    "pair.request": {
+      "$ref": "#/$defs/PairRequestBody"
+    },
+    "projects": {
+      "$ref": "#/$defs/ProjectsBody"
+    },
+    "projects.list": {
+      "$ref": "#/$defs/EmptyBody"
+    },
+    "question.answer": {
+      "$ref": "#/$defs/QuestionAnswerBody"
+    },
+    "queue.cancel": {
+      "$ref": "#/$defs/TabRefBody"
+    },
+    "queue.set": {
+      "$ref": "#/$defs/QueueSetBody"
+    },
+    "server.hello": {
+      "$ref": "#/$defs/ServerHelloBody"
+    },
+    "tab.close": {
+      "$ref": "#/$defs/TabRefBody"
+    },
+    "tab.closed": {
+      "$ref": "#/$defs/TabRefBody"
+    },
+    "tab.event": {
+      "$ref": "#/$defs/TabEventBody"
+    },
+    "tab.open": {
+      "$ref": "#/$defs/TabOpenBody"
+    },
+    "tab.opened": {
+      "$ref": "#/$defs/TabOpenedBody"
+    },
+    "tab.snapshot": {
+      "$ref": "#/$defs/TabSnapshotBody"
+    },
+    "tab.subscribe": {
+      "$ref": "#/$defs/TabRefBody"
+    },
+    "tab.unsubscribe": {
+      "$ref": "#/$defs/TabRefBody"
+    },
+    "turn.stop": {
+      "$ref": "#/$defs/TabRefBody"
+    }
+  }
+}

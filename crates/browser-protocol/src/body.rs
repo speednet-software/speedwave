@@ -13,18 +13,10 @@ use crate::consts::{
 };
 use crate::sites::SitesPolicy;
 use crate::wire::{
-    nullable, present, AxRole, BrowserBrand, Bytes, ConsentId, ExtensionId, InstallId, InstanceId,
-    JpegImage, LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, TabRef,
+    AxRole, BrowserBrand, ConsentId, ExtensionId, InstallId, InstanceId, JpegImage, LinkRef,
+    Origin, PagePattern, PageUrl, PrepareId, SessionId, TabRef,
 };
-
-/// Pairing id.
-pub type PairingId = Bytes<16>;
-/// Nonce.
-pub type Nonce = Bytes<32>;
-/// P-256 public key.
-pub type PublicKey = Bytes<65>;
-/// SHA-256 or HMAC value.
-pub type Digest = Bytes<32>;
+use speedwave_secure_channel::{nullable, present, Digest, Nonce, PairingId, PublicKey};
 type ScreenRegion = [u16; 4];
 
 const MAX_LABEL_CHARS: usize = 64;
