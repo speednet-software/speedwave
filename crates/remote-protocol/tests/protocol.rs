@@ -896,7 +896,7 @@ fn both_sides_run_the_pairing_and_authentication_on_the_codec() {
 }
 
 #[test]
-fn the_sender_refuses_what_the_receiver_would_refuse() {
+fn the_sender_refuses_a_frame_of_the_wrong_direction_or_stage() {
     let c = fixture("crypto-v1.json");
     let list = Body::ProjectsList(EmptyBody {});
     assert_eq!(

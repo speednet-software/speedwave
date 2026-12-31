@@ -107,7 +107,7 @@ impl EcdhKeyPair {
             .map_err(|_| InvalidKey)
     }
 
-    /// Derives the pair from an install secret, trying the counter 0 to 255 after `context`.
+    /// Derives the pair from an install secret.
     pub fn from_install_secret<E>(
         purpose: &str,
         context: &[u8],
@@ -162,7 +162,7 @@ impl EphemeralKeyPair {
         public_key_of(&self.secret)
     }
 
-    /// The shared secret with `peer`; the pair is consumed and its scalar zeroized.
+    /// The shared secret with `peer`.
     pub fn agree(self, peer: &PublicKey) -> Result<SharedSecret, InvalidKey> {
         agree_with(&self.secret, peer)
     }
@@ -174,7 +174,7 @@ impl DirectionKey {
         *hmac_sha256(self.as_bytes(), &[data]).as_bytes()
     }
 
-    /// Whether `tag` is the MAC of `data`, compared in constant time.
+    /// Whether `tag` is the MAC of `data`.
     pub fn verifies(&self, data: &[u8], tag: &[u8; 32]) -> bool {
         constant_time_eq(&self.mac(data), tag)
     }
@@ -242,7 +242,8 @@ fn agree_with(secret: &p256::SecretKey, peer: &PublicKey) -> Result<SharedSecret
         return Err(InvalidKey);
     }
     let peer = p256::PublicKey::from_sec1_bytes(peer.as_bytes()).map_err(|_| InvalidKey)?;
-    let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
+    let scalar = Zeroizing::new(secret.to_nonzero_scalar());
+    let shared = p256::ecdh::diffie_hellman(&*scalar, peer.as_affine());
     let mut out = Zeroizing::new([0u8; 32]);
     out.copy_from_slice(shared.raw_secret_bytes());
     Ok(SharedSecret(out))

@@ -31,7 +31,7 @@ impl fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
-/// Encrypts with AES-256-GCM; the output is the ciphertext and the 128-bit tag.
+/// Encrypts with AES-256-GCM.
 pub fn seal(key: &AeadKey, seq: u64, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, SealError> {
     let cipher = Aes256Gcm::new_from_slice(key.as_bytes()).map_err(|_| SealError)?;
     cipher

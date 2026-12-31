@@ -175,11 +175,10 @@ impl FrameReceiver {
         self.version = Some(version);
     }
 
-    /// Starts the session stage with the key of this direction; a second call is refused, so a (key, nonce) pair never repeats.
+    /// Starts the session stage.
     pub fn authenticate(&mut self, key: AeadKey) -> Result<(), FrameError> {
         ensure(self.key.is_none(), FrameError::WrongStage)?;
         self.key = Some(key);
-        self.next_seq = 0;
         self.seen_ids = HashSet::new();
         Ok(())
     }
@@ -285,11 +284,10 @@ impl FrameSender {
         self.version = version;
     }
 
-    /// Starts the session stage with the key of this direction; a second call is refused, so a (key, nonce) pair never repeats.
+    /// Starts the session stage.
     pub fn authenticate(&mut self, key: AeadKey) -> Result<(), FrameError> {
         ensure(self.key.is_none(), FrameError::WrongStage)?;
         self.key = Some(key);
-        self.next_seq = Some(0);
         Ok(())
     }
 
