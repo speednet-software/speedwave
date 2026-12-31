@@ -33,20 +33,6 @@ const FORMAT_CHAR_RANGES: &[(char, char)] = &[
     ('\u{e0020}', '\u{e007f}'),
 ];
 
-fn device_name_pattern() -> String {
-    let mut class = String::from("\\u0000-\\u001f\\u007f-\\u009f");
-    for &(start, end) in FORMAT_CHAR_RANGES
-        .iter()
-        .filter(|(_, end)| *end <= '\u{ffff}')
-    {
-        class.push_str(&format!("\\u{:04x}", start as u32));
-        if start != end {
-            class.push_str(&format!("-\\u{:04x}", end as u32));
-        }
-    }
-    format!("^[^{class}]+$")
-}
-
 checked_string!(
     /// Frame id.
     FrameId,
@@ -187,6 +173,20 @@ fn is_format_char(c: char) -> bool {
     FORMAT_CHAR_RANGES
         .iter()
         .any(|&(start, end)| (start..=end).contains(&c))
+}
+
+fn device_name_pattern() -> String {
+    let mut class = String::from("\\u0000-\\u001f\\u007f-\\u009f");
+    for &(start, end) in FORMAT_CHAR_RANGES
+        .iter()
+        .filter(|(_, end)| *end <= '\u{ffff}')
+    {
+        class.push_str(&format!("\\u{:04x}", start as u32));
+        if start != end {
+            class.push_str(&format!("-\\u{:04x}", end as u32));
+        }
+    }
+    format!("^[^{class}]+$")
 }
 
 fn is_host_addr(value: &str) -> bool {

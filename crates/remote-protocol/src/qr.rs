@@ -1,4 +1,5 @@
 use std::fmt;
+use std::io;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -96,7 +97,22 @@ impl QrPayload {
 
     /// The text to put in the code.
     pub fn to_text(&self) -> Zeroizing<String> {
-        Zeroizing::new(serde_json::to_string(self).unwrap_or_default())
+        let mut counter = ByteCounter(0);
+        if serde_json::to_writer(&mut counter, self).is_err() {
+            return Zeroizing::new(String::new());
+        }
+        let mut buffer = Zeroizing::new(Vec::with_capacity(counter.0));
+        if serde_json::to_writer(&mut *buffer, self).is_err() {
+            return Zeroizing::new(String::new());
+        }
+        debug_assert_eq!(buffer.len(), counter.0);
+        match String::from_utf8(std::mem::take(&mut *buffer)) {
+            Ok(text) => Zeroizing::new(text),
+            Err(error) => {
+                drop(Zeroizing::new(error.into_bytes()));
+                Zeroizing::new(String::new())
+            }
+        }
     }
 
     fn check(&self) -> Result<(), QrError> {
@@ -117,6 +133,19 @@ impl QrPayload {
         } else {
             Ok(())
         }
+    }
+}
+
+struct ByteCounter(usize);
+
+impl io::Write for ByteCounter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -148,6 +177,15 @@ mod tests {
         assert_eq!(locate.pairing_id, None);
         assert_eq!(locate.addrs.len(), 2);
         assert_eq!(locate.to_text().as_str(), LOCATE);
+    }
+
+    #[test]
+    fn the_text_buffer_holds_exactly_the_text() {
+        for text in [PAIR, LOCATE] {
+            let produced = QrPayload::parse(text).unwrap().to_text();
+            assert_eq!(produced.as_str(), text);
+            assert_eq!(produced.capacity(), produced.len());
+        }
     }
 
     #[test]

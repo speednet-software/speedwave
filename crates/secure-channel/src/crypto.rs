@@ -52,7 +52,8 @@ secret_bytes!(
     DirectionKey
 );
 secret_bytes!(
-    /// AES-256-GCM key. It is neither `Clone` nor `Copy`, so the compiler refuses a second use of one key value. A second sender can still come from copied key bytes (`as_bytes`, `from_bytes`) or from the public `seal` function, which stays the adapter's duty.
+    /// AES-256-GCM key, neither `Clone` nor `Copy`, so the compiler refuses a second use of one value.
+    /// Copied key bytes and the public `seal` function can still start a second sender.
     ///
     /// ```compile_fail,E0599
     /// use speedwave_secure_channel::AeadKey;
@@ -227,14 +228,19 @@ pub fn sha256(parts: &[&[u8]]) -> Digest {
 
 /// HMAC-SHA-256 over the concatenated parts.
 pub fn hmac_sha256(key: &[u8; 32], parts: &[&[u8]]) -> Digest {
+    Digest::new(*hmac_sha256_secret(key, parts))
+}
+
+/// HMAC-SHA-256 over the concatenated parts, for an output that is key material.
+pub fn hmac_sha256_secret(key: &[u8; 32], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key)
         .unwrap_or_else(|_| unreachable!("HMAC takes a key of any length"));
     for part in parts {
         mac.update(part);
     }
-    let mut out = [0u8; 32];
+    let mut out = Zeroizing::new([0u8; 32]);
     out.copy_from_slice(&mac.finalize().into_bytes());
-    Digest::new(out)
+    out
 }
 
 /// HKDF-SHA-256 with a 32-byte output.
@@ -438,6 +444,15 @@ mod tests {
         assert_ne!(
             hmac_sha256(&key, &[b"Hi There"]),
             hmac_sha256(&key, &[b"Hi there"])
+        );
+    }
+
+    #[test]
+    fn the_secret_hmac_output_equals_the_digest_output() {
+        let key = [0x0b; 32];
+        assert_eq!(
+            *hmac_sha256_secret(&key, &[b"Hi ", b"There"]),
+            *hmac_sha256(&key, &[b"Hi There"]).as_bytes()
         );
     }
 

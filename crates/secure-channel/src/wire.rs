@@ -111,11 +111,6 @@ impl PairSecret {
         }
     }
 
-    /// Takes over bytes that are already zeroized on drop.
-    pub fn from_zeroizing(bytes: Zeroizing<[u8; 32]>) -> Self {
-        Self(bytes)
-    }
-
     /// The raw bytes.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
@@ -124,6 +119,10 @@ impl PairSecret {
     /// The base64url text without padding.
     pub fn to_text(&self) -> Zeroizing<String> {
         Zeroizing::new(b64_encode(self.0.as_slice()))
+    }
+
+    fn from_zeroizing(bytes: Zeroizing<[u8; 32]>) -> Self {
+        Self(bytes)
     }
 }
 
@@ -411,6 +410,14 @@ mod tests {
             assert!(serde_json::from_str::<PairSecret>(&format!("\"{bad}\"")).is_err());
         }
         assert!(serde_json::from_str::<PairSecret>("5").is_err());
+    }
+
+    #[test]
+    fn decoding_a_pair_secret_text_never_grows_its_buffer() {
+        let text = Bytes::<32>::new([7u8; 32]).to_text();
+        let decoded = b64_decode(&text).unwrap_or_else(|| panic!("valid"));
+        assert_eq!(decoded.capacity(), base64::decoded_len_estimate(text.len()));
+        assert_eq!(decoded.len(), 32);
     }
 
     #[test]

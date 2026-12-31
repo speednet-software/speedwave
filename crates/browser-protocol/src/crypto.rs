@@ -1,6 +1,6 @@
 use speedwave_secure_channel::{
-    hkdf_sha256, hmac_sha256, push_lp, sha256, Digest, DirectionKey, EcdhKeyPair, Nonce, PairingId,
-    PairingKey, PairingKeyError, PublicKey, SharedSecret,
+    hkdf_sha256, hmac_sha256, hmac_sha256_secret, push_lp, sha256, Digest, DirectionKey,
+    EcdhKeyPair, Nonce, PairingId, PairingKey, PairingKeyError, PublicKey, SharedSecret,
 };
 use zeroize::Zeroizing;
 
@@ -134,12 +134,14 @@ pub fn extension_auth_proof(k: &PairingKey, t_auth: &Digest) -> Digest {
 /// Direction keys of `T_auth`.
 pub fn session_keys(k: &PairingKey, t_auth: &Digest) -> SessionKeys {
     SessionKeys {
-        desktop_to_extension: DirectionKey::from_bytes(
-            *hmac_sha256(k.as_bytes(), &[SESSION_D2E_LABEL, t_auth.as_bytes()]).as_bytes(),
-        ),
-        extension_to_desktop: DirectionKey::from_bytes(
-            *hmac_sha256(k.as_bytes(), &[SESSION_E2D_LABEL, t_auth.as_bytes()]).as_bytes(),
-        ),
+        desktop_to_extension: DirectionKey::from_zeroizing(hmac_sha256_secret(
+            k.as_bytes(),
+            &[SESSION_D2E_LABEL, t_auth.as_bytes()],
+        )),
+        extension_to_desktop: DirectionKey::from_zeroizing(hmac_sha256_secret(
+            k.as_bytes(),
+            &[SESSION_E2D_LABEL, t_auth.as_bytes()],
+        )),
     }
 }
 
