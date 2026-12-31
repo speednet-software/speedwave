@@ -148,11 +148,16 @@ async function closeInactiveTabs(): Promise<void> {
       const close = await $(
         '[data-testid="chat-tab"]:not([data-active="true"]) [data-testid="chat-tab-close"]'
       );
-      if (!(await close.isExisting())) return true;
+      if (!(await close.isExisting())) return (await chatTabCount()) === 1;
       await close.click();
       return false;
     },
-    { timeout: 30_000, interval: 250, timeoutMsg: 'the inactive chat tabs did not close' }
+    {
+      timeout: 30_000,
+      interval: 250,
+      timeoutMsg:
+        'the inactive chat tabs did not close, or the tab bar is hidden because the active project is blocked',
+    }
   );
 }
 
