@@ -11,5 +11,5 @@ pub use compatibility::{EnabledHarnesses, HarnessDescription};
 pub use configuration::{Configuration, DefaultPair};
 pub use kind::{AccessClass, Kind, KindGroup, WireFormat};
 pub use migration::{migrate_providers, LegacyActive, LegacyProvider, Migrated};
-pub use selection::{Pair, Pairs, ResolveError};
+pub use selection::{HarnessChoice, ModelChoice, Pair, Pairs, ResolveError, Unavailable};
 pub use validation::{validate, validate_default, validate_with, Rules, ValidationError};

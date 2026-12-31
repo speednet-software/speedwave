@@ -6,6 +6,8 @@ use crate::kind::{AccessClass, Kind, WireFormat};
 pub struct HarnessDescription {
     /// Slug of the harness plugin.
     pub slug: String,
+    /// The name the person sees.
+    pub name: String,
     /// Access classes the plugin accepts.
     pub accepted_access: Vec<AccessClass>,
     /// Request formats the plugin accepts.
@@ -98,6 +100,7 @@ mod tests {
     ) -> HarnessDescription {
         HarnessDescription {
             slug: slug.to_string(),
+            name: slug.to_uppercase(),
             accepted_access: access.to_vec(),
             accepted_wire_formats: wire.to_vec(),
             preinstalled_trusted: trusted,

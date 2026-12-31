@@ -1,5 +1,6 @@
-use crate::compatibility::EnabledHarnesses;
+use crate::compatibility::{EnabledHarnesses, HarnessDescription};
 use crate::configuration::{Configuration, DefaultPair};
+use crate::kind::Kind;
 use serde::Serialize;
 
 /// One way to start a session: a harness, a model and the configuration it runs on.
@@ -33,6 +34,41 @@ impl Pair {
             self.configuration_id
         )
     }
+}
+
+/// One model of a harness and the configuration that serves it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModelChoice {
+    /// The model, or none for the account default.
+    pub model: Option<String>,
+    /// Id of the configuration the model runs on.
+    pub configuration_id: String,
+    /// The name the person sees.
+    pub configuration_name: String,
+}
+
+/// Why a harness cannot be picked and what would make it pickable.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Unavailable {
+    /// The reason, as a sentence.
+    pub reason: String,
+    /// The kinds of configuration that would let the harness run.
+    pub accepts: Vec<Kind>,
+}
+
+/// A harness as the pickers list it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HarnessChoice {
+    /// Slug of the harness plugin.
+    pub slug: String,
+    /// The name the person sees.
+    pub name: String,
+    /// The harness is behind the experimental flag.
+    pub experimental: bool,
+    /// What the harness can start, empty when it is unavailable.
+    pub models: Vec<ModelChoice>,
+    /// Set when no configuration of the project works with the harness.
+    pub unavailable: Option<Unavailable>,
 }
 
 /// Why a request names no single pair.
@@ -153,6 +189,34 @@ impl Pairs {
         })
     }
 
+    /// The enabled harnesses with their models, or with the reason they cannot run.
+    pub fn choices(&self, enabled: &EnabledHarnesses<'_>) -> Vec<HarnessChoice> {
+        enabled
+            .harnesses()
+            .iter()
+            .map(|harness| {
+                let models: Vec<ModelChoice> = self
+                    .pairs
+                    .iter()
+                    .filter(|pair| pair.harness == harness.slug)
+                    .map(|pair| ModelChoice {
+                        model: pair.model.clone(),
+                        configuration_id: pair.configuration_id.clone(),
+                        configuration_name: pair.configuration_name.clone(),
+                    })
+                    .collect();
+                let unavailable = models.is_empty().then(|| unavailable(harness));
+                HarnessChoice {
+                    slug: harness.slug.clone(),
+                    name: harness.name.clone(),
+                    experimental: harness.experimental,
+                    models,
+                    unavailable,
+                }
+            })
+            .collect()
+    }
+
     /// The one pair a request names: the harness and `model`, or `model@configuration`.
     pub fn resolve(&self, harness: &str, model: &str) -> Result<&Pair, ResolveError> {
         let (model, configuration) = split_selector(model);
@@ -206,6 +270,20 @@ impl Pairs {
     }
 }
 
+fn unavailable(harness: &HarnessDescription) -> Unavailable {
+    let accepts: Vec<Kind> = Kind::ALL
+        .into_iter()
+        .filter(|kind| harness.accepts(*kind))
+        .collect();
+    let names: Vec<&str> = accepts.iter().map(|kind| kind.default_name()).collect();
+    let reason = match names.split_last() {
+        Some((last, [])) => format!("needs {last}"),
+        Some((last, rest)) => format!("needs {} or {last}", rest.join(", ")),
+        None => format!("no kind of configuration works with {}", harness.name),
+    };
+    Unavailable { reason, accepts }
+}
+
 fn split_selector(text: &str) -> (&str, Option<&str>) {
     match text.rsplit_once('@') {
         Some((model, configuration)) if !model.is_empty() && !configuration.is_empty() => {
@@ -230,10 +308,19 @@ mod tests {
     ) -> HarnessDescription {
         HarnessDescription {
             slug: slug.to_string(),
+            name: display_name(slug).to_string(),
             accepted_access: access.to_vec(),
             accepted_wire_formats: wire.to_vec(),
             preinstalled_trusted: true,
             experimental,
+        }
+    }
+
+    fn display_name(slug: &str) -> &'static str {
+        match slug {
+            "claude-code" => "Claude Code",
+            "codex" => "Codex",
+            _ => "OpenCode",
         }
     }
 
@@ -485,5 +572,80 @@ mod tests {
         assert_eq!(split_selector("model@"), ("model@", None));
         assert_eq!(split_selector("@config"), ("@config", None));
         assert_eq!(split_selector("a@b@c"), ("a@b", Some("c")));
+    }
+
+    fn choices(experimental: bool, configurations: &[Configuration]) -> Vec<HarnessChoice> {
+        let all = harnesses();
+        let enabled = EnabledHarnesses::of(&all, experimental);
+        Pairs::of(&enabled, configurations, offered).choices(&enabled)
+    }
+
+    fn choice<'a>(choices: &'a [HarnessChoice], slug: &str) -> &'a HarnessChoice {
+        choices
+            .iter()
+            .find(|choice| choice.slug == slug)
+            .expect("the harness is listed")
+    }
+
+    #[test]
+    fn a_harness_with_a_compatible_configuration_lists_its_models_with_the_configuration_names() {
+        let listed = choices(true, &configurations());
+
+        let claude_code = choice(&listed, "claude-code");
+        let models: Vec<(String, &str)> = claude_code
+            .models
+            .iter()
+            .map(|m| (m.model.clone().unwrap_or_default(), m.configuration_name.as_str()))
+            .collect();
+        assert_eq!(claude_code.name, "Claude Code");
+        assert!(claude_code.unavailable.is_none());
+        assert_eq!(
+            models,
+            [
+                ("opus".to_string(), "Claude subscription"),
+                ("sonnet".to_string(), "Claude subscription"),
+                ("shared-model".to_string(), "OpenRouter"),
+                ("shared-model".to_string(), "Local server"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_harness_without_a_compatible_configuration_is_unavailable_with_what_it_needs() {
+        let only_anthropic = [Configuration::new("anthropic", Kind::AnthropicSubscription)];
+
+        let listed = choices(true, &only_anthropic);
+
+        let codex = choice(&listed, "codex");
+        let unavailable = codex.unavailable.as_ref().expect("codex has nothing to run on");
+        assert!(codex.models.is_empty());
+        assert_eq!(
+            unavailable.accepts,
+            [Kind::ChatgptSubscription, Kind::OpenAiApiKey]
+        );
+        assert_eq!(
+            unavailable.reason,
+            "needs ChatGPT subscription or OpenAI API key"
+        );
+        assert!(codex.experimental);
+    }
+
+    #[test]
+    fn the_reason_names_every_kind_the_harness_accepts_in_menu_order() {
+        let listed = choices(false, &[]);
+
+        let claude_code = choice(&listed, "claude-code");
+        assert_eq!(
+            claude_code.unavailable.as_ref().map(|u| u.reason.as_str()),
+            Some("needs Claude subscription, Anthropic API key, OpenRouter or Local server")
+        );
+    }
+
+    #[test]
+    fn with_the_flag_off_only_claude_code_is_listed() {
+        let listed = choices(false, &configurations());
+
+        let slugs: Vec<&str> = listed.iter().map(|c| c.slug.as_str()).collect();
+        assert_eq!(slugs, ["claude-code"]);
     }
 }
