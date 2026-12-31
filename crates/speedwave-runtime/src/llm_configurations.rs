@@ -5,7 +5,7 @@ use speedwave_llm_config::{
     validate, Configuration, DefaultPair, EnabledHarnesses, HarnessDescription, Kind, KindGroup,
     ValidationError,
 };
-use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
+use speedwave_secret_store::{SecretName, SecretStore};
 use std::path::Path;
 
 const MANAGED_BY_POLICY: &str = "LLM providers are managed by your organization.";
@@ -695,6 +695,7 @@ fn storage(error: impl std::fmt::Display) -> ConfigurationError {
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
+    use speedwave_secret_store::secret_exists_in;
 
     const SENTINEL_KEY: &str = "sk-SENTINEL-key-997";
     const SENTINEL_HEADERS: &str = "X-Org: SENTINEL-headers-997";

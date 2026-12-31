@@ -29,8 +29,8 @@ mod host_listener;
 mod host_mcp_process;
 mod host_memory;
 mod http_client;
-mod llm_egress;
 mod llm_configurations;
+mod llm_egress;
 mod llm_policy;
 mod llm_selection;
 mod log_file;
@@ -297,6 +297,7 @@ pub mod api {
             ConfigurationError, ConfigurationList, ConfigurationStatus, ConfigurationView,
             CredentialChange, HarnessRef, KindOption, NewConfiguration,
         };
+        pub use speedwave_llm_config::Kind;
     }
 
     /// Items of `llm_selection` that other crates use.
@@ -305,6 +306,7 @@ pub mod api {
             available_pairs, default_pair, harness_choices, launch_selection, resolve_selection,
             set_default_pair, LaunchSelection, SelectionError,
         };
+        pub use speedwave_llm_config::{DefaultPair, HarnessChoice};
     }
     /// Items of `log_file` that other crates use.
     pub mod log_file {
