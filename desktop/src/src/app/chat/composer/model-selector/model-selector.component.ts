@@ -175,7 +175,8 @@ export interface ModelSelection {
                 <button
                   type="button"
                   [attr.data-testid]="'model-selector-option-' + opt.id"
-                  class="mono hover-bg flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-[11px] text-[var(--ink)]"
+                  class="mono hover-bg flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-[11px] text-[var(--ink)] disabled:cursor-not-allowed disabled:text-[var(--ink-mute)]"
+                  [disabled]="unavailableReason(opt) !== null"
                   [attr.aria-current]="opt.id === activeOptionId() ? 'true' : null"
                   (click)="select(opt)"
                 >
@@ -212,6 +213,11 @@ export interface ModelSelection {
                           >{{ opt.description }}</span
                         >
                       }
+                      @if (unavailableReason(opt); as reason) {
+                        <span class="whitespace-normal text-[10px] leading-tight">{{
+                          reason
+                        }}</span>
+                      }
                     </span>
                   </span>
                   <span class="flex shrink-0 items-center gap-3 text-[var(--ink-mute)]">
@@ -238,11 +244,21 @@ export interface ModelSelection {
                   [attr.data-testid]="
                     'model-selector-pair-' + choice.configuration_id + '-' + (choice.model ?? '')
                   "
-                  class="mono hover-bg flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-[11px] text-[var(--ink)]"
+                  class="mono hover-bg flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-[11px] text-[var(--ink)] disabled:cursor-not-allowed disabled:text-[var(--ink-mute)]"
+                  [disabled]="choice.unavailable !== null"
                   (click)="selectPair(choice)"
                 >
-                  <span>{{ choice.model ?? 'account default' }}</span>
-                  <span class="text-[var(--ink-mute)]">{{ choice.configuration_name }}</span>
+                  <span class="flex min-w-0 flex-col gap-0.5">
+                    <span>{{ choice.model ?? 'account default' }}</span>
+                    @if (choice.unavailable) {
+                      <span class="whitespace-normal text-[10px] leading-tight">{{
+                        choice.unavailable.reason
+                      }}</span>
+                    }
+                  </span>
+                  <span class="shrink-0 text-[var(--ink-mute)]">{{
+                    choice.configuration_name
+                  }}</span>
                 </button>
               }
             }
@@ -297,6 +313,8 @@ export class ModelSelectorComponent {
   readonly sessionAwaited = input(false);
 
   readonly configurationName = input('');
+
+  readonly ownChoices = input<ModelChoice[]>([]);
 
   readonly otherChoices = input<ModelChoice[]>([]);
 
@@ -630,6 +648,13 @@ export class ModelSelectorComponent {
       });
       this.open.set(false);
     }
+  }
+
+  protected unavailableReason(opt: ModelOption): string | null {
+    const choices = this.ownChoices();
+    const listed = choices.find((choice) => choice.model === opt.id);
+    const ofAll = choices.every((choice) => choice.unavailable) ? choices[0] : undefined;
+    return (listed ?? ofAll)?.unavailable?.reason ?? null;
   }
 
   protected selectPair(choice: ModelChoice): void {

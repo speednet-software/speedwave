@@ -39,6 +39,7 @@ import {
   type HarnessChoice,
   type KindOption,
   type LlmConfigurationChange,
+  type ModelChoice,
 } from '../../models/llm-configuration';
 
 interface OpenForm {
@@ -327,14 +328,28 @@ const NO_MODEL_LABEL = 'account default';
               id="llm-default-model"
               [class]="field"
               data-testid="llm-default-model"
+              aria-describedby="llm-default-blocked"
               (change)="pickModel(value($event))"
             >
               @for (choice of defaultModels(); track choice.value) {
-                <option [value]="choice.value" [selected]="choice.value === defaultModelValue()">
+                <option
+                  [value]="choice.value"
+                  [selected]="choice.value === defaultModelValue()"
+                  [disabled]="choice.blocked !== null"
+                >
                   {{ choice.label }}
                 </option>
               }
             </select>
+          </div>
+          <div
+            id="llm-default-blocked"
+            class="text-[11px] text-[var(--ink-mute)]"
+            data-testid="llm-default-blocked"
+          >
+            @for (reason of blockedReasons(); track reason) {
+              <p class="mt-2">Models that cannot be picked: {{ reason }}</p>
+            }
           </div>
           @if (defaultSaved()) {
             <p class="mono mt-2 text-[11px] text-[var(--green)]" data-testid="llm-default-saved">
@@ -398,6 +413,7 @@ export class LlmConfigurationsComponent {
     const listed = (harness?.models ?? []).map((m) => ({
       value: pairValue(m.configuration_id, m.model),
       label: `${m.model ?? NO_MODEL_LABEL} · ${m.configuration_name}`,
+      blocked: policyReason(m),
     }));
     const current = this.currentDefault();
     const unlisted = current && !listed.some((m) => m.value === current.value);
@@ -411,9 +427,14 @@ export class LlmConfigurationsComponent {
       ? {
           value: pairValue(pair.configuration_id, pair.model),
           label: `${pair.model ?? NO_MODEL_LABEL} · ${name ?? pair.configuration_id}`,
+          blocked: null,
         }
       : null;
   });
+
+  protected readonly blockedReasons = computed(() => [
+    ...new Set(this.defaultModels().flatMap((m) => m.blocked ?? [])),
+  ]);
 
   protected readonly defaultModelValue = computed(
     () => this.currentDefault()?.value ?? this.defaultModels()[0]?.value ?? ''
@@ -521,7 +542,9 @@ export class LlmConfigurationsComponent {
 
   protected async pickHarness(slug: string): Promise<void> {
     this.pickedHarness.set(slug);
-    const first = this.harnessChoices().find((h) => h.slug === slug)?.models[0];
+    const first = this.harnessChoices()
+      .find((h) => h.slug === slug)
+      ?.models.find((m) => policyReason(m) === null);
     if (first) await this.storeDefault(slug, first.configuration_id, first.model);
   }
 
@@ -601,6 +624,10 @@ export class LlmConfigurationsComponent {
       this.loadError.set('Could not load the LLM configurations.');
     }
   }
+}
+
+function policyReason(choice: ModelChoice): string | null {
+  return choice.unavailable?.by_policy ? choice.unavailable.reason : null;
 }
 
 function pairValue(configurationId: string, model: string | null | undefined): string {

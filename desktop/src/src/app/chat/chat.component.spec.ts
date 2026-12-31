@@ -2733,8 +2733,14 @@ describe('ChatComponent', () => {
             model: 'opus',
             configuration_id: 'anthropic',
             configuration_name: 'Anthropic subscription',
+            unavailable: null,
           },
-          { model: 'qwen', configuration_id: 'local', configuration_name: 'Local server' },
+          {
+            model: 'qwen',
+            configuration_id: 'local',
+            configuration_name: 'Local server',
+            unavailable: null,
+          },
         ],
         unavailable: null,
       },
@@ -2742,10 +2748,18 @@ describe('ChatComponent', () => {
         slug: 'codex',
         name: 'Codex',
         experimental: true,
-        models: [{ model: 'gpt-5', configuration_id: 'chatgpt', configuration_name: 'ChatGPT' }],
+        models: [
+          {
+            model: 'gpt-5',
+            configuration_id: 'chatgpt',
+            configuration_name: 'ChatGPT',
+            unavailable: null,
+          },
+        ],
         unavailable: null,
       },
     ];
+    let listed: unknown[];
     let pair: Record<string, unknown>;
     let calls: Array<{ cmd: string; args?: Record<string, unknown> }>;
     let refuseStart: (args?: Record<string, unknown>) => string | null;
@@ -2778,6 +2792,7 @@ describe('ChatComponent', () => {
     }
 
     beforeEach(() => {
+      listed = choices;
       pair = {
         harness: 'claude-code',
         model: 'opus',
@@ -2792,7 +2807,7 @@ describe('ChatComponent', () => {
         calls.push({ cmd, args });
         switch (cmd) {
           case 'list_llm_pairs':
-            return choices;
+            return listed;
           case 'get_chat_pair':
             return pair;
           case 'start_chat': {
@@ -2943,8 +2958,48 @@ describe('ChatComponent', () => {
       await ready();
 
       expect(composerOf(fixture).otherChoices()).toEqual([
-        { model: 'qwen', configuration_id: 'local', configuration_name: 'Local server' },
+        {
+          model: 'qwen',
+          configuration_id: 'local',
+          configuration_name: 'Local server',
+          unavailable: null,
+        },
       ]);
+    });
+
+    it('starts another harness on its first available model', async () => {
+      const [claude, codex] = choices;
+      const blocked = { ...codex.models[0], unavailable: { reason: 'refused', by_policy: true } };
+      listed = [claude, { ...codex, models: [blocked, { ...codex.models[0], model: 'gpt-6' }] }];
+      await ready();
+      const choose = vi.spyOn(chatState, 'chooseSelection');
+
+      composerOf(fixture).harnessSelected.emit('codex');
+      await fixture.whenStable();
+
+      expect(choose).toHaveBeenCalledWith({
+        harness: 'codex',
+        model: 'gpt-6',
+        configuration_id: 'chatgpt',
+      });
+    });
+
+    it('reads the models again when the pair of the tab is read again', async () => {
+      await ready();
+      const refused = { reason: 'not the default', by_policy: false };
+      const [claude] = choices;
+      listed = [
+        { ...claude, models: [claude.models[0], { ...claude.models[1], unavailable: refused }] },
+      ];
+      pair = { ...pair };
+
+      await chatState.refreshChatPair();
+
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(composerOf(fixture).otherChoices()[0].unavailable).toEqual(refused);
+      });
+      expect(composerOf(fixture).ownChoices()[0].unavailable).toBeNull();
     });
 
     it('shows the sign-in dialog and keeps the messages when the configuration is signed out', async () => {

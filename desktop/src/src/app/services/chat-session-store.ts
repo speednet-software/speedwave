@@ -37,6 +37,7 @@ import { PlanUsageService } from './plan-usage.service';
 import { LoggerService } from './logger.service';
 import { DEFAULT_ALIAS } from './model-picker.service';
 import type { ClaudeContextUsage, ModelSwitchOutcome } from '../models/claude-control';
+import { canonicalModelId } from '../models/model-picker';
 import type { ChatSessionEventKind } from '../models/notifications';
 import type { CardState } from '../models/chat-cards';
 import type {
@@ -44,6 +45,7 @@ import type {
   ChatSelection,
   DefaultPair,
   HarnessChoice,
+  ModelChoice,
 } from '../models/llm-configuration';
 import {
   isBlankOrSlashOnly,
@@ -180,6 +182,11 @@ interface DroppedPickSave {
   savesAfter: number;
 }
 
+interface LaunchPair {
+  model: string | null;
+  selection?: ChatSelection;
+}
+
 type PinSave = { saved: true } | { saved: false; error: unknown };
 
 export const NEW_CONVERSATION_FAILED =
@@ -222,6 +229,10 @@ const PAIR_NO_LONGER_AVAILABLE =
 
 function pairNotSwitched(reason: string): string {
   return `The chat was not switched and keeps its earlier model: ${reason}`;
+}
+
+function backOnDefaultPair(reason: string): string {
+  return `This tab is back on the default for new chats: ${reason}`;
 }
 
 /**
@@ -736,11 +747,8 @@ export class ChatSessionStore {
       const project = this.project;
       if (project) {
         try {
-          const [pair, pin] = await Promise.all([
-            getDefaultLlmPair<DefaultPair | null>(this.deps.tauri, { project }),
-            getModelPin<string | null>(this.deps.tauri, { projectId: project }),
-          ]);
-          if (this._tabModel() === null) this._tabModel.set(pair?.model ?? pin ?? DEFAULT_ALIAS);
+          const { model } = await this.readProjectDefault(project);
+          if (this._tabModel() === null) this._tabModel.set(model);
         } catch (err) {
           this.deps.log.debug(`[chat-state] launch model: get_model_pin failed: ${String(err)}`);
         }
@@ -749,6 +757,16 @@ export class ChatSessionStore {
     const model = this._tabModel();
     this._launchModel.set(model);
     return model;
+  }
+
+  private async readProjectDefault(
+    project: string
+  ): Promise<{ pair: DefaultPair | null; model: string }> {
+    const [pair, pin] = await Promise.all([
+      getDefaultLlmPair<DefaultPair | null>(this.deps.tauri, { project }),
+      getModelPin<string | null>(this.deps.tauri, { projectId: project }),
+    ]);
+    return { pair, model: pair?.model ?? pin ?? DEFAULT_ALIAS };
   }
 
   private async persistModelPick(
@@ -1464,17 +1482,12 @@ export class ChatSessionStore {
       const gen = this._sessionGeneration;
       this.deps.log.debug(`[chat-state] startChatSession: project=${project}`);
       let outcome: StartOutcome = 'failed';
-      let selectionGivenUp = false;
       try {
         if (this._modelWork.size > 0) await this.modelPicksSettled();
-        await startChat(this.deps.tauri, {
-          project,
-          tabId: this.tabId,
-          model: await this.resolveLaunchModel(),
-          ...this.selectionArg(),
-        });
+        await this.launchOnTabPair(project, gen, (pair) =>
+          startChat(this.deps.tauri, { project, tabId: this.tabId, ...pair })
+        );
         this.deps.log.debug('[chat-state] startChatSession: success');
-        this.unconfirmedPick = null;
         void this.refreshChatPair();
         outcome = current(gen) && !this._disposed ? 'started' : 'skipped';
       } catch (err) {
@@ -1489,9 +1502,6 @@ export class ChatSessionStore {
             this.deps.projectState.setStatus(project, 'auth_required');
             this.notifyChange();
             outcome = 'auth';
-          } else if (await this.givesUpSelection(project, msg)) {
-            selectionGivenUp = current(gen) && !this._disposed;
-            outcome = 'skipped';
           } else {
             this.deps.log.error(`[chat-state] Failed to start chat session: ${msg}`);
             this.deps.projectState.failStart(
@@ -1506,8 +1516,7 @@ export class ChatSessionStore {
           this.startingSession = false;
         }
       }
-      if (selectionGivenUp) outcome = await this.startChatSession();
-      else if (outcome === 'started') this.releaseForReadySession();
+      if (outcome === 'started') this.releaseForReadySession();
       else if (outcome !== 'skipped') {
         this.dropPendingPicks();
         this.returnStartSlot();
@@ -1517,50 +1526,64 @@ export class ChatSessionStore {
     return 'skipped';
   }
 
-  private selectionArg(): { selection?: ChatSelection } {
-    const selection = this._selection();
-    return selection ? { selection } : {};
-  }
-
-  private async givesUpSelection(project: string, refusal: string): Promise<boolean> {
-    const selection = this._selection();
-    const pick = this.unconfirmedPick;
-    let givenUp = false;
-    if (pick) {
-      this.unconfirmedPick = null;
-      this._selection.set(pick.selection);
-      this._tabModel.set(pick.tabModel);
-      this._pairError.set(pairNotSwitched(withoutSessionKeptMarker(refusal)));
-      givenUp = true;
-    } else if (selection && !(await this.canStillStart(project, selection))) {
-      this._selection.set(null);
-      this._tabModel.set(null);
-      this._pairError.set(PAIR_NO_LONGER_AVAILABLE);
-      givenUp = true;
-    }
-    if (givenUp) this._pickedModel.set('');
-    return givenUp;
-  }
-
-  private async canStillStart(project: string, selection: ChatSelection): Promise<boolean> {
-    let listed = true;
+  private async launchOnTabPair(
+    project: string,
+    generation: number,
+    launch: (pair: LaunchPair) => Promise<unknown>
+  ): Promise<void> {
+    const current = (): boolean => generation === this._sessionGeneration && !this._disposed;
     try {
-      const harnesses = await listLlmPairs<HarnessChoice[]>(this.deps.tauri, { project });
-      listed = harnesses.some(
-        (harness) =>
-          harness.slug === selection.harness &&
-          harness.models.some(
-            (choice) =>
-              choice.configuration_id === selection.configuration_id &&
-              (selection.model === null || choice.model === selection.model)
-          )
-      );
+      const model = await this.resolveLaunchModel();
+      const selection = this._selection();
+      await launch(selection ? { model, selection } : { model });
+      if (current()) this.unconfirmedPick = null;
+    } catch (err) {
+      const reason = current() ? await this.reasonToLeavePair(project, String(err)) : null;
+      if (reason === null || !current()) throw err;
+      this.leaveRefusedPair(reason);
+      await this.launchOnTabPair(project, generation, launch);
+    }
+  }
+
+  private async reasonToLeavePair(project: string, refusal: string): Promise<string | null> {
+    if (isNotAuthenticatedError(refusal)) return null;
+    return this.unconfirmedPick
+      ? pairNotSwitched(withoutSessionKeptMarker(refusal))
+      : this.reasonToLeaveConfirmedPair(project);
+  }
+
+  private async reasonToLeaveConfirmedPair(project: string): Promise<string | null> {
+    const selection = this._selection();
+    const tabModel = this._tabModel();
+    let reason: string | null = null;
+    try {
+      const projectDefault = await this.readProjectDefault(project);
+      const pair = selection ?? projectDefault.pair;
+      const offDefault =
+        selection !== null || (tabModel !== null && tabModel !== projectDefault.model);
+      if (pair && offDefault) {
+        const harnesses = await listLlmPairs<HarnessChoice[]>(this.deps.tauri, { project });
+        const pinned = selection ? choicesNamed(harnesses, pair, selection.model) : [];
+        const launched = choicesNamed(harnesses, pair, tabModel);
+        const refused = [...pinned, ...launched].find((choice) => choice.unavailable);
+        if (refused?.unavailable) reason = backOnDefaultPair(refused.unavailable.reason);
+        else if (selection && pinned.length === 0) reason = PAIR_NO_LONGER_AVAILABLE;
+      }
     } catch (err) {
       this.deps.log.warn(
-        `[chat-state] listLlmPairs failed: ${err instanceof Error ? err.name : 'error'}`
+        `[chat-state] reading the pairs of the project failed: ${err instanceof Error ? err.name : 'error'}`
       );
     }
-    return listed;
+    return reason;
+  }
+
+  private leaveRefusedPair(reason: string): void {
+    const pick = this.unconfirmedPick;
+    this.unconfirmedPick = null;
+    this._selection.set(pick?.selection ?? null);
+    this._tabModel.set(pick?.tabModel ?? null);
+    this._pickedModel.set('');
+    this._pairError.set(reason);
   }
 
   private async replaceConversation(): Promise<void> {
@@ -1674,12 +1697,9 @@ export class ChatSessionStore {
           this._deferredEffort.set(null);
           try {
             if (this._modelWork.size > 0) await this.modelPicksSettled();
-            await startChat(this.deps.tauri, {
-              project,
-              tabId: this.tabId,
-              model: await this.resolveLaunchModel(),
-              ...this.selectionArg(),
-            });
+            await this.launchOnTabPair(project, generation, (pair) =>
+              startChat(this.deps.tauri, { project, tabId: this.tabId, ...pair })
+            );
           } finally {
             if (generation === this._sessionGeneration) this.startingSession = false;
           }
@@ -2586,13 +2606,9 @@ export class ChatSessionStore {
       }
 
       if (this._modelWork.size > 0) await this.modelPicksSettled();
-      await resumeConversation(this.deps.tauri, {
-        project,
-        sessionId,
-        tabId: this.tabId,
-        model: await this.resolveLaunchModel(),
-        ...this.selectionArg(),
-      });
+      await this.launchOnTabPair(project, gen, (pair) =>
+        resumeConversation(this.deps.tauri, { project, sessionId, tabId: this.tabId, ...pair })
+      );
       if (gen !== this._sessionGeneration) return false;
       const transcript = await getConversation<ConversationTranscript>(this.deps.tauri, {
         project,
@@ -2642,7 +2658,6 @@ export class ChatSessionStore {
         await this.deps.projectState.retryAuth(this.project);
       } else {
         outcome = 'failed';
-        if (project) await this.givesUpSelection(project, msg);
         if (wasEnded && !sessionKept) this._sessionEnded.set(true);
         this.reportError(`Failed to resume session: ${withoutSessionKeptMarker(msg)}`);
       }
@@ -3012,6 +3027,20 @@ function completeToolBlock(
   data: { tool_id: string; content: string; is_error: boolean }
 ): MessageBlock[] {
   return updateToolBlock(blocks, data.tool_id, (t) => finishedTool(t, data.content, data.is_error));
+}
+
+function choicesNamed(
+  harnesses: HarnessChoice[],
+  pair: DefaultPair,
+  model: string | null
+): ModelChoice[] {
+  const anyModel = model === null || model === DEFAULT_ALIAS;
+  const models = harnesses.find((harness) => harness.slug === pair.harness)?.models ?? [];
+  return models.filter(
+    (choice) =>
+      choice.configuration_id === pair.configuration_id &&
+      (anyModel || choice.model === model || choice.model === canonicalModelId(model))
+  );
 }
 
 function finishedTool(

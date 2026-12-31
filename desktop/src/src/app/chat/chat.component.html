@@ -194,6 +194,7 @@
             [modelError]="chat.pairError() || chat.modelSelectionError()"
             [harness]="chatPair()?.harness ?? ''"
             [configurationName]="configurationName()"
+            [ownChoices]="ownChoices()"
             [otherChoices]="otherChoices()"
             [contextLabel]="composerContextLabel()"
             [transcriptName]="chat.activeStore().stagedTranscript()?.name ?? ''"

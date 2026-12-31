@@ -18,8 +18,18 @@ describe('ModelSelectorComponent with configurations', () => {
   };
 
   const others: ModelChoice[] = [
-    { model: 'opus', configuration_id: 'anthropic', configuration_name: 'Anthropic subscription' },
-    { model: null, configuration_id: 'anthropic', configuration_name: 'Anthropic subscription' },
+    {
+      model: 'opus',
+      configuration_id: 'anthropic',
+      configuration_name: 'Anthropic subscription',
+      unavailable: null,
+    },
+    {
+      model: null,
+      configuration_id: 'anthropic',
+      configuration_name: 'Anthropic subscription',
+      unavailable: null,
+    },
   ];
 
   async function settle(): Promise<void> {
@@ -44,7 +54,7 @@ describe('ModelSelectorComponent with configurations', () => {
       if (cmd === 'get_chat_session_info') return { state: 'unavailable' };
       if (cmd === 'discover_llm_models') {
         if (discoveryFails) throw new Error('offline');
-        return { models: [{ id: 'qwen' }] };
+        return { models: [{ id: 'qwen' }, { id: 'llama' }] };
       }
       if (cmd === 'list_anthropic_models') return [];
       if (cmd === 'list_model_picker') return null;
@@ -90,6 +100,72 @@ describe('ModelSelectorComponent with configurations', () => {
     row.nativeElement.click();
 
     expect(picked).toEqual([others[0]]);
+  });
+
+  async function openList(): Promise<void> {
+    fixture.debugElement
+      .query(By.css('[data-testid="composer-model-badge"]'))
+      .nativeElement.click();
+    await settle();
+  }
+
+  function row(testid: string): HTMLButtonElement {
+    return fixture.debugElement.query(By.css(`[data-testid="${testid}"]`)).nativeElement;
+  }
+
+  it('shows an unavailable model of another configuration disabled with its reason and ignores a click on it', async () => {
+    const reason = 'a session starts on it only while it is the default configuration';
+    const picked: ModelChoice[] = [];
+    fixture.componentInstance.pairSelected.subscribe((choice) => picked.push(choice));
+    fixture.componentRef.setInput('otherChoices', [
+      { ...others[0], unavailable: { reason, by_policy: false } },
+      others[1],
+    ]);
+    await openList();
+
+    const blocked = row('model-selector-pair-anthropic-opus');
+    blocked.click();
+
+    expect(blocked.disabled).toBe(true);
+    expect(blocked.textContent).toContain(reason);
+    expect(picked).toEqual([]);
+    expect(row('model-selector-pair-anthropic-').disabled).toBe(false);
+  });
+
+  it("shows an unavailable model of the tab's configuration disabled with its reason and leaves the others", async () => {
+    const reason = "the policy of your organization sets the model of this project to 'llama'";
+    const own = { configuration_id: 'local', configuration_name: 'Local server' };
+    const picked: unknown[] = [];
+    fixture.componentInstance.modelSelected.subscribe((selection) => picked.push(selection));
+    fixture.componentRef.setInput('ownChoices', [
+      { ...own, model: 'qwen', unavailable: { reason, by_policy: true } },
+      { ...own, model: 'llama', unavailable: null },
+    ]);
+    await openList();
+
+    const blocked = row('model-selector-option-qwen');
+    blocked.click();
+
+    expect(blocked.disabled).toBe(true);
+    expect(blocked.textContent).toContain(reason);
+    expect(picked).toEqual([]);
+    expect(row('model-selector-option-llama').disabled).toBe(false);
+  });
+
+  it("disables a model the project does not list when the tab's whole configuration is unavailable", async () => {
+    const reason = 'the LLM proxy is turned off for this project';
+    fixture.componentRef.setInput('ownChoices', [
+      {
+        model: 'qwen',
+        configuration_id: 'local',
+        configuration_name: 'Local server',
+        unavailable: { reason, by_policy: false },
+      },
+    ]);
+    await openList();
+
+    expect(row('model-selector-option-llama').disabled).toBe(true);
+    expect(text('model-selector-option-llama')).toContain(reason);
   });
 
   it("still lists the other configurations when the models of the tab's configuration fail to load", async () => {

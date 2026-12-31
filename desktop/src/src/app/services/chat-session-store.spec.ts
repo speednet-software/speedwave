@@ -755,7 +755,14 @@ describe('ChatSessionStore', () => {
             {
               slug: 'claude-code',
               name: 'Claude Code',
-              models: [{ model: 'qwen', configuration_id: 'local', configuration_name: 'Local' }],
+              models: [
+                {
+                  model: 'qwen',
+                  configuration_id: 'local',
+                  configuration_name: 'Local',
+                  unavailable: null,
+                },
+              ],
               unavailable: null,
             },
           ];
@@ -772,6 +779,224 @@ describe('ChatSessionStore', () => {
       await store.init();
       await settle();
 
+      expect(store.pairError()).toBe('');
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('error');
+    });
+
+    function pairsListing(
+      model: string | null,
+      configurationId: string,
+      unavailable: { reason: string; by_policy: boolean } | null
+    ) {
+      return [
+        {
+          slug: 'claude-code',
+          name: 'Claude Code',
+          experimental: false,
+          models: [
+            {
+              model,
+              configuration_id: configurationId,
+              configuration_name: configurationId,
+              unavailable,
+            },
+          ],
+          unavailable: null,
+        },
+      ];
+    }
+
+    it('returns a tab to the default pair with the reason of the backend when its pinned pair became unavailable', async () => {
+      const reason =
+        "an Anthropic subscription and an Anthropic API key share one proxy route, so a session starts on 'subscription' only while it is the default configuration";
+      const selection = {
+        harness: 'claude-code',
+        model: 'claude-opus-5',
+        configuration_id: 'subscription',
+      };
+      const starts: Array<Record<string, unknown> | undefined> = [];
+      let defaultMoved = false;
+      const base = handlerWithPin(() => null, 'claude-sonnet-5');
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'list_llm_pairs') {
+          return pairsListing('claude-opus-5', 'subscription', { reason, by_policy: false });
+        }
+        if (cmd !== 'start_chat') return base(cmd);
+        starts.push(args);
+        if (defaultMoved && args?.['selection']) throw reason;
+        return undefined;
+      };
+      store.chooseSelection(selection);
+      await store.init();
+      await settle();
+      defaultMoved = true;
+
+      store.resetForNewConversation();
+      await store.init();
+      await settle();
+
+      expect(store.pairError()).toBe(`This tab is back on the default for new chats: ${reason}`);
+      expect(starts.at(-1)).toEqual({
+        project: 'test',
+        tabId: 'test-tab-id',
+        model: 'claude-sonnet-5',
+      });
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
+    });
+
+    it('returns a tab to the model of the default pair when a policy forbids the model the tab was set to', async () => {
+      const reason =
+        "the policy of your organization sets the model of this project to 'claude-sonnet-5', so a session cannot start on another one";
+      const starts: Array<Record<string, unknown> | undefined> = [];
+      const base = handlerWithPin(() => null, 'claude-sonnet-5');
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'list_llm_pairs') {
+          return pairsListing('claude-haiku-5', 'anthropic', { reason, by_policy: true });
+        }
+        if (cmd !== 'start_chat') return base(cmd);
+        starts.push(args);
+        if (args?.['model'] !== 'claude-sonnet-5') throw reason;
+        return undefined;
+      };
+      setTabModel('claude-haiku-5');
+
+      await store.init();
+      await settle();
+
+      expect(store.pairError()).toContain(reason);
+      expect(starts.map((start) => start?.['model'])).toEqual([
+        'claude-haiku-5',
+        'claude-sonnet-5',
+      ]);
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
+    });
+
+    it('resumes the conversation on the default pair when the pinned pair of the tab became unavailable', async () => {
+      const reason =
+        "a session starts on 'subscription' only while it is the default configuration";
+      const resumes: Array<Record<string, unknown> | undefined> = [];
+      const base = handlerWithPin(() => null, 'claude-sonnet-5');
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'list_llm_pairs') {
+          return pairsListing('claude-opus-5', 'subscription', { reason, by_policy: false });
+        }
+        if (cmd === 'get_conversation') return { messages: [] };
+        if (cmd !== 'resume_conversation') return base(cmd);
+        resumes.push(args);
+        if (args?.['selection']) throw reason;
+        return undefined;
+      };
+      store.chooseSelection({
+        harness: 'claude-code',
+        model: 'claude-opus-5',
+        configuration_id: 'subscription',
+      });
+      await store.init();
+      await settle();
+
+      const resumed = await store.resumeConversation('session-1');
+
+      expect(resumed).toBe(true);
+      expect(resumes).toHaveLength(2);
+      expect(resumes[1]).toEqual({
+        project: 'test',
+        sessionId: 'session-1',
+        tabId: 'test-tab-id',
+        model: 'claude-sonnet-5',
+      });
+      expect(store.pairError()).toContain(reason);
+    });
+
+    it('ends on the default pair when a pick is refused and the earlier pair became unavailable too', async () => {
+      const reason =
+        "a session starts on 'subscription' only while it is the default configuration";
+      const models: unknown[] = [];
+      let refusesPairs = false;
+      const base = handlerWithPin(() => null, 'claude-sonnet-5');
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'list_llm_pairs') {
+          return pairsListing('claude-opus-5', 'subscription', { reason, by_policy: false });
+        }
+        if (cmd !== 'start_chat') return base(cmd);
+        models.push(args?.['model']);
+        if (refusesPairs && args?.['selection']) throw reason;
+        return undefined;
+      };
+      store.chooseSelection({
+        harness: 'claude-code',
+        model: 'claude-opus-5',
+        configuration_id: 'subscription',
+      });
+      await store.init();
+      await settle();
+      refusesPairs = true;
+
+      store.chooseSelection({ harness: 'claude-code', model: 'qwen', configuration_id: 'local' });
+      store.resetForNewConversation();
+      await store.init();
+      await settle();
+
+      expect(models).toEqual(['claude-opus-5', 'qwen', 'claude-opus-5', 'claude-sonnet-5']);
+      expect(store.pairError()).toBe(`This tab is back on the default for new chats: ${reason}`);
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
+    });
+
+    it('keeps a pair picked while the refusal of the earlier one is looked up', async () => {
+      const earlier = {
+        harness: 'claude-code',
+        model: 'claude-opus-5',
+        configuration_id: 'subscription',
+      };
+      const later = { harness: 'claude-code', model: 'qwen', configuration_id: 'local' };
+      const listing = createDeferred<unknown>();
+      const starts: Array<Record<string, unknown> | undefined> = [];
+      let refusesEarlier = false;
+      const base = handlerWithPin(() => null, 'claude-sonnet-5');
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'list_llm_pairs') return listing.promise;
+        if (cmd !== 'start_chat') return base(cmd);
+        starts.push(args);
+        if (refusesEarlier && args?.['model'] === 'claude-opus-5') throw 'refused';
+        return undefined;
+      };
+      store.chooseSelection(earlier);
+      await store.init();
+      await settle();
+      refusesEarlier = true;
+      store.resetForNewConversation();
+      await store.init();
+      await settle();
+
+      store.chooseSelection(later);
+      store.resetForNewConversation();
+      await store.init();
+      listing.resolve(
+        pairsListing('claude-opus-5', 'subscription', { reason: 'refused', by_policy: false })
+      );
+      await settle();
+
+      expect(starts.at(-1)).toMatchObject({ model: 'qwen', selection: later });
+      expect(store.pairError()).toBe('');
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
+    });
+
+    it('fails the start once when the default pair itself cannot start', async () => {
+      const reason = 'the project does not route through the proxy';
+      let starts = 0;
+      const base = handlerWithPin(() => null, 'claude-sonnet-5');
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'list_llm_pairs') {
+          return pairsListing('claude-sonnet-5', 'anthropic', { reason, by_policy: false });
+        }
+        if (cmd !== 'start_chat') return base(cmd);
+        starts += 1;
+        throw reason;
+      };
+
+      await store.init();
+      await settle();
+
+      expect(starts).toBe(1);
       expect(store.pairError()).toBe('');
       expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('error');
     });

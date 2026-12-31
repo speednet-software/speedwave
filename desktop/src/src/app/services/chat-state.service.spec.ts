@@ -108,11 +108,14 @@ describe('ChatStateService', () => {
       projectState.setStatus('resql', 'ready');
       const spy = vi.spyOn(mockTauri, 'invoke');
       await openTwoProjects();
+      const startCalls = () =>
+        spy.mock.calls
+          .filter(([cmd]) => cmd === 'start_chat')
+          .map(([, args]) => args as { project: string; tabId: string });
 
-      const started = spy.mock.calls
-        .filter(([cmd]) => cmd === 'start_chat')
-        .map(([, args]) => args as { project: string; tabId: string });
-      expect(started.length).toBeGreaterThan(0);
+      await vi.waitFor(() => expect(startCalls().length).toBeGreaterThan(0));
+
+      const started = startCalls();
       for (const call of started) {
         expect(call.project).toBe(service.tabs().get(call.tabId)?.project);
       }
@@ -4173,7 +4176,7 @@ describe('ChatStateService', () => {
         return undefined;
       };
       expect(projectState.restarting).toBe(false);
-      expect(service.sessionAwaitedFromState()).toBe(false);
+      await vi.waitFor(() => expect(service.sessionAwaitedFromState()).toBe(false));
 
       projectState.notifyRestartComplete('test');
       expect(service.sessionAwaitedFromState()).toBe(true);

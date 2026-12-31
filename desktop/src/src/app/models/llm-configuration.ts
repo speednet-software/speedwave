@@ -63,11 +63,18 @@ export interface DefaultPair {
   configuration_id: string;
 }
 
+/** Why a session cannot start on a model now. */
+export interface ModelUnavailable {
+  reason: string;
+  by_policy: boolean;
+}
+
 /** One model of a harness. */
 export interface ModelChoice {
   model: string | null;
   configuration_id: string;
   configuration_name: string;
+  unavailable: ModelUnavailable | null;
 }
 
 /** Why a harness cannot be picked. */

@@ -251,6 +251,7 @@ const PLAN_MODE_PREFIX =
             [launchModel]="launchModel()"
             [sessionAwaited]="sessionAwaited()"
             [configurationName]="configurationName()"
+            [ownChoices]="ownChoices()"
             [otherChoices]="otherChoices()"
             (modelSelected)="modelSelected.emit($event)"
             (pairSelected)="pairSelected.emit($event)"
@@ -393,6 +394,8 @@ export class ComposerComponent implements AfterViewInit {
   readonly harness = input('');
 
   readonly configurationName = input('');
+
+  readonly ownChoices = input<ModelChoice[]>([]);
 
   readonly otherChoices = input<ModelChoice[]>([]);
 

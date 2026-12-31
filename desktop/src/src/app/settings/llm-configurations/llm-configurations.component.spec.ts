@@ -68,8 +68,14 @@ describe('LlmConfigurationsComponent', () => {
         model: 'opus',
         configuration_id: 'anthropic',
         configuration_name: 'Anthropic subscription',
+        unavailable: null,
       },
-      { model: 'qwen', configuration_id: 'local', configuration_name: 'Local server' },
+      {
+        model: 'qwen',
+        configuration_id: 'local',
+        configuration_name: 'Local server',
+        unavailable: null,
+      },
     ],
     unavailable: null,
   };
@@ -448,6 +454,62 @@ describe('LlmConfigurationsComponent', () => {
       project: 'proj',
       pair: { harness: 'claude-code', model: 'qwen', configuration_id: 'local' },
     });
+  });
+
+  it('disables only the default models an organization policy forbids and says why', async () => {
+    const policy =
+      "the policy of your organization sets the model of this project to 'opus', so a session cannot start on another one";
+    const notDefault =
+      "a session starts on 'local' only while it is the default configuration of the project";
+    backend.choices = [
+      {
+        ...choice,
+        models: [
+          choice.models[0],
+          {
+            ...choice.models[0],
+            model: 'sonnet',
+            unavailable: { reason: policy, by_policy: true },
+          },
+          { ...choice.models[1], unavailable: { reason: notDefault, by_policy: false } },
+        ],
+      },
+    ];
+    await render();
+
+    const model = q<HTMLSelectElement>('llm-default-model');
+
+    expect(Array.from(model.options, (option) => option.disabled)).toEqual([false, true, false]);
+    expect(q('llm-default-blocked').textContent).toContain(policy);
+    expect(q('llm-default-blocked').textContent).not.toContain(notDefault);
+  });
+
+  it('stores the first model the policy allows when the harness changes', async () => {
+    backend.choices = [
+      choice,
+      {
+        ...choice,
+        slug: 'codex',
+        name: 'Codex',
+        models: [
+          { ...choice.models[0], unavailable: { reason: 'pinned', by_policy: true } },
+          { ...choice.models[1], unavailable: { reason: 'not the default', by_policy: false } },
+        ],
+      },
+    ];
+    await render();
+
+    const harness = q<HTMLSelectElement>('llm-default-harness');
+    harness.value = 'codex';
+    harness.dispatchEvent(new Event('change'));
+    await settle();
+
+    expect(called('set_default_llm_pair')).toEqual([
+      {
+        project: 'proj',
+        pair: { harness: 'codex', model: 'qwen', configuration_id: 'local' },
+      },
+    ]);
   });
 
   it('shows the account default for a default pair with no model instead of the first model', async () => {

@@ -161,17 +161,17 @@ export class ChatComponent implements OnInit, OnDestroy {
 
   protected readonly chatPair = computed(() => this.chat.chatPair());
   protected readonly configurationName = computed(() => this.chatPair()?.configuration?.name ?? '');
-  protected readonly otherChoices = computed<ModelChoice[]>(() => {
-    const pair = this.chatPair();
+  private readonly harnessModels = computed<ModelChoice[]>(() => {
     const project = this.chat.activeTabProject();
-    let others: ModelChoice[] = [];
-    if (pair && project) {
-      others = (
-        this.pairs.choices(project).find((h) => h.slug === pair.harness)?.models ?? []
-      ).filter((m) => m.configuration_id !== pair.configuration_id);
-    }
-    return others;
+    const harnesses = project ? this.pairs.choices(project) : [];
+    return harnesses.find((h) => h.slug === this.chatPair()?.harness)?.models ?? [];
   });
+  protected readonly ownChoices = computed(() =>
+    this.harnessModels().filter((m) => m.configuration_id === this.chatPair()?.configuration_id)
+  );
+  protected readonly otherChoices = computed(() =>
+    this.harnessModels().filter((m) => m.configuration_id !== this.chatPair()?.configuration_id)
+  );
 
   private readonly signInDismissedFor = signal<string | null>(null);
   protected readonly signedOutName = computed(() => {
@@ -234,6 +234,7 @@ export class ChatComponent implements OnInit, OnDestroy {
 
     effect(() => {
       const project = this.chat.activeTabProject();
+      this.chatPair();
       if (project) void this.loadPairs(project);
     });
 
@@ -664,7 +665,7 @@ export class ChatComponent implements OnInit, OnDestroy {
     const project = this.chat.activeTabProject();
     const harnesses = project ? this.pairs.choices(project) : [];
     const harness = harnesses.find((h) => h.slug === slug);
-    const first = harness?.models[0];
+    const first = harness?.models.find((m) => !m.unavailable) ?? harness?.models[0];
     if (harness && first) {
       const current = harnesses.find((h) => h.slug === this.chatPair()?.harness)?.name ?? '';
       this.requestPairChange(

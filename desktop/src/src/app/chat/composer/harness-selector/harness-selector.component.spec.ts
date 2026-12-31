@@ -16,8 +16,18 @@ const choices: HarnessChoice[] = [
     name: 'Claude Code',
     experimental: false,
     models: [
-      { model: 'opus', configuration_id: 'anthropic', configuration_name: 'Anthropic' },
-      { model: 'sonnet', configuration_id: 'anthropic', configuration_name: 'Anthropic' },
+      {
+        model: 'opus',
+        configuration_id: 'anthropic',
+        configuration_name: 'Anthropic',
+        unavailable: null,
+      },
+      {
+        model: 'sonnet',
+        configuration_id: 'anthropic',
+        configuration_name: 'Anthropic',
+        unavailable: null,
+      },
     ],
     unavailable: null,
   },
