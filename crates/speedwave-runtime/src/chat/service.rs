@@ -1156,6 +1156,73 @@ mod tests {
         assert!(tab.turn.chunks.is_empty());
     }
 
+    fn publish_text_chunks_totalling(chat: &ChatService, bytes: usize) {
+        let piece = text(&"x".repeat(50_000));
+        let piece_bytes = serde_json::to_vec(&piece).unwrap().len();
+        let mut sent = 0;
+        while sent < bytes {
+            publish_chunk(chat, piece.clone());
+            sent += piece_bytes;
+        }
+    }
+
+    #[test]
+    fn the_attachments_of_a_turn_count_toward_the_byte_limit_and_go_with_a_truncated_turn() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        let attachments = [AttachmentBlock::File {
+            filename: "x".repeat(crate::chat::session::MAX_MESSAGE_LEN - 100),
+            size_bytes: 1,
+        }];
+        let attachment_bytes = serde_json::to_vec(&attachments).unwrap().len();
+        chat.ctx
+            .begin_turn(TEST_TAB_ID, "short", &attachments, Some(7));
+        publish_chunk(&chat, turn_started());
+
+        publish_text_chunks_totalling(&chat, MAX_TURN_BUFFER_BYTES - attachment_bytes / 2);
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert!(tab.turn.truncated);
+        assert_eq!(tab.turn.prompt, None);
+        assert!(tab.turn.attachments.is_empty());
+    }
+
+    #[test]
+    fn the_prompt_of_a_turn_counts_toward_the_byte_limit() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        let prompt = "p".repeat(crate::chat::session::MAX_MESSAGE_LEN);
+        chat.ctx.begin_turn(TEST_TAB_ID, &prompt, &[], Some(7));
+        publish_chunk(&chat, turn_started());
+
+        publish_text_chunks_totalling(&chat, MAX_TURN_BUFFER_BYTES - prompt.len() / 2);
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert!(tab.turn.truncated);
+        assert_eq!(tab.turn.prompt, None);
+        assert!(tab.turn.attachments.is_empty());
+    }
+
+    #[test]
+    fn a_control_command_sent_with_an_attachment_keeps_its_text_in_the_turn() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        let shown = [AttachmentBlock::File {
+            filename: "notes.md".to_string(),
+            size_bytes: 2048,
+        }];
+
+        chat.ctx
+            .begin_turn(TEST_TAB_ID, "/model opus", &shown, Some(1));
+        let with_file = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+        chat.ctx
+            .begin_turn(TEST_TAB_ID, "/model opus", &[], Some(1));
+        let alone = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(with_file.turn.prompt.as_deref(), Some("/model opus"));
+        assert_eq!(alone.turn.prompt.as_deref(), Some(""));
+    }
+
     #[test]
     fn a_restart_in_the_same_card_drops_the_turn_and_the_prompt_of_the_replaced_session() {
         let chat = service();

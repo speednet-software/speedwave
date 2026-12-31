@@ -426,11 +426,12 @@ impl ChatContext {
             return;
         }
         let tab = state.tabs.entry(tab_id.to_string()).or_default();
-        let shown = if crate::slash::parse_control_command(prompt).is_some() {
-            String::new()
-        } else {
-            prompt.to_string()
-        };
+        let shown =
+            if attachments.is_empty() && crate::slash::parse_control_command(prompt).is_some() {
+                String::new()
+            } else {
+                prompt.to_string()
+            };
         tab.begin(Some(shown), attachments.to_vec());
         tab.start_pending = true;
         tab.history_until = history_until;
