@@ -17,6 +17,10 @@ const FLAG_TEXT: Record<FeatureFlag, FlagText> = {
     label: 'CLI file drop',
     hint: 'A file dropped on the terminal reaches Claude Code in the CLI.',
   },
+  experimental_harnesses: {
+    label: 'Experimental harnesses',
+    hint: 'Harnesses other than Claude Code and the configurations only they accept.',
+  },
 };
 
 /** Settings → Experimental features (ADR-058): one switch per feature flag, effective at once. */

@@ -47,6 +47,8 @@ describe('ExperimentalSectionComponent', () => {
     expect(text).toContain('Browser integration');
     expect(text).toContain('Shows the Browser view.');
     expect(text).toContain('CLI file drop');
+    expect(text).toContain('Experimental harnesses');
+    expect(text).toContain('Harnesses other than Claude Code');
   });
 
   it('shows every switch off while every flag is off', () => {
@@ -55,6 +57,7 @@ describe('ExperimentalSectionComponent', () => {
     expect(box(el, 'telemetry_settings').checked).toBe(false);
     expect(box(el, 'browser').checked).toBe(false);
     expect(box(el, 'cli_file_drop').checked).toBe(false);
+    expect(box(el, 'experimental_harnesses').checked).toBe(false);
   });
 
   it('shows the stored state of each flag', () => {
@@ -73,6 +76,15 @@ describe('ExperimentalSectionComponent', () => {
     expect(flags.set).toHaveBeenCalledWith('office', true);
     expect(flags.enabled('office')).toBe(true);
     expect(flags.enabled('telemetry_settings')).toBe(false);
+  });
+
+  it('saves the experimental harnesses flag', async () => {
+    const el = render();
+
+    await flip(box(el, 'experimental_harnesses'), true);
+
+    expect(flags.set).toHaveBeenCalledWith('experimental_harnesses', true);
+    expect(flags.enabled('experimental_harnesses')).toBe(true);
   });
 
   it('turns a flag off again', async () => {
