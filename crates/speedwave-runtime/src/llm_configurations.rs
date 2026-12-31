@@ -1,6 +1,6 @@
 use crate::feature_flags::Feature;
 use crate::llm_policy::MANAGED_LLM_ERROR;
-use crate::settings::{self, Limits, LlmSettings};
+use crate::settings::{self, Limits, LlmSettings, SettingsError};
 use serde::Serialize;
 use speedwave_llm_config::{
     validate, validate_complete, Configuration, Credential, EnabledHarnesses, HarnessDescription,
@@ -230,6 +230,11 @@ pub fn remove_configuration(project: &str, id: &str) -> Result<(), Configuration
     Scope::load(crate::consts::data_dir(), project)?.remove(id)
 }
 
+/// Adds the subscription a person signed in to, as the default of a project without one.
+pub fn adopt_subscription(project: &str) -> Result<bool, ConfigurationError> {
+    Scope::load(crate::consts::data_dir(), project)?.adopt_subscription()
+}
+
 /// Signs out of a subscription.
 pub fn sign_out_of_configuration(project: &str, id: &str) -> Result<(), ConfigurationError> {
     Scope::load(crate::consts::data_dir(), project)?.sign_out(id)
@@ -393,6 +398,57 @@ impl<'a> Scope<'a> {
         })?;
         self.delete_secrets(&configuration);
         Ok(())
+    }
+
+    fn adopt_subscription(&self) -> Result<bool, ConfigurationError> {
+        let mut outcome = Ok(false);
+        let saved = settings::update_in(self.data_dir, self.project, |stored| {
+            let section = stored
+                .llm
+                .get_or_insert_with(|| LlmSettings::evidenced_in(self.data_dir, self.project));
+            outcome = self.with_subscription(section);
+        });
+        match saved {
+            Ok(_) => outcome.map_err(ConfigurationError::Invalid),
+            Err(SettingsError::Locked { field }) => {
+                log::info!("the organization sets {field}, the sign-in adds no configuration");
+                Ok(false)
+            }
+            Err(error) => Err(storage(error)),
+        }
+    }
+
+    fn with_subscription(&self, section: &mut LlmSettings) -> Result<bool, String> {
+        let is_subscription = |c: &&Configuration| c.kind == Kind::AnthropicSubscription;
+        let subscription = match section.configurations().iter().find(is_subscription) {
+            Some(existing) => existing.clone(),
+            None => {
+                let kind = Kind::AnthropicSubscription;
+                let id = Configuration::unused_id(kind, section.configurations());
+                let added = Configuration::new(id, kind);
+                section.add(added.clone())?;
+                added
+            }
+        };
+        let default = self
+            .enabled()
+            .first_pair(&subscription)
+            .filter(|_| !self.has_default(section));
+        let became_default = default.is_some();
+        if let Some(pair) = default {
+            section.set_default_pair(pair);
+        }
+        Ok(became_default)
+    }
+
+    fn has_default(&self, section: &LlmSettings) -> bool {
+        section.default_pair().is_some_and(|pair| {
+            section
+                .configurations()
+                .iter()
+                .filter(|c| !self.restricted() || c.kind.is_anthropic())
+                .any(|c| c.id == pair.configuration_id)
+        })
     }
 
     fn sign_out(&self, id: &str) -> Result<(), ConfigurationError> {
@@ -868,6 +924,93 @@ mod tests {
             ..local()
         };
         scope(dir).add(new).unwrap();
+    }
+
+    fn kinds_of(dir: &Path) -> Vec<Kind> {
+        let list = scope(dir).list().unwrap();
+        list.configurations.iter().map(|view| view.kind).collect()
+    }
+
+    #[test]
+    fn a_sign_in_keeps_the_default_pair_and_adds_the_subscription_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        scope(dir.path()).add(open_router()).unwrap();
+        let before = default_pair(dir.path());
+
+        let became_default = scope(dir.path()).adopt_subscription().unwrap();
+
+        assert!(!became_default);
+        assert_eq!(default_pair(dir.path()), before);
+        assert_eq!(
+            kinds_of(dir.path()),
+            [Kind::OpenRouter, Kind::AnthropicSubscription]
+        );
+    }
+
+    #[test]
+    fn a_sign_in_beside_an_api_key_leaves_the_key_and_the_default_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        let key = NewConfiguration {
+            api_key: Some(SENTINEL_KEY.into()),
+            ..keyless(Kind::AnthropicApiKey)
+        };
+        scope(dir.path()).add(key).unwrap();
+        let before = default_pair(dir.path());
+
+        scope(dir.path()).adopt_subscription().unwrap();
+        scope(dir.path()).adopt_subscription().unwrap();
+
+        assert_eq!(default_pair(dir.path()), before);
+        assert_eq!(
+            kinds_of(dir.path()),
+            [Kind::AnthropicApiKey, Kind::AnthropicSubscription]
+        );
+    }
+
+    #[test]
+    fn a_sign_in_gives_a_project_without_a_default_the_subscription() {
+        let fresh = tempfile::tempdir().unwrap();
+        project(fresh.path());
+        let without_default = tempfile::tempdir().unwrap();
+        project(without_default.path());
+        let subscription = scope(without_default.path())
+            .add(keyless(Kind::AnthropicSubscription))
+            .unwrap();
+        settings::migrate_project_file(without_default.path(), "acme", |file| {
+            file["llm"]["default"] = serde_json::Value::Null;
+            true
+        })
+        .unwrap();
+
+        for dir in [&fresh, &without_default] {
+            assert!(scope(dir.path()).adopt_subscription().unwrap());
+
+            assert_eq!(
+                default_pair(dir.path()),
+                Some(DefaultPair {
+                    harness: "claude-code".into(),
+                    model: None,
+                    configuration_id: subscription.id.clone(),
+                })
+            );
+            assert_eq!(kinds_of(dir.path()), [Kind::AnthropicSubscription]);
+        }
+    }
+
+    #[test]
+    fn a_sign_in_under_the_gateway_policy_replaces_a_default_the_policy_hides() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        scope(dir.path()).add(open_router()).unwrap();
+
+        let became_default = Scope::new(dir.path(), "acme", gateway(), false)
+            .adopt_subscription()
+            .unwrap();
+
+        assert!(became_default);
+        assert_eq!(default_pair_id(dir.path()).as_deref(), Some("anthropic"));
     }
 
     #[test]

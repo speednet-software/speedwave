@@ -165,13 +165,11 @@ pub mod api {
     /// Items of `config` that other crates use.
     pub mod config {
         pub use crate::config::{
-            is_local_provider, migrate_llm, resolve_integrations, resolve_project_config,
-            resolve_telemetry, AnthropicEvidence, ClaudeOverrides, IntegrationConfig,
-            IntegrationsConfig, LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind,
-            ManagedTelemetryConfig, NotificationPrefs, OsIntegrationsConfig, OtlpProtocol,
-            PiiPolicyDefinition, PiiPolicyUserConfig, ResolvedClaudeConfig,
-            ResolvedIntegrationsConfig, ResolvedTelemetry, SelectedIde, TelemetryConfig,
-            LOCAL_PROVIDERS,
+            is_local_provider, resolve_integrations, resolve_project_config, resolve_telemetry,
+            IntegrationConfig, IntegrationsConfig, LlmProviderKind, ManagedTelemetryConfig,
+            NotificationPrefs, OsIntegrationsConfig, OtlpProtocol, PiiPolicyDefinition,
+            PiiPolicyUserConfig, ResolvedClaudeConfig, ResolvedIntegrationsConfig,
+            ResolvedTelemetry, SelectedIde, TelemetryConfig, LOCAL_PROVIDERS,
         };
     }
     /// Items of `consts` that other crates use.
@@ -283,10 +281,11 @@ pub mod api {
     /// Items of `llm_configurations` that other crates use.
     pub mod llm_configurations {
         pub use crate::llm_configurations::{
-            add_configuration, configuration, edit_configuration, list_configurations,
-            offered_kinds, remove_configuration, sign_out_of_configuration, stored_key,
-            ConfigurationEdit, ConfigurationError, ConfigurationList, ConfigurationStatus,
-            ConfigurationView, CredentialChange, HarnessRef, KindOption, NewConfiguration,
+            add_configuration, adopt_subscription, configuration, edit_configuration,
+            list_configurations, offered_kinds, remove_configuration, sign_out_of_configuration,
+            stored_key, ConfigurationEdit, ConfigurationError, ConfigurationList,
+            ConfigurationStatus, ConfigurationView, CredentialChange, HarnessRef, KindOption,
+            NewConfiguration,
         };
         pub use speedwave_llm_config::Kind;
     }

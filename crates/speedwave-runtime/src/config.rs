@@ -169,35 +169,6 @@ impl LlmConfig {
         }
     }
 
-    /// Selects an Anthropic provider active, adding an `anthropic` OAuth entry if none exists
-    /// (mirrors the entry's own model, ADR-073; foreign shapes cleared). Returns true if changed.
-    pub fn set_active_to_anthropic(&mut self) -> bool {
-        let (id, model) = match self.providers.iter().find(|p| p.kind.is_anthropic()) {
-            Some(entry) => (entry.id.clone(), entry.model.clone()),
-            None => {
-                self.providers.push(LlmProviderEntry {
-                    id: ANTHROPIC_PROVIDER_ID.to_string(),
-                    kind: LlmProviderKind::AnthropicOauth,
-                    base_url: None,
-                    model: None,
-                    has_api_key: false,
-                    context_tokens: None,
-                    has_custom_headers: false,
-                });
-                self.schema_version = Some(LLM_SCHEMA_VERSION);
-                (ANTHROPIC_PROVIDER_ID.to_string(), None)
-            }
-        };
-        if self.active.as_ref().map(|a| &a.provider_id) == Some(&id) {
-            return false;
-        }
-        self.active = Some(LlmActive {
-            provider_id: id,
-            model: model.filter(|m| !is_foreign_anthropic_model(m)),
-        });
-        true
-    }
-
     /// Routing model for the active provider, enforcing provenance (ADR-073):
     /// the entry's `model` wins over a disagreeing `active.model`.
     pub fn effective_active_model(&self) -> Option<String> {
@@ -241,7 +212,7 @@ impl LlmConfig {
 /// Anthropic credential evidence for the v1→v2 lift: which credential the
 /// project demonstrably uses on disk (an API key beats OAuth when both exist).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AnthropicEvidence {
+pub(crate) enum AnthropicEvidence {
     /// No Anthropic credential on disk.
     None,
     /// The `anthropic.api_key` secret of the project exists in the secret store.
@@ -252,7 +223,7 @@ pub enum AnthropicEvidence {
 
 impl AnthropicEvidence {
     /// Detects on-disk evidence for `project` under `data_dir`.
-    pub fn detect_in(data_dir: &Path, project: &str) -> Self {
+    pub(crate) fn detect_in(data_dir: &Path, project: &str) -> Self {
         if anthropic_secret_exists_in(data_dir, project) {
             Self::ApiKey
         } else if crate::claude_home::has_anthropic_oauth_credentials(data_dir, project) {
@@ -264,7 +235,7 @@ impl AnthropicEvidence {
 }
 
 /// quarantine foreign). Idempotent; `true` if changed. `evidence`: see [`AnthropicEvidence`].
-pub fn migrate_llm(llm: &mut LlmConfig, evidence: AnthropicEvidence) -> bool {
+pub(crate) fn migrate_llm(llm: &mut LlmConfig, evidence: AnthropicEvidence) -> bool {
     let snapshot_before = serde_json::to_string(&*llm).ok();
     if llm.schema_version.is_none() && llm.providers.is_empty() {
         let legacy_provider = llm.provider.as_deref();
@@ -2222,114 +2193,6 @@ mod tests {
         assert_eq!(ANTHROPIC_PROVIDER_ID, "anthropic");
     }
 
-    #[test]
-    fn set_active_to_anthropic_selects_existing_entry() {
-        let mut llm = LlmConfig {
-            schema_version: Some(LLM_SCHEMA_VERSION),
-            providers: vec![anthropic_entry()],
-            active: None,
-            ..Default::default()
-        };
-        assert!(llm.set_active_to_anthropic());
-        assert_eq!(llm.active.as_ref().unwrap().provider_id, "anthropic");
-        assert_eq!(
-            llm.active.as_ref().unwrap().model,
-            None,
-            "entry has no model — pointer stays empty"
-        );
-        assert_eq!(llm.providers.len(), 1, "no duplicate entry added");
-        assert!(!llm.is_unconfigured());
-    }
-
-    #[test]
-    fn set_active_to_anthropic_mirrors_existing_entry_model() {
-        let mut llm = LlmConfig {
-            schema_version: Some(LLM_SCHEMA_VERSION),
-            providers: vec![LlmProviderEntry {
-                model: Some("claude-opus-4-6".into()),
-                ..anthropic_entry()
-            }],
-            active: None,
-            ..Default::default()
-        };
-        assert!(llm.set_active_to_anthropic());
-        let active = llm.active.as_ref().unwrap();
-        assert_eq!(active.model.as_deref(), Some("claude-opus-4-6"));
-        assert_eq!(
-            llm.effective_active_model().as_deref(),
-            Some("claude-opus-4-6")
-        );
-    }
-
-    #[test]
-    fn set_active_to_anthropic_clears_foreign_entry_model() {
-        let mut llm = LlmConfig {
-            schema_version: Some(LLM_SCHEMA_VERSION),
-            providers: vec![LlmProviderEntry {
-                model: Some("openrouter/z-ai/glm-5.2".into()),
-                ..anthropic_entry()
-            }],
-            active: None,
-            ..Default::default()
-        };
-        assert!(llm.set_active_to_anthropic());
-        assert_eq!(llm.active.as_ref().unwrap().model, None);
-    }
-
-    #[test]
-    fn set_active_to_anthropic_adds_entry_when_absent() {
-        let mut llm = LlmConfig {
-            schema_version: Some(LLM_SCHEMA_VERSION),
-            providers: vec![LlmProviderEntry {
-                id: "local".into(),
-                kind: LlmProviderKind::Local,
-                base_url: Some("http://host.docker.internal:1234".into()),
-                model: Some("qwen".into()),
-                has_api_key: false,
-                context_tokens: None,
-                has_custom_headers: false,
-            }],
-            active: Some(LlmActive {
-                provider_id: "local".into(),
-                model: Some("qwen".into()),
-            }),
-            ..Default::default()
-        };
-        assert!(llm.set_active_to_anthropic());
-        assert_eq!(llm.active.as_ref().unwrap().provider_id, "anthropic");
-        assert_eq!(
-            llm.active.as_ref().unwrap().model,
-            None,
-            "local model must not follow the provider switch"
-        );
-        assert!(llm.providers.iter().any(|p| p.kind.is_anthropic()));
-    }
-
-    #[test]
-    fn set_active_to_anthropic_noop_when_already_active() {
-        let mut llm = LlmConfig {
-            schema_version: Some(LLM_SCHEMA_VERSION),
-            providers: vec![LlmProviderEntry {
-                model: Some("claude-opus-4-6".into()),
-                ..anthropic_entry()
-            }],
-            active: Some(LlmActive {
-                provider_id: "anthropic".into(),
-                model: None,
-            }),
-            ..Default::default()
-        };
-        assert!(
-            !llm.set_active_to_anthropic(),
-            "no change when already active"
-        );
-        assert_eq!(
-            llm.active.as_ref().unwrap().model,
-            None,
-            "noop must not rewrite the pointer (migrate_llm reconciles it)"
-        );
-    }
-
     fn serde_str(kind: LlmProviderKind) -> String {
         serde_json::to_value(kind)
             .unwrap()
@@ -4140,6 +4003,18 @@ mod tests {
         );
     }
 
+    fn active_anthropic() -> LlmConfig {
+        LlmConfig {
+            schema_version: Some(LLM_SCHEMA_VERSION),
+            providers: vec![anthropic_entry()],
+            active: Some(LlmActive {
+                provider_id: "anthropic".into(),
+                model: None,
+            }),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn repo_model_suggestion_fills_modelless_active_entry() {
         let mut llm = LlmConfig {
@@ -4179,10 +4054,8 @@ mod tests {
                 model: Some("claude-opus-4-6".into()),
                 ..anthropic_entry()
             }],
-            active: None,
-            ..Default::default()
+            ..active_anthropic()
         };
-        llm.set_active_to_anthropic();
         apply_repo_model_suggestion(&mut llm, Some("claude-haiku-4-5".into()));
         assert_eq!(
             llm.effective_active_model().as_deref(),
@@ -4192,8 +4065,7 @@ mod tests {
 
     #[test]
     fn repo_model_suggestion_foreign_shape_ignored_under_anthropic() {
-        let mut llm = LlmConfig::default();
-        llm.set_active_to_anthropic();
+        let mut llm = active_anthropic();
         apply_repo_model_suggestion(&mut llm, Some("openrouter/z-ai/glm-5.2".into()));
         assert_eq!(llm.effective_active_model(), None);
         assert_eq!(llm.model, None);
@@ -4201,8 +4073,7 @@ mod tests {
 
     #[test]
     fn repo_suggestion_ignored_for_anthropic() {
-        let mut llm = LlmConfig::default();
-        llm.set_active_to_anthropic();
+        let mut llm = active_anthropic();
         apply_repo_model_suggestion(&mut llm, Some("claude-opus-4-6".into()));
         assert_eq!(
             llm.effective_active_model(),

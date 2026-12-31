@@ -234,7 +234,7 @@ fn sign_in_verdict(
     }
 }
 
-fn attach_or_bring_up(
+pub(super) fn attach_or_bring_up(
     project: &ProjectContext,
     runtime: &LockedRuntime,
 ) -> anyhow::Result<Started> {
