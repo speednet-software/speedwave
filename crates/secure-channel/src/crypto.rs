@@ -116,17 +116,15 @@ impl EcdhKeyPair {
         let mut counted = context.to_vec();
         counted.push(0);
         let last = counted.len() - 1;
-        let mut result = Err(PairingKeyError::NoValidScalar);
-        for counter in 0..=u8::MAX {
-            counted[last] = counter;
-            let candidate =
-                install_secret(purpose, &counted).map_err(PairingKeyError::InstallSecret)?;
-            if let Ok(pair) = Self::from_scalar(&candidate) {
-                result = Ok(pair);
-                break;
-            }
-        }
-        result
+        (0..=u8::MAX)
+            .find_map(|counter| {
+                counted[last] = counter;
+                match install_secret(purpose, &counted) {
+                    Err(error) => Some(Err(PairingKeyError::InstallSecret(error))),
+                    Ok(candidate) => Self::from_scalar(&candidate).ok().map(Ok),
+                }
+            })
+            .unwrap_or(Err(PairingKeyError::NoValidScalar))
     }
 
     /// The public key.
@@ -240,9 +238,9 @@ fn public_key_of(secret: &p256::SecretKey) -> PublicKey {
 }
 
 fn agree_with(secret: &p256::SecretKey, peer: &PublicKey) -> Result<SharedSecret, InvalidKey> {
-    (peer.as_bytes()[0] == 0x04)
-        .then_some(())
-        .ok_or(InvalidKey)?;
+    if peer.as_bytes()[0] != 0x04 {
+        return Err(InvalidKey);
+    }
     let peer = p256::PublicKey::from_sec1_bytes(peer.as_bytes()).map_err(|_| InvalidKey)?;
     let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
     let mut out = Zeroizing::new([0u8; 32]);

@@ -33,6 +33,59 @@ impl fmt::Display for InvalidValue {
 
 impl std::error::Error for InvalidValue {}
 
+/// Fixed-length binary value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Bytes<const N: usize>([u8; N]);
+
+impl<const N: usize> Bytes<N> {
+    /// Wraps raw bytes.
+    pub fn new(bytes: [u8; N]) -> Self {
+        Self(bytes)
+    }
+
+    /// Decodes base64url.
+    pub fn from_text(text: &str) -> Result<Self, InvalidValue> {
+        b64_decode(text)
+            .and_then(|bytes| <[u8; N]>::try_from(bytes).ok())
+            .map(Self)
+            .ok_or(InvalidValue::new("base64url value"))
+    }
+
+    /// The raw bytes.
+    pub fn as_bytes(&self) -> &[u8; N] {
+        &self.0
+    }
+
+    /// The base64url text without padding.
+    pub fn to_text(&self) -> String {
+        b64_encode(&self.0)
+    }
+}
+
+impl<const N: usize> Serialize for Bytes<N> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_text())
+    }
+}
+
+impl<'de, const N: usize> Deserialize<'de> for Bytes<N> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::from_text(&text).map_err(D::Error::custom)
+    }
+}
+
+impl<const N: usize> JsonSchema for Bytes<N> {
+    fn schema_name() -> Cow<'static, str> {
+        format!("Base64Url{N}").into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let pattern = format!("^[A-Za-z0-9_-]{{{}}}$", (4 * N).div_ceil(3));
+        json_schema!({ "type": "string", "pattern": pattern })
+    }
+}
+
 /// Pairing id.
 pub type PairingId = Bytes<16>;
 /// Nonce.
@@ -47,14 +100,6 @@ pub fn push_lp(out: &mut Vec<u8>, bytes: &[u8]) {
     let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(bytes);
-}
-
-fn b64_encode(bytes: &[u8]) -> String {
-    URL_SAFE_NO_PAD.encode(bytes)
-}
-
-fn b64_decode(text: &str) -> Option<Vec<u8>> {
-    URL_SAFE_NO_PAD.decode(text).ok()
 }
 
 /// Reads a required key whose value may be `null`.
@@ -200,57 +245,12 @@ macro_rules! checked_string {
     };
 }
 
-/// Fixed-length binary value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Bytes<const N: usize>([u8; N]);
-
-impl<const N: usize> Bytes<N> {
-    /// Wraps raw bytes.
-    pub fn new(bytes: [u8; N]) -> Self {
-        Self(bytes)
-    }
-
-    /// Decodes base64url.
-    pub fn from_text(text: &str) -> Result<Self, InvalidValue> {
-        b64_decode(text)
-            .and_then(|bytes| <[u8; N]>::try_from(bytes).ok())
-            .map(Self)
-            .ok_or(InvalidValue::new("base64url value"))
-    }
-
-    /// The raw bytes.
-    pub fn as_bytes(&self) -> &[u8; N] {
-        &self.0
-    }
-
-    /// The base64url text without padding.
-    pub fn to_text(&self) -> String {
-        b64_encode(&self.0)
-    }
+fn b64_encode(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
 }
 
-impl<const N: usize> Serialize for Bytes<N> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_text())
-    }
-}
-
-impl<'de, const N: usize> Deserialize<'de> for Bytes<N> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Self::from_text(&text).map_err(D::Error::custom)
-    }
-}
-
-impl<const N: usize> JsonSchema for Bytes<N> {
-    fn schema_name() -> Cow<'static, str> {
-        format!("Base64Url{N}").into()
-    }
-
-    fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        let pattern = format!("^[A-Za-z0-9_-]{{{}}}$", (4 * N).div_ceil(3));
-        json_schema!({ "type": "string", "pattern": pattern })
-    }
+fn b64_decode(text: &str) -> Option<Vec<u8>> {
+    URL_SAFE_NO_PAD.decode(text).ok()
 }
 
 #[cfg(test)]
