@@ -137,6 +137,23 @@ impl Codec for Responses {
         }
     }
 
+    fn observe_body(&self, body: &Value) -> Observation {
+        let kind = match string_at(body, "/status") {
+            Some("failed") => "response.failed",
+            Some("incomplete") => "response.incomplete",
+            _ => "response.completed",
+        };
+        Observation {
+            response_id: string_at(body, "/id").map(str::to_string),
+            usage: body
+                .get("usage")
+                .filter(|usage| usage.is_object())
+                .map(report),
+            error: response_error(kind, body),
+            ..Observation::default()
+        }
+    }
+
     fn client_headers(&self, inbound: &HeaderMap, credentials: Credentials) -> HeaderMap {
         match credentials {
             Credentials::Withheld => copy_headers(inbound, WITHHELD_HEADERS),
@@ -190,19 +207,34 @@ fn report(usage: &Value) -> UsageReport {
 }
 
 fn error_of(kind: &str, frame: &Value) -> Option<InBandError> {
-    let text = |pointer: &str| string_at(frame, pointer).unwrap_or("unknown").to_string();
     match kind {
-        "error" => Some(InBandError {
-            kind: text("/code"),
-            message: text("/message"),
-        }),
+        "error" => {
+            let text = |pointer: &str| string_at(frame, pointer).unwrap_or("unknown").to_string();
+            Some(InBandError {
+                kind: text("/code"),
+                message: text("/message"),
+            })
+        }
+        _ => frame
+            .get("response")
+            .and_then(|response| response_error(kind, response)),
+    }
+}
+
+fn response_error(kind: &str, response: &Value) -> Option<InBandError> {
+    let text = |pointer: &str| {
+        string_at(response, pointer)
+            .unwrap_or("unknown")
+            .to_string()
+    };
+    match kind {
         "response.failed" => Some(InBandError {
-            kind: text("/response/error/code"),
-            message: text("/response/error/message"),
+            kind: text("/error/code"),
+            message: text("/error/message"),
         }),
         "response.incomplete" => Some(InBandError {
             kind: "incomplete".to_string(),
-            message: text("/response/incomplete_details/reason"),
+            message: text("/incomplete_details/reason"),
         }),
         _ => None,
     }

@@ -135,9 +135,16 @@ impl ResponseRewriter {
                 ..
             } => {
                 observations.extend(lines.end_line(*codec));
-                std::mem::replace(buffer, ResponseRewriteBuffer::new())
-                    .finish(keywords, key)
-                    .map_err(RewriteError::Detokenize)
+                let buffered = std::mem::replace(buffer, ResponseRewriteBuffer::new());
+                match serde_json::from_slice::<Value>(buffered.bytes()) {
+                    Ok(body) => {
+                        observations.push(codec.observe_body(&body));
+                        rewrite_json_body(*codec, body, buffered.bytes(), keywords, key)
+                    }
+                    Err(_) => buffered
+                        .finish(keywords, key)
+                        .map_err(RewriteError::Detokenize),
+                }
             }
         }
     }
@@ -147,6 +154,22 @@ impl ResponseRewriter {
             Inner::Sse(sse) => std::mem::take(&mut sse.observations),
             Inner::Raw { observations, .. } => std::mem::take(observations),
         }
+    }
+}
+
+fn rewrite_json_body(
+    codec: &dyn Codec,
+    mut body: Value,
+    raw: &[u8],
+    keywords: &[CompiledKeyword],
+    key: &EngineKey,
+) -> Result<Vec<u8>, RewriteError> {
+    let mut changed = false;
+    rewrite_leaves(codec, &mut body, None, keywords, key, &mut changed)?;
+    if changed {
+        Ok(body.to_string().into_bytes())
+    } else {
+        Ok(raw.to_vec())
     }
 }
 
@@ -911,6 +934,83 @@ mod tests {
         let out = String::from_utf8(rewriter.finish(&[], &key).unwrap()).unwrap();
         assert!(out.contains("mail user.dd95ef9b85@example.com"));
         assert!(!out.contains("TOKEN_"));
+    }
+
+    fn run_body(format: Format, body: &str, key: &EngineKey) -> (String, Vec<Observation>) {
+        let mut rewriter = ResponseRewriter::new(format.codec(), false);
+        let (first, second) = body.as_bytes().split_at(body.len() / 2);
+        rewriter.push_chunk(first, &[], key).unwrap();
+        rewriter.push_chunk(second, &[], key).unwrap();
+        let out = String::from_utf8(rewriter.finish(&[], key).unwrap()).unwrap();
+        (out, rewriter.take_observations())
+    }
+
+    #[test]
+    fn non_sse_body_restores_a_value_with_json_special_characters_as_valid_json() {
+        let policy = compile_policy_v3(
+            r#"{"version":3,"source":{"policies":[],"forced":[]},"rules":[
+            {"id":"SECRET","displayName":"Secret","patterns":["(?s)BEGIN.+END"],"caseSensitive":true,"tokenize":true,"log":false}
+            ],"keywords":[]}"#,
+        )
+        .unwrap();
+        let key = EngineKey::from_bytes([9u8; 32]);
+        let secret = "BEGIN\"x\ny\\zEND";
+        let token = token_for(&policy, &key, secret);
+        let call_arguments = serde_json::json!({"note": token}).to_string();
+        let body = serde_json::json!({
+            "id": "resp_1",
+            "output": [
+                {"type": "message", "content": [{"type": "output_text", "text": format!("got {token}")}]},
+                {"type": "function_call", "call_id": "call_1", "arguments": call_arguments}
+            ]
+        })
+        .to_string();
+
+        let (out, _) = run_body(Format::Responses, &body, &key);
+
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            parsed["output"][0]["content"][0]["text"],
+            format!("got {secret}")
+        );
+        let arguments: serde_json::Value =
+            serde_json::from_str(parsed["output"][1]["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(arguments["note"], secret);
+        assert_eq!(parsed["output"][1]["call_id"], "call_1");
+    }
+
+    #[test]
+    fn non_sse_json_body_without_a_token_is_returned_byte_for_byte() {
+        let (_, key) = default_policy_and_key();
+        let body = "{ \"b\": 1.0,  \"a\": 12345678901234567890123 }";
+
+        let (out, _) = run_body(Format::Responses, body, &key);
+
+        assert_eq!(out, body);
+    }
+
+    #[test]
+    fn non_sse_responses_body_reports_its_id_usage_and_failure() {
+        let (_, key) = default_policy_and_key();
+        let body = serde_json::json!({
+            "id": "resp_9", "status": "failed",
+            "error": {"code": "server_error", "message": "boom"},
+            "usage": {"input_tokens": 100, "output_tokens": 7,
+                "input_tokens_details": {"cached_tokens": 40},
+                "output_tokens_details": {"reasoning_tokens": 5}}
+        })
+        .to_string();
+
+        let (_, seen) = run_body(Format::Responses, &body, &key);
+
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].response_id.as_deref(), Some("resp_9"));
+        let counts = &seen[0].usage.as_ref().unwrap().counts;
+        assert_eq!(counts.prompt, Some(60));
+        assert_eq!(counts.completion, Some(7));
+        assert_eq!(counts.cache_read, Some(40));
+        assert_eq!(counts.reasoning, Some(5));
+        assert_eq!(seen[0].error.as_ref().unwrap().kind, "server_error");
     }
 
     fn usage_line_bytes(rewriter: &ResponseRewriter) -> usize {

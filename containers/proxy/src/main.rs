@@ -1794,6 +1794,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn responses_non_streamed_body_logs_one_usage_line_like_the_streamed_one() {
+        let upstream =
+            serde_json::json!({"id": "resp_2", "status": "completed", "output": [], "usage": {
+            "input_tokens": 120, "output_tokens": 9,
+            "input_tokens_details": {"cached_tokens": 20},
+            "output_tokens_details": {"reasoning_tokens": 4}}})
+            .to_string();
+        let (addr, _) = spawn_responses_backend(200, "application/json", upstream.clone()).await;
+        let usage_dir = tempfile::tempdir().unwrap();
+        let usage_path = usage_dir.path().join("usage.jsonl");
+
+        let resp = post_responses(
+            build_router(Arc::new(responses_config(&addr, usage_path.clone()))),
+            "chatgpt",
+            r#"{"model":"gpt-5.5","input":"hi"}"#.to_string(),
+        )
+        .await;
+
+        assert_eq!(resp.status(), 200);
+        assert_eq!(body_text(resp).await, upstream);
+        let lines = wait_for_usage_lines(&usage_path).await;
+        assert_eq!(lines.len(), 1);
+        let usage: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(usage["status"], "success");
+        assert_eq!(usage["model"], "gpt-5.5");
+        assert_eq!(usage["response_id"], "resp_2");
+        assert_eq!(usage["provider_kind"], "openai_chatgpt");
+        assert_eq!(usage["prompt_tokens"], 100);
+        assert_eq!(usage["completion_tokens"], 9);
+        assert_eq!(usage["cache_read"], 20);
+        assert_eq!(usage["reasoning_tokens"], 4);
+    }
+
+    #[tokio::test]
     async fn responses_upstream_401_and_429_reach_the_harness_and_count_as_failures() {
         for status in [401u16, 429] {
             let error = r#"{"error":{"message":"rejected upstream","code":"denied"}}"#;

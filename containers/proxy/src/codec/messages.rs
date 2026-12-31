@@ -124,6 +124,10 @@ impl Codec for Messages {
         seen
     }
 
+    fn observe_body(&self, _body: &Value) -> Observation {
+        Observation::default()
+    }
+
     fn client_headers(&self, inbound: &HeaderMap, credentials: Credentials) -> HeaderMap {
         match credentials {
             Credentials::Forwarded => copy_headers(inbound, FORWARDED_HEADERS),

@@ -120,6 +120,7 @@ pub(crate) trait Codec: Sync {
     fn leaf_class(&self, key: Option<&str>) -> LeafClass;
     fn event_name<'a>(&self, frame: &'a Value) -> Option<&'a str>;
     fn observe(&self, frame: &Value) -> Observation;
+    fn observe_body(&self, body: &Value) -> Observation;
     fn error_body(&self, message: &str) -> Value;
     fn client_headers(&self, inbound: &HeaderMap, credentials: Credentials) -> HeaderMap;
     fn records_failure_without_usage(&self) -> bool;
