@@ -1,5 +1,6 @@
 use crate::kind::Kind;
 use crate::model::DEFAULT_MODEL_ALIAS;
+use crate::validation::is_valid_model;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +81,13 @@ pub struct ConversationPair {
 }
 
 impl ConversationPair {
+    /// Whether the pair names a harness and a configuration, and no model it could not start.
+    pub fn is_well_formed(&self) -> bool {
+        !self.pair.harness.is_empty()
+            && !self.pair.configuration_id.is_empty()
+            && self.pair.model.as_deref().is_none_or(is_valid_model)
+    }
+
     /// The pair after its session took `model` on `kind`.
     pub fn on_model(
         &self,

@@ -76,6 +76,7 @@ mod tests {
             project: project.to_string(),
             session_id: session.map(str::to_string),
             turn_in_progress: false,
+            pair: None,
         }
     }
 
@@ -238,6 +239,9 @@ mod tests {
         assert_eq!(
             rust_fields(&card(ID_A, "acme", None)),
             ts_interface_fields(ts, "OpenCard")
+                .into_iter()
+                .map(|field| field.trim_end_matches('?'))
+                .collect::<Vec<_>>()
         );
     }
 }

@@ -1,9 +1,12 @@
+import type { ChatSelection } from './llm-configuration';
+
 /** One saved chat card; mirrors `OpenCard` in `speedwave-runtime`. */
 export interface OpenCard {
   card_id: string;
   project: string;
   session_id: string | null;
   turn_in_progress: boolean;
+  pair?: ChatSelection | null;
 }
 
 /** The saved chat cards in strip order; mirrors `OpenCards` in `speedwave-runtime`. */

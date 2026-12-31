@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use speedwave_llm_config::ConversationPair;
 
 const OPEN_CARDS_FILE: &str = "open-cards.json";
 
@@ -17,6 +18,9 @@ pub struct OpenCard {
     /// Whether a turn was running when the entry was written.
     #[serde(default)]
     pub turn_in_progress: bool,
+    /// Pair the conversation runs on; `None` for a card that follows the default pair of the project.
+    #[serde(default, deserialize_with = "valid_pair")]
+    pub pair: Option<ConversationPair>,
 }
 
 /// The open cards in the order they are shown, plus the one in view.
@@ -52,6 +56,21 @@ pub fn write_open_cards(data_dir: &Path, cards: &OpenCards) -> anyhow::Result<()
     speedwave_fs::write_restricted_file_atomic(&open_cards_path(data_dir), &text)
 }
 
+fn valid_pair<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ConversationPair>, D::Error> {
+    let stored = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let pair = stored.map(|value| {
+        serde_json::from_value::<ConversationPair>(value)
+            .ok()
+            .filter(ConversationPair::is_well_formed)
+    });
+    if pair == Some(None) {
+        log::warn!("dropped the invalid pair of an open card");
+    }
+    Ok(pair.flatten())
+}
+
 fn open_cards_path(data_dir: &Path) -> PathBuf {
     data_dir.join(OPEN_CARDS_FILE)
 }
@@ -70,6 +89,7 @@ mod tests {
             project: "acme".to_string(),
             session_id: session.map(str::to_string),
             turn_in_progress: turn,
+            pair: None,
         }
     }
 
@@ -96,6 +116,54 @@ mod tests {
         write_open_cards(dir.path(), &saved).unwrap();
 
         assert_eq!(read_open_cards(dir.path()), saved);
+    }
+
+    fn read_with_pair(pair: &str) -> OpenCards {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(OPEN_CARDS_FILE),
+            format!(r#"{{"cards":[{{"card_id":"a","project":"p","pair":{pair}}}]}}"#),
+        )
+        .unwrap();
+        read_open_cards(dir.path())
+    }
+
+    #[test]
+    fn a_card_comes_back_with_the_pair_of_its_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let pair: ConversationPair = serde_json::from_str(
+            r#"{"harness":"claude-code","model":"vendor/x","configuration_id":"openrouter","context_tokens":8192}"#,
+        )
+        .unwrap();
+        let saved = OpenCards {
+            cards: vec![OpenCard {
+                pair: Some(pair),
+                ..card_for("a", "p")
+            }],
+            active_card_id: None,
+        };
+
+        write_open_cards(dir.path(), &saved).unwrap();
+
+        assert_eq!(read_open_cards(dir.path()), saved);
+    }
+
+    #[test]
+    fn an_invalid_pair_is_dropped_and_its_card_stays() {
+        for pair in [
+            "null",
+            "7",
+            r#"{"harness":"claude-code"}"#,
+            r#"{"harness":"","configuration_id":"openrouter"}"#,
+            r#"{"harness":"claude-code","configuration_id":"openrouter","model":"--flag"}"#,
+            r#"{"harness":"claude-code","configuration_id":"openrouter","context_tokens":-1}"#,
+        ] {
+            assert_eq!(
+                read_with_pair(pair).cards,
+                vec![card_for("a", "p")],
+                "{pair}"
+            );
+        }
     }
 
     #[test]
