@@ -14,7 +14,6 @@ function pendingWith(id: string, lastError: string | null = null): PendingChange
     plan: {
       id,
       stack_running: true,
-      provider_pending: false,
       note: null,
       services: [{ service: 'proxy', restart_needed: { reason: 'changed: model' } }],
       changes: [{ service: 'proxy', input: 'model' }],

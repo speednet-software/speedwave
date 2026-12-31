@@ -10,7 +10,6 @@ function pending(overrides: Partial<PendingChanges['plan']> = {}, lastError: str
     plan: {
       id: 'plan-1',
       stack_running: true,
-      provider_pending: false,
       note: null,
       services: [
         { service: 'proxy', restart_needed: { reason: 'changed: model' } },

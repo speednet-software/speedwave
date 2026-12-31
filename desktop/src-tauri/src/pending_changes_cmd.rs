@@ -322,7 +322,6 @@ mod tests {
             note: None,
             services: vec![service.clone()],
             changes: vec![change.clone()],
-            provider_pending: false,
         };
         let pending = PendingChanges {
             plan: plan.clone(),

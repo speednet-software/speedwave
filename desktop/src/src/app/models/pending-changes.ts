@@ -17,7 +17,6 @@ export interface PendingPlan {
   note: string | null;
   services: ServicePlan[];
   changes: PlanChange[];
-  provider_pending: boolean;
 }
 
 /** Pending plan and the last failed apply. */

@@ -73,7 +73,7 @@ pub(crate) use plugins::ApplyPluginsCtx;
 pub(crate) use tokens::resolve_tokens_dir_in;
 pub(crate) use tokens::LLM_TOKEN_SERVICE;
 
-pub(crate) use fingerprint::{is_claude_provider_input, is_host_address_input, Fingerprints};
+pub(crate) use fingerprint::{is_host_address_input, Fingerprints};
 pub(crate) use workers::apply_integrations_filter;
 pub use workers::{worker_os_url_state, RenderedUrlState};
 
