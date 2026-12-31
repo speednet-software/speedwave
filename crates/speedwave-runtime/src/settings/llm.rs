@@ -2,7 +2,7 @@ use std::path::Path;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use speedwave_llm_config::{
     migrate_providers, validate, validate_default, Configuration, DefaultPair, EnabledHarnesses,
     Kind, LegacyActive, LegacyProvider,
@@ -18,6 +18,9 @@ use crate::config::{
 const CLAUDE_CODE_HARNESS: &str = "claude-code";
 
 const LLM_SETTINGS_VERSION: u32 = 1;
+
+const TRANSLATED_LEGACY_FIELDS: [&str; 4] =
+    ["schema_version", "proxy_enabled", "providers", "active"];
 
 /// The LLM configurations of a project and the default pair new chats start with.
 #[derive(Serialize, Clone, Debug, PartialEq, JsonSchema)]
@@ -277,6 +280,21 @@ pub(super) fn lift_legacy_settings(settings: &mut ProjectSettings, data_dir: &Pa
     }
 }
 
+pub(super) fn managed_llm_lifted(mut projects: Value) -> Result<Value, String> {
+    let legacy = take_legacy_llm(&mut projects);
+    let section_exists = has_section(&projects);
+    match (legacy, section_exists) {
+        (None, _) => Ok(projects),
+        (Some(_), true) => Err(
+            "projects.claude.llm and projects.llm are both set, keep only projects.llm".to_string(),
+        ),
+        (Some(legacy), false) => managed_section_of(&legacy).map(|section| {
+            projects["llm"] = section;
+            projects
+        }),
+    }
+}
+
 fn take_legacy_llm(value: &mut Value) -> Option<Value> {
     value
         .get_mut("claude")
@@ -287,6 +305,52 @@ fn take_legacy_llm(value: &mut Value) -> Option<Value> {
 
 fn has_section(value: &Value) -> bool {
     value.get("llm").is_some_and(|section| !section.is_null())
+}
+
+fn managed_section_of(legacy: &Value) -> Result<Value, String> {
+    let set = |field: &str| legacy.get(field).is_some_and(|value| !value.is_null());
+    let untranslated = legacy
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, value)| !value.is_null())
+        .map(|(field, _)| field.as_str())
+        .find(|field| !TRANSLATED_LEGACY_FIELDS.contains(field));
+    if let Some(field) = untranslated {
+        return Err(format!(
+            "projects.claude.llm.{field} has no equivalent in projects.llm, set projects.llm instead"
+        ));
+    }
+    let config: LlmConfig = serde_json::from_value(legacy.clone()).map_err(|e| e.to_string())?;
+    let migrated = LlmSettings::from_config(&config);
+    migrated.check()?;
+    if set("providers") && config.active.is_some() && migrated.default.is_none() {
+        return Err(
+            "projects.claude.llm.active names a provider that projects.claude.llm.providers does not list"
+                .to_string(),
+        );
+    }
+    let default = config.active.as_ref().map(|active| {
+        migrated.default.clone().unwrap_or_else(|| DefaultPair {
+            harness: CLAUDE_CODE_HARNESS.to_string(),
+            model: active.model.clone(),
+            configuration_id: active.provider_id.clone(),
+        })
+    });
+    let fields = [
+        (
+            "configurations",
+            set("providers").then(|| json!(migrated.configurations)),
+        ),
+        ("default", default.map(|pair| json!(pair))),
+        ("proxy_enabled", config.proxy_enabled.map(Value::Bool)),
+    ];
+    Ok(Value::Object(
+        fields
+            .into_iter()
+            .filter_map(|(field, value)| value.map(|value| (field.to_string(), value)))
+            .collect(),
+    ))
 }
 
 fn legacy_provider_of(entry: &LlmProviderEntry) -> LegacyProvider {

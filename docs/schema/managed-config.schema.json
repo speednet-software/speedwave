@@ -93,6 +93,18 @@
             "null"
           ]
         },
+        "llm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LlmConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "LLM configuration of an older release.",
+          "writeOnly": true
+        },
         "settings": {
           "description": "Patch merged into `~/.claude/settings.json`."
         }

@@ -8,9 +8,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use super::error::SettingsError;
+use super::llm;
 use super::schema::{machine_settings_schema, managed_config_schema};
 use super::types::{Limits, ProjectSettings};
-use crate::config::{ClaudeOverrides, ManagedTelemetryConfig, SelectedIde, UiPrefsConfig};
+use crate::config::{ManagedTelemetryConfig, SelectedIde, UiPrefsConfig};
 
 const KNOWN_KEYS: [&str; 3] = ["machine", "projects", "limits"];
 const READ_ONLY_FIELD: &str = "read_only";
@@ -132,7 +133,11 @@ fn parse(
         .machine
         .map(|machine| serde_json::to_value(machine).map_err(|e| SettingsError::invalid(file, e)))
         .transpose()?;
-    let projects = typed.projects.map(|layer| layer.value);
+    let projects = typed
+        .projects
+        .map(|layer| llm::managed_llm_lifted(layer.value))
+        .transpose()
+        .map_err(|reason| SettingsError::invalid(file, reason))?;
     check_known_fields(projects.as_ref(), file)?;
     check_read_only_forces_on(projects.as_ref(), file)?;
     let limits = typed.limits.unwrap_or_default();
@@ -261,13 +266,6 @@ fn managed_projects_schema(generator: &mut SchemaGenerator) -> Schema {
         }
     }
     definitions.remove(SelectedIde::schema_name().as_ref());
-    let legacy_llm = definitions
-        .get_mut(ClaudeOverrides::schema_name().as_ref())
-        .and_then(|definition| definition.get_mut("properties"))
-        .and_then(Value::as_object_mut);
-    if let Some(properties) = legacy_llm {
-        properties.remove("llm");
-    }
     schema
 }
 
@@ -419,14 +417,111 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_old_llm_field_under_claude_is_refused_so_a_pin_there_cannot_go_unenforced() {
-        let message = parsed(r#"{"projects": {"claude": {"llm": {"proxy_enabled": true}}}}"#)
-            .unwrap_err()
-            .to_string();
+    fn project_dir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        super::super::register_project_in(dir.path(), "acme", "/tmp/acme").unwrap();
+        dir
+    }
 
-        assert!(message.contains("claude.llm"), "{message}");
-        assert!(message.contains("managed-config.json"), "{message}");
+    fn organization(text: &str) -> Managed {
+        parsed(text).unwrap().0
+    }
+
+    #[test]
+    fn a_proxy_pin_at_the_old_llm_path_binds_the_llm_section_of_a_project() {
+        let dir = project_dir();
+        super::super::update_with(dir.path(), &Managed::default(), "acme", |s| {
+            s.set_llm_view(&crate::config::LlmConfig {
+                proxy_enabled: Some(false),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+        let org = organization(r#"{"projects": {"claude": {"llm": {"proxy_enabled": true}}}}"#);
+
+        let loaded = super::super::load_with(dir.path(), &org, "acme").unwrap();
+        let turned_off = super::super::update_with(dir.path(), &org, "acme", |s| {
+            s.edit_llm_view(|view| view.proxy_enabled = Some(false));
+        });
+
+        assert_eq!(
+            loaded.settings.llm_view().unwrap().proxy_enabled,
+            Some(true)
+        );
+        assert!(loaded.locks.is_locked("llm.proxy_enabled"));
+        assert!(matches!(turned_off, Err(SettingsError::Locked { .. })));
+    }
+
+    #[test]
+    fn providers_and_the_active_one_at_the_old_path_become_the_configurations_and_the_default_pair()
+    {
+        let dir = project_dir();
+        let org = organization(
+            r#"{"projects": {"claude": {"llm": {
+                "providers": [{"id": "openrouter", "kind": "open_router", "model": "vendor/x"}],
+                "active": {"provider_id": "openrouter"}}}}}"#,
+        );
+
+        let loaded = super::super::load_with(dir.path(), &org, "acme").unwrap();
+
+        let section = serde_json::to_value(loaded.settings.llm.unwrap()).unwrap();
+        assert_eq!(
+            section.pointer("/configurations/0/id"),
+            Some(&json!("openrouter"))
+        );
+        assert_eq!(
+            section.pointer("/configurations/0/kind"),
+            Some(&json!("open_router"))
+        );
+        assert_eq!(
+            section.pointer("/default"),
+            Some(&json!({
+                "harness": "claude-code",
+                "model": "vendor/x",
+                "configuration_id": "openrouter"
+            }))
+        );
+        assert!(loaded.locks.is_locked("llm.configurations"));
+    }
+
+    #[test]
+    fn an_active_provider_alone_at_the_old_path_pins_the_default_pair() {
+        let org = organization(
+            r#"{"projects": {"claude": {"llm": {"active": {"provider_id": "anthropic"}}}}}"#,
+        );
+
+        assert_eq!(
+            org.projects,
+            Some(json!({"claude": {}, "llm": {"default": {
+                "harness": "claude-code",
+                "configuration_id": "anthropic"
+            }}}))
+        );
+    }
+
+    #[test]
+    fn an_old_llm_pin_that_cannot_be_translated_is_refused_with_its_reason() {
+        for (text, reason) in [
+            (
+                r#"{"projects": {"claude": {"llm": {"provider": "local"}}}}"#,
+                "projects.claude.llm.provider has no equivalent",
+            ),
+            (
+                r#"{"projects": {"claude": {"llm": {"proxy_enabled": true}}, "llm": {"proxy_enabled": false}}}"#,
+                "both set",
+            ),
+            (
+                r#"{"projects": {"claude": {"llm": {
+                    "providers": [{"id": "local", "kind": "local"}],
+                    "active": {"provider_id": "gone"}}}}}"#,
+                "does not list",
+            ),
+        ] {
+            let message = parsed(text).unwrap_err().to_string();
+
+            assert!(message.contains(reason), "{text}: {message}");
+            assert!(message.contains("managed-config.json"), "{text}: {message}");
+        }
     }
 
     #[test]
