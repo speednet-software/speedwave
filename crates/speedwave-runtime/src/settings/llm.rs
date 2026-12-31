@@ -7,6 +7,7 @@ use speedwave_llm_config::{
     migrate_providers, validate, validate_default, Configuration, DefaultPair, Kind, LegacyActive,
     LegacyProvider,
 };
+use speedwave_secret_store::{secret_exists_in, SecretName};
 
 use super::types::ProjectSettings;
 use crate::config::{
@@ -105,6 +106,25 @@ impl LlmSettings {
                 }
             }
         }
+    }
+
+    /// The configurations of the kinds the single-provider view cannot hold, with their key flags read from the store.
+    pub(crate) fn responses_configurations_in(
+        &self,
+        data_dir: &Path,
+        project: &str,
+    ) -> Vec<Configuration> {
+        self.configurations
+            .iter()
+            .filter(|c| provider_kind_of(c.kind).is_none())
+            .cloned()
+            .map(|mut configuration| {
+                if let Ok(name) = SecretName::llm_provider_key(project, &configuration.id) {
+                    configuration.has_api_key = secret_exists_in(data_dir, &name);
+                }
+                configuration
+            })
+            .collect()
     }
 
     /// Drops every configuration an organization gateway policy hides.

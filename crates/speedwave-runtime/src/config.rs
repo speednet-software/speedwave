@@ -1678,6 +1678,7 @@ pub struct ResolvedClaudeConfig {
     /// Composed access policy.
     pub access: speedwave_access_policy::AccessPolicy,
     pub(crate) llm_egress: Option<crate::llm_egress::LlmEgress>,
+    pub(crate) responses_configurations: Vec<speedwave_llm_config::Configuration>,
 }
 
 impl Default for ResolvedClaudeConfig {
@@ -1692,6 +1693,7 @@ impl Default for ResolvedClaudeConfig {
             git_repositories: GitRepositoryLists::default(),
             access: speedwave_access_policy::AccessPolicy::default(),
             llm_egress: None,
+            responses_configurations: Vec::new(),
         }
     }
 }
@@ -1891,6 +1893,16 @@ fn resolve_from(
                 .unwrap_or_default(),
         });
 
+    let responses_configurations = if limits.restricts_llm_to_anthropic() {
+        Vec::new()
+    } else {
+        settings
+            .llm
+            .as_ref()
+            .map(|section| section.responses_configurations_in(data_dir, project))
+            .unwrap_or_default()
+    };
+
     let claude = ResolvedClaudeConfig {
         env,
         flags,
@@ -1901,6 +1913,7 @@ fn resolve_from(
         git_repositories,
         access,
         llm_egress: limits.llm_egress.clone(),
+        responses_configurations,
     };
     Ok((claude, integrations))
 }

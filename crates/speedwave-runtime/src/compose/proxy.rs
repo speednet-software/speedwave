@@ -6,6 +6,7 @@ use crate::git_allowlist::{enforced_entries, forge_host_in, GitForgeService, Git
 use crate::llm_egress::LlmEgress;
 use serde::Serialize;
 use speedwave_access_policy::{AccessMode, AccessPolicy};
+use speedwave_llm_config::{Configuration, HarnessDescription, Kind};
 use speedwave_secret_store::{SecretName, SecretStore};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,9 +30,17 @@ struct RenderRoute {
     provider_id: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     headers: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<&'static str>,
 }
 
 const NATIVE_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
+
+const CHATGPT_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
+
+const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+
+const RESPONSES_FORMAT: &str = "responses";
 
 struct AnthropicEndpoint {
     base_url: String,
@@ -65,6 +74,11 @@ struct RenderConfig<'a> {
 /// In-network proxy URL every session points `ANTHROPIC_BASE_URL` at; routing
 /// is by the request body's model prefix, not the URL path.
 pub const PROXY_BASE_URL: &str = "http://proxy:4000";
+
+/// The base URL a harness gets for the Responses route of `configuration_id`; it appends `/responses`.
+pub fn responses_base_url(configuration_id: &str) -> String {
+    format!("{PROXY_BASE_URL}/r/{configuration_id}/v1")
+}
 
 const GIT_TOKENS_MOUNT_ROOT: &str = "/git-tokens";
 
@@ -147,6 +161,7 @@ pub(super) fn project_proxy_config_in(
         data_dir,
         project,
         &resolved_config.llm,
+        &resolved_config.responses_configurations,
         resolved_config.pii_ner_enabled,
         &git_forges,
         resolved_config.llm_egress.as_ref(),
@@ -268,6 +283,7 @@ fn render_proxy_config_in(
     data_dir: &Path,
     project: &str,
     llm: &LlmConfig,
+    responses: &[Configuration],
     pii_ner_enabled: bool,
     git_forges: &[GitForge],
     egress: Option<&LlmEgress>,
@@ -276,10 +292,12 @@ fn render_proxy_config_in(
     let ner = super::pii_ner::ner_config_in(data_dir, pii_ner_enabled)?;
     let content = render_proxy_config_full(
         llm,
+        responses,
         ner.as_ref(),
         git_forges,
         AnthropicEndpoint::of(egress, project),
         crate::harness::claude_code(),
+        &crate::harness::registered_descriptions(),
     );
     Ok(RenderedProxyConfig {
         content,
@@ -289,16 +307,18 @@ fn render_proxy_config_in(
 
 fn render_proxy_config_full(
     llm: &LlmConfig,
+    responses: &[Configuration],
     ner: Option<&super::pii_ner::NerRenderConfig>,
     git_forges: &[GitForge],
     anthropic: AnthropicEndpoint,
     harness: &crate::harness::HarnessPlugin,
+    harnesses: &[HarnessDescription],
 ) -> String {
     let speaks_anthropic = harness
         .manifest()
         .wire_formats
         .contains(&speedwave_llm_config::WireFormat::AnthropicMessages);
-    let routes = if llm.is_unconfigured() {
+    let mut routes = if llm.is_unconfigured() {
         Vec::new()
     } else if speaks_anthropic {
         harness_routes(llm, anthropic, harness)
@@ -309,6 +329,7 @@ fn render_proxy_config_full(
         );
         Vec::new()
     };
+    routes.extend(responses_routes(responses, harnesses));
     serialize_proxy_config(routes, ner, git_forges)
 }
 
@@ -332,6 +353,7 @@ fn harness_routes(
             provider_kind: anthropic_kind,
             provider_id: "anthropic".into(),
             headers: anthropic.headers,
+            format: None,
         });
     }
 
@@ -353,6 +375,7 @@ fn provider_route(entry: &LlmProviderEntry) -> Option<RenderRoute> {
                 provider_kind: "openrouter",
                 provider_id: entry.id.clone(),
                 headers: BTreeMap::new(),
+                format: None,
             }),
             LlmProviderKind::Local => local_route(entry),
         }
@@ -390,6 +413,7 @@ fn checked_local_route(entry: &LlmProviderEntry, base_url: String) -> Option<Ren
                 provider_kind: "local",
                 provider_id: entry.id.clone(),
                 headers: BTreeMap::new(),
+                format: None,
             })
         }
         Err(e) => {
@@ -400,6 +424,46 @@ fn checked_local_route(entry: &LlmProviderEntry, base_url: String) -> Option<Ren
             None
         }
     }
+}
+
+fn responses_routes(
+    configurations: &[Configuration],
+    harnesses: &[HarnessDescription],
+) -> Vec<RenderRoute> {
+    configurations
+        .iter()
+        .filter(|configuration| harnesses.iter().any(|h| h.accepts(configuration.kind)))
+        .filter(|configuration| crate::plugin::is_valid_slug(&configuration.id))
+        .filter_map(responses_route)
+        .collect()
+}
+
+fn responses_route(configuration: &Configuration) -> Option<RenderRoute> {
+    let target = match configuration.kind {
+        Kind::ChatgptSubscription => Some((
+            CHATGPT_CODEX_BASE_URL,
+            RouteAuth::Bare("passthrough"),
+            "openai_chatgpt",
+        )),
+        Kind::OpenAiApiKey if configuration.has_api_key => Some((
+            OPENAI_BASE_URL,
+            RouteAuth::Swap {
+                swap_env: spw_key_env_name(&configuration.id),
+                scheme: "bearer",
+            },
+            "openai_api_key",
+        )),
+        _ => None,
+    };
+    target.map(|(base_url, auth, provider_kind)| RenderRoute {
+        prefix: configuration.id.clone(),
+        base_url: base_url.into(),
+        auth,
+        provider_kind,
+        provider_id: configuration.id.clone(),
+        headers: BTreeMap::new(),
+        format: Some(RESPONSES_FORMAT),
+    })
 }
 
 fn serialize_proxy_config(
@@ -440,20 +504,24 @@ mod tests {
     fn render_full_mix(forges: &[GitForge], endpoint: AnthropicEndpoint) -> String {
         render_proxy_config_full(
             &full_provider_mix(),
+            &[],
             None,
             forges,
             endpoint,
             crate::harness::claude_code(),
+            &crate::harness::registered_descriptions(),
         )
     }
 
     fn render_proxy_config(llm: &LlmConfig) -> String {
         render_proxy_config_full(
             llm,
+            &[],
             None,
             &[],
             AnthropicEndpoint::of(None, "proj"),
             crate::harness::claude_code(),
+            &crate::harness::registered_descriptions(),
         )
     }
 
@@ -466,10 +534,12 @@ mod tests {
 
         let rendered = render_proxy_config_full(
             &full_provider_mix(),
+            &[],
             None,
             &[],
             AnthropicEndpoint::of(None, "proj"),
             &impostor,
+            &[],
         );
 
         let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
@@ -492,10 +562,12 @@ mod tests {
 
         let rendered = render_proxy_config_full(
             &full_provider_mix(),
+            &[],
             None,
             &[],
             AnthropicEndpoint::of(None, "proj"),
             &silent,
+            &[],
         );
 
         let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
@@ -509,6 +581,172 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
         assert_eq!(parsed["routes"][0]["prefix"], "anthropic");
         assert_eq!(parsed["routes"][0]["auth"], "passthrough");
+    }
+
+    fn codex_description(trusted: bool) -> HarnessDescription {
+        HarnessDescription {
+            slug: "codex".into(),
+            accepted_access: vec![
+                speedwave_llm_config::AccessClass::ProducerSubscription,
+                speedwave_llm_config::AccessClass::ApiKey,
+            ],
+            accepted_wire_formats: vec![speedwave_llm_config::WireFormat::OpenAiResponses],
+            preinstalled_trusted: trusted,
+            experimental: true,
+        }
+    }
+
+    fn openai_configurations() -> Vec<Configuration> {
+        vec![
+            Configuration::new("chatgpt", Kind::ChatgptSubscription),
+            Configuration {
+                has_api_key: true,
+                ..Configuration::new("openai", Kind::OpenAiApiKey)
+            },
+        ]
+    }
+
+    fn render_responses(
+        configurations: &[Configuration],
+        harnesses: &[HarnessDescription],
+    ) -> String {
+        render_proxy_config_full(
+            &LlmConfig::default(),
+            configurations,
+            None,
+            &[],
+            AnthropicEndpoint::of(None, "proj"),
+            crate::harness::claude_code(),
+            harnesses,
+        )
+    }
+
+    fn route_of(rendered: &str, prefix: &str) -> Option<serde_json::Value> {
+        let parsed: serde_json::Value = serde_json::from_str(rendered).unwrap();
+        parsed["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|route| route["prefix"] == prefix)
+            .cloned()
+    }
+
+    #[test]
+    fn a_trusted_codex_gets_the_chatgpt_route_that_forwards_the_client_headers() {
+        let rendered = render_responses(&openai_configurations(), &[codex_description(true)]);
+
+        let route = route_of(&rendered, "chatgpt").expect("a chatgpt route");
+        assert_eq!(route["format"], "responses");
+        assert_eq!(route["auth"], "passthrough");
+        assert_eq!(route["base_url"], "https://chatgpt.com/backend-api/codex");
+        assert_eq!(route["provider_kind"], "openai_chatgpt");
+        assert_eq!(route["provider_id"], "chatgpt");
+        assert!(route.get("headers").is_none(), "{rendered}");
+    }
+
+    #[test]
+    fn a_harness_that_is_not_the_trusted_codex_gets_no_chatgpt_route() {
+        let rendered = render_responses(&openai_configurations(), &[codex_description(false)]);
+
+        assert!(route_of(&rendered, "chatgpt").is_none(), "{rendered}");
+        assert!(!rendered.contains("passthrough"), "{rendered}");
+        assert!(route_of(&rendered, "openai").is_some(), "{rendered}");
+    }
+
+    #[test]
+    fn a_plugin_declaring_the_codex_slug_from_another_image_gets_no_chatgpt_route() {
+        let mut manifest = crate::harness::claude_code().manifest().clone();
+        manifest.slug = "codex".into();
+        manifest.wire_formats = vec![speedwave_llm_config::WireFormat::OpenAiResponses];
+        let impostor = crate::harness::test_support::plugin(manifest, "speedwave-harness-codex");
+
+        let rendered = render_responses(&openai_configurations(), &[impostor.description()]);
+
+        assert!(route_of(&rendered, "chatgpt").is_none(), "{rendered}");
+    }
+
+    #[test]
+    fn without_a_harness_that_speaks_responses_no_openai_route_is_rendered() {
+        let rendered = render_responses(
+            &openai_configurations(),
+            &crate::harness::registered_descriptions(),
+        );
+
+        assert_eq!(route_of(&rendered, "chatgpt"), None);
+        assert_eq!(route_of(&rendered, "openai"), None);
+    }
+
+    #[test]
+    fn the_openai_key_route_swaps_in_the_key_from_tokens() {
+        let rendered = render_responses(&openai_configurations(), &[codex_description(true)]);
+
+        let route = route_of(&rendered, "openai").expect("an openai route");
+        assert_eq!(route["format"], "responses");
+        assert_eq!(route["auth"]["swap_env"], "SPW_KEY_OPENAI");
+        assert_eq!(route["auth"]["scheme"], "bearer");
+        assert_eq!(route["base_url"], "https://api.openai.com/v1");
+        assert_eq!(route["provider_kind"], "openai_api_key");
+    }
+
+    #[test]
+    fn an_openai_configuration_without_a_stored_key_gets_no_route() {
+        let configurations = [Configuration::new("openai", Kind::OpenAiApiKey)];
+
+        let rendered = render_responses(&configurations, &[codex_description(true)]);
+
+        assert_eq!(route_of(&rendered, "openai"), None);
+    }
+
+    #[test]
+    fn the_responses_routes_carry_no_key_values_or_canonical_names() {
+        let rendered = render_responses(&openai_configurations(), &[codex_description(true)]);
+
+        assert!(!rendered.contains("sk-"), "{rendered}");
+        assert!(!rendered.contains("OPENAI_API_KEY"), "{rendered}");
+        assert!(!rendered.contains("CODEX_API_KEY"), "{rendered}");
+        assert!(!rendered.contains("chatgpt-account-id"), "{rendered}");
+    }
+
+    #[test]
+    fn a_configuration_id_that_is_not_a_slug_gets_no_route() {
+        let configurations = [Configuration::new("../x", Kind::ChatgptSubscription)];
+
+        let rendered = render_responses(&configurations, &[codex_description(true)]);
+
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&rendered).unwrap()["routes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn the_anthropic_routes_do_not_change_beside_the_responses_routes() {
+        let anthropic_only = render_proxy_config(&full_provider_mix());
+        let with_openai = render_proxy_config_full(
+            &full_provider_mix(),
+            &openai_configurations(),
+            None,
+            &[],
+            AnthropicEndpoint::of(None, "proj"),
+            crate::harness::claude_code(),
+            &[codex_description(true)],
+        );
+
+        assert!(
+            with_openai.starts_with(anthropic_only.trim_end_matches("]}")),
+            "{with_openai}"
+        );
+    }
+
+    #[test]
+    fn a_harness_reaches_a_responses_route_by_its_path_segment() {
+        assert_eq!(
+            responses_base_url("chatgpt"),
+            "http://proxy:4000/r/chatgpt/v1"
+        );
     }
 
     #[test]
@@ -593,7 +831,7 @@ mod tests {
     }
 
     fn rendered_content(dir: &Path, llm: &LlmConfig, forges: &[GitForge]) -> String {
-        render_proxy_config_in(dir, "proj", llm, false, forges, None)
+        render_proxy_config_in(dir, "proj", llm, &[], false, forges, None)
             .unwrap()
             .content
     }
@@ -635,6 +873,7 @@ mod tests {
             dir.path(),
             "../evil",
             &full_provider_mix(),
+            &[],
             false,
             &[],
             None,
@@ -646,8 +885,15 @@ mod tests {
     #[test]
     fn render_proxy_config_refuses_an_enabled_project_while_no_detector_was_ever_started() {
         let dir = tempfile::tempdir().unwrap();
-        let result =
-            render_proxy_config_in(dir.path(), "proj", &full_provider_mix(), true, &[], None);
+        let result = render_proxy_config_in(
+            dir.path(),
+            "proj",
+            &full_provider_mix(),
+            &[],
+            true,
+            &[],
+            None,
+        );
         assert!(result.is_err());
     }
 
@@ -663,7 +909,8 @@ mod tests {
             "ner-tok".into(),
         );
         lock::write(&dir.path().join(crate::consts::PII_NER_LOCK_FILE), &lock).unwrap();
-        let rendered = render_proxy_config_in(dir.path(), "proj", &cfg, true, &[], None).unwrap();
+        let rendered =
+            render_proxy_config_in(dir.path(), "proj", &cfg, &[], true, &[], None).unwrap();
         let doc: serde_json::Value = serde_json::from_str(&rendered.content).unwrap();
         assert_eq!(doc["ner"]["token"], "ner-tok");
         assert_eq!(doc["ner"]["min_confidence"], 0.6);
@@ -686,9 +933,16 @@ mod tests {
         let dead_pid = u32::MAX - 7;
         let lock = LockFile::new(LockService::PiiNer, dead_pid, 50445, "ner-tok".into());
         lock::write(&dir.path().join(crate::consts::PII_NER_LOCK_FILE), &lock).unwrap();
-        let rendered =
-            render_proxy_config_in(dir.path(), "proj", &full_provider_mix(), true, &[], None)
-                .unwrap();
+        let rendered = render_proxy_config_in(
+            dir.path(),
+            "proj",
+            &full_provider_mix(),
+            &[],
+            true,
+            &[],
+            None,
+        )
+        .unwrap();
         let doc: serde_json::Value = serde_json::from_str(&rendered.content).unwrap();
         assert!(doc["ner"]["url"].as_str().unwrap().ends_with(":50445"));
     }
@@ -706,7 +960,8 @@ mod tests {
         );
         lock::write(&dir.path().join(crate::consts::PII_NER_LOCK_FILE), &lock).unwrap();
 
-        let rendered = render_proxy_config_in(dir.path(), "proj", &cfg, false, &[], None).unwrap();
+        let rendered =
+            render_proxy_config_in(dir.path(), "proj", &cfg, &[], false, &[], None).unwrap();
         assert!(!rendered.content.contains(r#""ner":"#));
         assert_eq!(
             rendered.ner_url, None,
@@ -720,10 +975,12 @@ mod tests {
         let ner = super::super::pii_ner::ner_render_config(&live);
         let rendered = render_proxy_config_full(
             &full_provider_mix(),
+            &[],
             Some(&ner),
             &[],
             AnthropicEndpoint::of(None, "proj"),
             crate::harness::claude_code(),
+            &crate::harness::registered_descriptions(),
         );
         let tail = r#"],"ner":{"url":"http://host.docker.internal:50555","token":"t","min_confidence":0.6,"labels":["#;
         assert!(rendered.contains(tail), "{rendered}");

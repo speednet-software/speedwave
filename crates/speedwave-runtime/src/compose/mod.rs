@@ -28,7 +28,9 @@ mod workers;
 pub use prepare::prepare_ide_lock_dir;
 pub(crate) use prepare::{ide_lock_dir, ide_lock_root};
 pub(crate) use proxy::enabled_git_forge_kinds_in;
-pub use proxy::{remove_llm_provider_key_in, write_llm_provider_key_in, PROXY_BASE_URL};
+pub use proxy::{
+    remove_llm_provider_key_in, responses_base_url, write_llm_provider_key_in, PROXY_BASE_URL,
+};
 
 pub(crate) use pii_ner::{live_service_in as live_pii_ner_service_in, rendered_ner_address_in};
 pub use pii_ner::{
@@ -3017,6 +3019,95 @@ services:
                 .map(|v| format!("{}", v))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn a_render_with_openai_configurations_gives_the_harness_container_no_key_and_passes_the_gate()
+    {
+        use speedwave_llm_config::{Configuration, Kind};
+        let data_dir = tempfile::tempdir().unwrap();
+        let config = ResolvedClaudeConfig {
+            env: crate::defaults::base_env(),
+            flags: default_flags(),
+            responses_configurations: vec![
+                Configuration::new("chatgpt", Kind::ChatgptSubscription),
+                Configuration {
+                    has_api_key: true,
+                    ..Configuration::new("openai", Kind::OpenAiApiKey)
+                },
+            ],
+            ..Default::default()
+        };
+        let yaml = render_compose_isolated(
+            data_dir.path(),
+            "test-project",
+            tmp_project_dir(),
+            &config,
+            &ResolvedIntegrationsConfig::default(),
+            None,
+            &HostBridgesInfo::default(),
+        )
+        .unwrap();
+        let violations = SecurityCheck::run_with_data_dir(
+            &yaml,
+            "test-project",
+            &[],
+            &SecurityExpectedPaths::from_raw(tmp_project_dir()),
+            data_dir.path(),
+        );
+        assert!(
+            violations.is_empty(),
+            "{:?}",
+            violations
+                .iter()
+                .map(|v| format!("{v}"))
+                .collect::<Vec<_>>()
+        );
+        assert!(!yaml.contains("SPW_KEY_OPENAI"), "{yaml}");
+        assert!(!yaml.contains("OPENAI_API_KEY"), "{yaml}");
+    }
+
+    #[test]
+    fn test_security_check_flags_an_openai_key_on_the_harness_container() {
+        let data_dir = tempfile::tempdir().unwrap();
+        for key in [
+            "SPW_KEY_OPENAI=sk-x",
+            "CODEX_API_KEY=sk-x",
+            "OPENAI_API_KEY=sk-x",
+        ] {
+            let yaml = format!(
+                r#"
+version: "3"
+services:
+  claude:
+    image: speedwave-claude:latest
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=512m
+    environment:
+      - {key}
+"#
+            );
+            let violations = SecurityCheck::run_with_data_dir(
+                &yaml,
+                "test",
+                &[],
+                &test_expected_paths(),
+                data_dir.path(),
+            );
+            assert!(
+                violations.iter().any(|v| matches!(
+                    v.rule,
+                    SecurityRule::NoTokensClaude | SecurityRule::NoExternalLlmKeysClaude
+                )),
+                "must flag {key} on the harness container"
+            );
+        }
     }
 
     #[test]
