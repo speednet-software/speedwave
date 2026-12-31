@@ -253,6 +253,11 @@ impl Pairs {
         }
     }
 
+    /// The first pair of `harness`: its first compatible configuration with that configuration's first model.
+    pub fn first_of(&self, harness: &str) -> Result<&Pair, ResolveError> {
+        self.of_harness(harness).map(|pairs| pairs[0])
+    }
+
     fn of_harness(&self, harness: &str) -> Result<Vec<&Pair>, ResolveError> {
         let known = self.harnesses.iter().any(|slug| slug == harness);
         let pairs: Vec<&Pair> = self
@@ -533,6 +538,37 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "none of the configurations of this project works with the harness 'codex'"
+        );
+    }
+
+    #[test]
+    fn a_harness_without_a_model_starts_on_its_first_compatible_configuration() {
+        let found = pairs(true);
+
+        let claude_code = found.first_of("claude-code").map(Pair::selector);
+        let codex = found.first_of("codex").map(Pair::selector);
+
+        assert_eq!(claude_code, Ok("opus@anthropic".to_string()));
+        assert_eq!(codex, Ok("gpt-5.5@chatgpt".to_string()));
+    }
+
+    #[test]
+    fn a_hidden_harness_has_no_first_pair() {
+        assert_eq!(
+            pairs(false).first_of("codex").map(Pair::selector),
+            Err(ResolveError::HarnessUnavailable("codex".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_harness_with_no_compatible_configuration_has_no_first_pair() {
+        let all = harnesses();
+        let only_anthropic = [Configuration::new("anthropic", Kind::AnthropicSubscription)];
+        let found = Pairs::of(&EnabledHarnesses::of(&all, true), &only_anthropic, offered);
+
+        assert_eq!(
+            found.first_of("codex").map(Pair::selector),
+            Err(ResolveError::NoCompatibleConfiguration("codex".to_string()))
         );
     }
 
