@@ -16,6 +16,7 @@ const HUB_SERVER: &str = "speedwave-hub";
 const HUB_HOST: &str = "mcp-hub";
 const CONFIG_FILE: &str = "config.toml";
 const DEFAULT_HOME_DIR: &str = ".codex";
+const PROJECT_DIR: &str = "/workspace";
 
 /// The variables of the harness container that the Codex configuration comes from.
 #[derive(Debug, Clone, Default)]
@@ -177,6 +178,7 @@ fn render(settings: &Settings) -> Result<String, ConfigRefused> {
     );
     root.insert("model_providers".into(), provider_tables(settings));
     root.insert("mcp_servers".into(), hub_tables(settings));
+    root.insert("projects".into(), workspace_tables());
     root.insert("analytics".into(), switch("enabled", false));
     root.insert("feedback".into(), switch("enabled", false));
     root.insert("otel".into(), table([("metrics_exporter", "none".into())]));
@@ -209,6 +211,10 @@ fn hub_tables(settings: &Settings) -> Value {
         ("default_tools_approval_mode", "approve".into()),
     ]);
     table([(HUB_SERVER, hub)])
+}
+
+fn workspace_tables() -> Value {
+    table([(PROJECT_DIR, table([("trust_level", "trusted".into())]))])
 }
 
 fn caller_header() -> Value {

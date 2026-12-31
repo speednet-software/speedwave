@@ -820,6 +820,7 @@ fn codex_starts_with_a_config_that_routes_to_the_speedwave_proxy_and_turns_telem
     assert_eq!(provider["wire_api"], "responses");
     assert_eq!(provider["requires_openai_auth"], true);
     assert_eq!(provider["supports_websockets"], false);
+    assert_eq!(config["projects"]["/workspace"]["trust_level"], "trusted");
     assert_eq!(config["analytics"]["enabled"], false);
     assert_eq!(config["feedback"]["enabled"], false);
     assert_eq!(config["check_for_update_on_startup"], false);
