@@ -92,7 +92,7 @@ pub fn pair_transcript_hash(t: &PairTranscript<'_>) -> Digest {
 
 /// Pairing key `K`.
 pub fn pairing_key(z: &SharedSecret, t_pair: &Digest) -> PairingKey {
-    PairingKey::from_bytes(*hkdf_sha256(
+    PairingKey::from_zeroizing(hkdf_sha256(
         z.as_bytes(),
         t_pair.as_bytes(),
         PAIRING_KEY_INFO,

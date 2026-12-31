@@ -80,7 +80,7 @@ pub fn pair_transcript_hash(t: &PairTranscript<'_>) -> Digest {
 
 /// Pairing key `K`.
 pub fn pairing_key(z: &SharedSecret, t_pair: &Digest) -> PairingKey {
-    PairingKey::from_bytes(*hkdf_sha256(
+    PairingKey::from_zeroizing(hkdf_sha256(
         z.as_bytes(),
         t_pair.as_bytes(),
         PAIRING_KEY_INFO,
@@ -140,12 +140,12 @@ pub fn session_keys(k: &PairingKey, z_e: &SharedSecret, t_auth: &Digest) -> Sess
     ikm[..32].copy_from_slice(k.as_bytes());
     ikm[32..].copy_from_slice(z_e.as_bytes());
     SessionKeys {
-        server_to_client: AeadKey::from_bytes(*hkdf_sha256(
+        server_to_client: AeadKey::from_zeroizing(hkdf_sha256(
             ikm.as_slice(),
             t_auth.as_bytes(),
             SESSION_S2C_INFO,
         )),
-        client_to_server: AeadKey::from_bytes(*hkdf_sha256(
+        client_to_server: AeadKey::from_zeroizing(hkdf_sha256(
             ikm.as_slice(),
             t_auth.as_bytes(),
             SESSION_C2S_INFO,

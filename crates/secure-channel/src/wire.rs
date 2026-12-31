@@ -74,6 +74,7 @@ where
 {
     T::deserialize(deserializer).map(Some)
 }
+
 /// Closed list of wire spellings.
 #[macro_export]
 macro_rules! wire_enum {

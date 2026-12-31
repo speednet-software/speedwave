@@ -9,6 +9,53 @@ use zeroize::Zeroizing;
 
 use crate::wire::{Digest, Nonce, PublicKey};
 
+macro_rules! secret_bytes {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        pub struct $name(Zeroizing<[u8; 32]>);
+
+        impl $name {
+            /// Wraps raw key bytes.
+            pub fn from_bytes(bytes: [u8; 32]) -> Self {
+                Self(Zeroizing::new(bytes))
+            }
+
+            /// Takes over key bytes that are already zeroized on drop.
+            pub fn from_zeroizing(bytes: Zeroizing<[u8; 32]>) -> Self {
+                Self(bytes)
+            }
+
+            /// The raw key bytes.
+            pub fn as_bytes(&self) -> &[u8; 32] {
+                &self.0
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(concat!(stringify!($name), "(..)"))
+            }
+        }
+    };
+}
+
+secret_bytes!(
+    /// ECDH shared x-coordinate `Z`.
+    SharedSecret
+);
+secret_bytes!(
+    /// Pairing key `K`.
+    PairingKey
+);
+secret_bytes!(
+    /// Direction MAC key.
+    DirectionKey
+);
+secret_bytes!(
+    /// AES-256-GCM key.
+    AeadKey
+);
+
 /// An invalid P-256 key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidKey;
@@ -123,66 +170,6 @@ impl EphemeralKeyPair {
     }
 }
 
-fn public_key_of(secret: &p256::SecretKey) -> PublicKey {
-    let point = secret.public_key().to_sec1_point(false);
-    let mut out = [0u8; 65];
-    out.copy_from_slice(point.as_bytes());
-    PublicKey::new(out)
-}
-
-fn agree_with(secret: &p256::SecretKey, peer: &PublicKey) -> Result<SharedSecret, InvalidKey> {
-    if peer.as_bytes()[0] != 0x04 {
-        return Err(InvalidKey);
-    }
-    let peer = p256::PublicKey::from_sec1_bytes(peer.as_bytes()).map_err(|_| InvalidKey)?;
-    let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
-    let mut out = Zeroizing::new([0u8; 32]);
-    out.copy_from_slice(shared.raw_secret_bytes());
-    Ok(SharedSecret(out))
-}
-
-macro_rules! secret_bytes {
-    ($(#[$meta:meta])* $name:ident) => {
-        $(#[$meta])*
-        pub struct $name(Zeroizing<[u8; 32]>);
-
-        impl $name {
-            /// Wraps raw key bytes.
-            pub fn from_bytes(bytes: [u8; 32]) -> Self {
-                Self(Zeroizing::new(bytes))
-            }
-
-            /// The raw key bytes.
-            pub fn as_bytes(&self) -> &[u8; 32] {
-                &self.0
-            }
-        }
-
-        impl fmt::Debug for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(concat!(stringify!($name), "(..)"))
-            }
-        }
-    };
-}
-
-secret_bytes!(
-    /// ECDH shared x-coordinate `Z`.
-    SharedSecret
-);
-secret_bytes!(
-    /// Pairing key `K`.
-    PairingKey
-);
-secret_bytes!(
-    /// Direction MAC key.
-    DirectionKey
-);
-secret_bytes!(
-    /// AES-256-GCM key.
-    AeadKey
-);
-
 impl DirectionKey {
     /// HMAC-SHA-256 of `data`.
     pub fn mac(&self, data: &[u8]) -> [u8; 32] {
@@ -243,6 +230,24 @@ pub fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> 
     hkdf.expand(info, okm.as_mut_slice())
         .unwrap_or_else(|_| unreachable!("32 bytes is a valid HKDF-SHA-256 length"));
     okm
+}
+
+fn public_key_of(secret: &p256::SecretKey) -> PublicKey {
+    let point = secret.public_key().to_sec1_point(false);
+    let mut out = [0u8; 65];
+    out.copy_from_slice(point.as_bytes());
+    PublicKey::new(out)
+}
+
+fn agree_with(secret: &p256::SecretKey, peer: &PublicKey) -> Result<SharedSecret, InvalidKey> {
+    if peer.as_bytes()[0] != 0x04 {
+        return Err(InvalidKey);
+    }
+    let peer = p256::PublicKey::from_sec1_bytes(peer.as_bytes()).map_err(|_| InvalidKey)?;
+    let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(shared.raw_secret_bytes());
+    Ok(SharedSecret(out))
 }
 
 fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
@@ -443,6 +448,18 @@ mod tests {
         assert!(key.verifies(b"data", &tag));
         assert!(!key.verifies(b"other", &tag));
         assert!(!DirectionKey::from_bytes([8u8; 32]).verifies(b"data", &tag));
+    }
+
+    #[test]
+    fn a_zeroizing_value_is_taken_over_without_a_copy_in_the_caller() {
+        let derived = hkdf_sha256(b"ikm", b"salt", b"info");
+        let expected = *derived;
+        let key = AeadKey::from_zeroizing(derived);
+        assert_eq!(*key.as_bytes(), expected);
+        assert_eq!(
+            *PairingKey::from_zeroizing(Zeroizing::new([9u8; 32])).as_bytes(),
+            [9u8; 32]
+        );
     }
 
     #[test]
