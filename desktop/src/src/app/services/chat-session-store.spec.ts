@@ -457,7 +457,11 @@ describe('ChatSessionStore', () => {
   });
 
   describe('attachRunningTab', () => {
-    function runningTab(chunks: StreamChunk[], session: string | null = null): TabSnapshot {
+    function runningTab(
+      chunks: StreamChunk[],
+      session: string | null = null,
+      prompt: string | null = null
+    ): TabSnapshot {
       return {
         tab_id: 'test-tab-id',
         project: 'test',
@@ -465,7 +469,7 @@ describe('ChatSessionStore', () => {
         running: true,
         history_until: null,
         session_info: { state: 'pending' },
-        turn: { chunks, truncated: false },
+        turn: { chunks, truncated: false, prompt },
       };
     }
 
@@ -523,6 +527,49 @@ describe('ChatSessionStore', () => {
 
       expect(store.pendingModelOverride()).toBe('claude-haiku-4-5');
       expect(slash.commands()).toEqual(commands);
+    });
+
+    it('shows the prompt of a turn that has no chunk yet', async () => {
+      await store.attachRunningTab(runningTab([], null, 'fix the build'));
+
+      expect(store.messagesFromState()).toEqual([
+        expect.objectContaining({
+          role: 'user',
+          blocks: [{ type: 'text', content: 'fix the build' }],
+        }),
+      ]);
+      expect(store.isStreamingFromState()).toBe(true);
+    });
+
+    it('shows the prompt once when system init and the turn start follow it', async () => {
+      const init: StreamChunk = { chunk_type: 'SystemInit', data: { model: 'm' } };
+
+      await store.attachRunningTab(runningTab([init, started, text('Check')], null, 'fix it'));
+
+      const users = store.messagesFromState().filter((m) => m.role === 'user');
+      expect(users).toHaveLength(1);
+      expect(users[0].blocks).toEqual([{ type: 'text', content: 'fix it' }]);
+    });
+
+    it('asks for the history only up to the mark that precedes the prompt', async () => {
+      const calls: Record<string, unknown>[] = [];
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'get_conversation') calls.push(args ?? {});
+        return undefined;
+      };
+      const tab = { ...runningTab([], 'sess-1', 'fix it'), history_until: 321 };
+
+      await store.attachRunningTab(tab);
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ untilOffset: 321 });
+    });
+
+    it('opens a turn without a user entry when the prompt is empty', async () => {
+      await store.attachRunningTab(runningTab([], null, ''));
+
+      expect(store.messagesFromState()).toEqual([]);
+      expect(store.isStreamingFromState()).toBe(true);
     });
 
     it('keeps the origin of a turn the session started itself', async () => {

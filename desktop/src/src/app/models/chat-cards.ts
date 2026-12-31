@@ -17,6 +17,7 @@ interface OpenCards {
 interface TurnBuffer {
   chunks: StreamChunk[];
   truncated: boolean;
+  prompt: string | null;
 }
 
 /** The chat module's view of one tab. */

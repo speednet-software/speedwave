@@ -77,6 +77,8 @@ pub struct TurnBuffer {
     pub chunks: Vec<StreamChunk>,
     /// Whether the turn outgrew the buffer.
     pub truncated: bool,
+    /// Prompt of a turn the module began; empty when the history holds it.
+    pub prompt: Option<String>,
 }
 
 /// What a late subscriber needs to know about one tab.
@@ -124,20 +126,21 @@ struct TabState {
     turn: TurnBuffer,
     turn_bytes: usize,
     in_turn: bool,
+    start_pending: bool,
     history_until: Option<u64>,
     session_info: SessionInfoState,
 }
 
 impl TabState {
     fn record_chunk(&mut self, chunk: &StreamChunk) {
-        let starts = matches!(chunk, StreamChunk::TurnStarted { .. });
         let ends = ends_turn(chunk);
-        if starts {
-            self.turn = TurnBuffer::default();
-            self.turn_bytes = 0;
-            self.in_turn = true;
+        if matches!(chunk, StreamChunk::TurnStarted { .. }) {
+            if !self.start_pending {
+                self.begin(None);
+            }
+            self.start_pending = false;
         }
-        if self.in_turn && !ends {
+        if self.in_turn && !ends && !matches!(chunk, StreamChunk::QueueDrained { .. }) {
             self.push(chunk);
         }
         if ends {
@@ -145,10 +148,20 @@ impl TabState {
         }
     }
 
+    fn begin(&mut self, prompt: Option<String>) {
+        self.turn_bytes = prompt.as_ref().map_or(0, String::len);
+        self.turn = TurnBuffer {
+            prompt,
+            ..TurnBuffer::default()
+        };
+        self.in_turn = true;
+    }
+
     fn reset_turn(&mut self) {
         self.turn = TurnBuffer::default();
         self.turn_bytes = 0;
         self.in_turn = false;
+        self.start_pending = false;
         self.history_until = None;
     }
 
@@ -160,8 +173,8 @@ impl TabState {
         self.turn_bytes = self.turn_bytes.saturating_add(encoded);
         if self.turn_bytes > MAX_TURN_BUFFER_BYTES {
             self.turn = TurnBuffer {
-                chunks: Vec::new(),
                 truncated: true,
+                ..TurnBuffer::default()
             };
         } else {
             self.turn.chunks.push(chunk.clone());
@@ -309,6 +322,19 @@ impl ChatContext {
             .entry(tab_id.to_string())
             .or_default()
             .history_until = history_until;
+    }
+
+    pub(crate) fn begin_turn(&self, tab_id: &str, prompt: &str, history_until: Option<u64>) {
+        let mut state = self.lock_state();
+        let tab = state.tabs.entry(tab_id.to_string()).or_default();
+        let shown = if crate::slash::parse_control_command(prompt).is_some() {
+            String::new()
+        } else {
+            prompt.to_string()
+        };
+        tab.begin(Some(shown));
+        tab.start_pending = true;
+        tab.history_until = history_until;
     }
 
     pub(crate) fn reset_turn(&self, tab_id: &str) {

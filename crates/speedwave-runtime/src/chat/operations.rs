@@ -142,7 +142,9 @@ pub(crate) fn send_message_inner(
     );
     after_first_turn(&session_arc, |session| {
         log::info!("lock acquired, sending message");
-        session.send_message(ctx, blocks).map_err(|e| e.to_string())
+        session
+            .send_message(ctx, blocks, display_text)
+            .map_err(|e| e.to_string())
     })
 }
 

@@ -187,8 +187,11 @@ export const SESSION_KEPT_MARKER = 'the running chat session was kept';
 
 const TURN_CUT_OFF_MESSAGE = 'The response was interrupted when Speedwave stopped.';
 
-function replayedOrigin(chunks: readonly StreamChunk[]): MessageBlock[] | null {
-  const started = chunks.find((chunk) => chunk.chunk_type === 'TurnStarted');
+function replayedUserBlocks(turn: TabSnapshot['turn']): MessageBlock[] | null {
+  if (turn.prompt !== null) {
+    return turn.prompt === '' ? null : [{ type: 'text', content: turn.prompt }];
+  }
+  const started = turn.chunks.find((chunk) => chunk.chunk_type === 'TurnStarted');
   const origin = started?.chunk_type === 'TurnStarted' ? started.data.origin : 'user';
   return origin === 'user' ? null : [{ type: 'turn_origin', origin }];
 }
@@ -2597,8 +2600,8 @@ export class ChatSessionStore {
   private replayTurn(tab: TabSnapshot): void {
     const buffered = this._attachBuffer ?? [];
     this._attachBuffer = null;
-    if (tab.history_until !== null || tab.turn.chunks.length > 0) {
-      this.openTurn(replayedOrigin(tab.turn.chunks));
+    if (tab.history_until !== null || tab.turn.prompt !== null || tab.turn.chunks.length > 0) {
+      this.openTurn(replayedUserBlocks(tab.turn));
     }
     for (const chunk of [...tab.turn.chunks, ...buffered]) this.receiveChunk(chunk);
     this.notifyChange();

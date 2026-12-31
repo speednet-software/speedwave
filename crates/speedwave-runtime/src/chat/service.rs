@@ -941,6 +941,183 @@ mod tests {
         assert_eq!(drain_cards_changed(&mut events).len(), 1);
     }
 
+    fn system_init() -> StreamChunk {
+        StreamChunk::SystemInit {
+            model: "m".to_string(),
+            session_id: None,
+            slash_commands: None,
+        }
+    }
+
+    fn turn_started_by(origin: TurnOrigin) -> StreamChunk {
+        StreamChunk::TurnStarted { origin }
+    }
+
+    #[test]
+    fn a_snapshot_taken_before_system_init_holds_the_turn_and_the_prompt() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+
+        chat.ctx.begin_turn(TEST_TAB_ID, "fix the build", Some(120));
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(tab.turn.prompt.as_deref(), Some("fix the build"));
+        assert!(tab.turn.chunks.is_empty());
+        assert_eq!(tab.history_until, Some(120));
+    }
+
+    #[test]
+    fn system_init_and_the_turn_start_join_the_turn_the_prompt_began() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        chat.ctx.begin_turn(TEST_TAB_ID, "fix the build", Some(120));
+
+        publish_chunk(&chat, system_init());
+        publish_chunk(&chat, turn_started());
+        publish_chunk(&chat, text("on it"));
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(tab.turn.prompt.as_deref(), Some("fix the build"));
+        assert_eq!(
+            snapshot_chunk_types(&tab),
+            ["SystemInit", "TurnStarted", "Text"]
+        );
+        assert_eq!(tab.history_until, Some(120));
+    }
+
+    #[test]
+    fn the_end_of_the_turn_takes_the_prompt_with_it() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        chat.ctx.begin_turn(TEST_TAB_ID, "fix the build", Some(120));
+        publish_chunk(&chat, turn_started());
+        publish_chunk(&chat, result());
+
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(tab.turn.prompt, None);
+        assert!(tab.turn.chunks.is_empty());
+        assert_eq!(tab.history_until, None);
+    }
+
+    #[test]
+    fn a_control_command_begins_a_turn_with_an_empty_prompt() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+
+        chat.ctx.begin_turn(TEST_TAB_ID, "/model opus", Some(0));
+
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+        assert_eq!(tab.turn.prompt.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_queued_message_begins_the_turn_and_its_drain_chunk_is_not_buffered() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        publish_chunk(&chat, turn_started());
+        publish_chunk(&chat, result());
+
+        chat.ctx
+            .begin_turn(TEST_TAB_ID, "and then the docs", Some(900));
+        publish_chunk(
+            &chat,
+            StreamChunk::QueueDrained {
+                session_id: SESSION_ID.to_string(),
+                text: "and then the docs".to_string(),
+            },
+        );
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(tab.turn.prompt.as_deref(), Some("and then the docs"));
+        assert!(tab.turn.chunks.is_empty());
+        assert_eq!(tab.history_until, Some(900));
+    }
+
+    #[test]
+    fn a_retry_begins_a_turn_whose_prompt_the_history_holds() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+
+        chat.ctx.begin_turn(TEST_TAB_ID, "", None);
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(tab.turn.prompt.as_deref(), Some(""));
+        assert_eq!(tab.history_until, None);
+        publish_chunk(&chat, turn_started());
+        assert_eq!(
+            snapshot_chunk_types(&tab_snapshot(&chat, TEST_TAB_ID).unwrap()),
+            ["TurnStarted"]
+        );
+    }
+
+    #[test]
+    fn a_turn_claude_code_starts_on_its_own_has_no_prompt_and_begins_at_its_start() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+
+        publish_chunk(&chat, system_init());
+        publish_chunk(&chat, turn_started_by(TurnOrigin::Scheduled));
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(tab.turn.prompt, None);
+        assert_eq!(snapshot_chunk_types(&tab), ["TurnStarted"]);
+    }
+
+    #[test]
+    fn a_second_turn_start_without_an_end_starts_a_fresh_buffer_without_the_old_prompt() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        chat.ctx.begin_turn(TEST_TAB_ID, "first", Some(1));
+        publish_chunk(&chat, turn_started());
+        publish_chunk(&chat, text("cut off"));
+
+        publish_chunk(&chat, turn_started());
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(tab.turn.prompt, None);
+        assert_eq!(snapshot_chunk_types(&tab), ["TurnStarted"]);
+    }
+
+    #[test]
+    fn a_turn_over_the_limit_drops_its_prompt_with_its_chunks() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        chat.ctx.begin_turn(TEST_TAB_ID, "long one", Some(7));
+        publish_chunk(&chat, turn_started());
+
+        let megabyte = "word ".repeat(209_716);
+        for _ in 0..9 {
+            publish_chunk(&chat, text(&megabyte));
+        }
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert!(tab.turn.truncated);
+        assert_eq!(tab.turn.prompt, None);
+        assert!(tab.turn.chunks.is_empty());
+    }
+
+    #[test]
+    fn a_restart_in_the_same_card_drops_the_turn_and_the_prompt_of_the_replaced_session() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        chat.ctx.begin_turn(TEST_TAB_ID, "old prompt", Some(18234));
+        publish_chunk(&chat, turn_started());
+
+        chat.ctx.reset_turn(TEST_TAB_ID);
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(tab.turn.prompt, None);
+        assert!(tab.turn.chunks.is_empty());
+        assert_eq!(tab.history_until, None);
+        publish_chunk(&chat, turn_started());
+        assert_eq!(
+            tab_snapshot(&chat, TEST_TAB_ID).unwrap().turn.prompt,
+            None,
+            "a replaced session's turn start does not inherit the old prompt"
+        );
+    }
+
     #[test]
     fn replacing_the_session_of_a_tab_drops_the_turn_of_the_old_one() {
         let chat = service();

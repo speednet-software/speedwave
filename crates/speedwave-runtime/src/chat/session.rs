@@ -2280,6 +2280,25 @@ fn turn_end_event(chunks: &[StreamChunk]) -> Option<SessionEvent> {
     chunks.iter().find_map(chunk_turn_end)
 }
 
+fn transcript_size(
+    data_dir: &Path,
+    project: &str,
+    transcript: &Mutex<Option<String>>,
+) -> Option<u64> {
+    let session_id = transcript
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    match session_id {
+        Some(id) => history::transcript_len_impl(data_dir, project, &id),
+        None => Some(0),
+    }
+}
+
+fn starts_on_its_own(chunk: &StreamChunk) -> bool {
+    matches!(chunk, StreamChunk::TurnStarted { origin } if *origin != TurnOrigin::User)
+}
+
 fn mark_turn_start(
     ctx: &ChatContext,
     data_dir: &Path,
@@ -2287,13 +2306,22 @@ fn mark_turn_start(
     project: &str,
     transcript: &Mutex<Option<String>>,
 ) {
-    let session_id = transcript
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    let history_until =
-        session_id.and_then(|id| history::transcript_len_impl(data_dir, project, &id));
-    ctx.mark_history_until(tab_id, history_until);
+    ctx.mark_history_until(tab_id, transcript_size(data_dir, project, transcript));
+}
+
+fn begin_user_turn(
+    ctx: &ChatContext,
+    data_dir: &Path,
+    tab_id: &str,
+    project: &str,
+    transcript: &Mutex<Option<String>>,
+    prompt: &str,
+) {
+    ctx.begin_turn(
+        tab_id,
+        prompt,
+        transcript_size(data_dir, project, transcript),
+    );
 }
 
 fn unless_next_turn_started(
@@ -2761,6 +2789,9 @@ impl ChatSession {
         self.running
             .store(true, std::sync::atomic::Ordering::SeqCst);
         ctx.session_started(&self.tab_id, resume_session_id);
+        if resume_at_uuid.is_some() {
+            ctx.begin_turn(&self.tab_id, "", None);
+        }
         let h = std::thread::spawn(move || {
             let mut parser = StreamParser::new();
             parser.set_slash_project(slash_project, consts::data_dir());
@@ -3011,7 +3042,7 @@ impl ChatSession {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sid.clone());
                     }
-                    if matches!(chunk, StreamChunk::TurnStarted { .. }) {
+                    if starts_on_its_own(&chunk) {
                         mark_turn_start(
                             &ctx,
                             consts::data_dir(),
@@ -3027,7 +3058,11 @@ impl ChatSession {
                 if let Some(session_id) = result_session_id {
                     if drain_queued_message(
                         &ctx,
-                        &session_id,
+                        &QueuedTurn {
+                            tab_id: &tab_id_for_reader,
+                            project: &project_for_reader,
+                            session_id: &session_id,
+                        },
                         &stdin_for_reader,
                         &settled_for_reader,
                         &control_for_reader,
@@ -3140,13 +3175,26 @@ impl ChatSession {
         &mut self,
         ctx: &ChatContext,
         blocks: &[WireContentBlock],
+        display_text: &str,
     ) -> anyhow::Result<()> {
         let display_policy =
             crate::chat::pii_display::load_display_policy(ctx.data_dir(), &self.project_name);
         let tab_id = self.tab_id.clone();
-        self.send_message_with_emit(blocks, |chunk| {
+        begin_user_turn(
+            ctx,
+            ctx.data_dir(),
+            &tab_id,
+            &self.project_name,
+            &self.transcript,
+            display_text,
+        );
+        let sent = self.send_message_with_emit(blocks, |chunk| {
             emit_sanitized_chunk(ctx, &tab_id, chunk, &display_policy)
-        })
+        });
+        if sent.is_err() {
+            ctx.reset_turn(&tab_id);
+        }
+        sent
     }
 
     fn send_message_with_emit(
@@ -3489,22 +3537,40 @@ fn lines_until_stopped<R: BufRead>(
         .take_while(move |_| !stopping.load(std::sync::atomic::Ordering::SeqCst))
 }
 
+struct QueuedTurn<'a> {
+    tab_id: &'a str,
+    project: &'a str,
+    session_id: &'a str,
+}
+
 fn drain_queued_message(
     ctx: &ChatContext,
-    session_id: &str,
+    turn: &QueuedTurn,
     stdin: &Arc<Mutex<std::process::ChildStdin>>,
     settled: &ModelSettled,
     control: &ControlChannel,
     title: &Arc<crate::chat::session_title::TitleState>,
     emit: impl FnMut(StreamChunk),
 ) -> bool {
+    let QueuedTurn {
+        tab_id,
+        project,
+        session_id,
+    } = *turn;
     let drained = match ctx.queue().take(session_id) {
         Some(m) => m,
         None => return false,
     };
+    ctx.begin_turn(
+        tab_id,
+        &drained.text,
+        history::transcript_len_impl(ctx.data_dir(), project, session_id),
+    );
     let written = write_and_emit_drained_message(session_id, &drained.text, stdin, settled, emit);
     if written {
         title.request_for_message(&drained.text, control, stdin);
+    } else {
+        ctx.reset_turn(tab_id);
     }
     written
 }
@@ -12329,18 +12395,42 @@ mod tests {
         );
     }
 
+    fn transcript_with_two_lines(data_dir: &Path, id: &str) -> (std::path::PathBuf, u64) {
+        let dir = history::sessions_dir_impl(data_dir, "proj");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{id}.jsonl"));
+        std::fs::write(&path, "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n").unwrap();
+        let size = std::fs::metadata(&path).unwrap().len();
+        (path, size)
+    }
+
+    fn snapshot_of(
+        ctx: &ChatContext,
+        tab: &str,
+        id: Option<&str>,
+    ) -> crate::chat::events::TabSnapshot {
+        use crate::chat::events::TabIdentity;
+        ctx.subscribe(|| {
+            vec![TabIdentity {
+                tab_id: tab.to_string(),
+                project: "proj".to_string(),
+                session_id: id.map(str::to_string),
+                running: true,
+            }]
+        })
+        .snapshot
+        .tabs
+        .remove(0)
+    }
+
     #[test]
-    fn the_history_mark_is_the_transcript_size_when_the_turn_start_is_published() {
-        use crate::chat::events::{test_support, TabIdentity};
+    fn a_turn_claude_code_starts_on_its_own_marks_the_history_before_its_start_is_published() {
+        use crate::chat::events::test_support;
 
         const TAB: &str = "550e8400-e29b-41d4-a716-446655440000";
         const ID: &str = "abcdef01-2345-6789-abcd-ef0123456789";
         let data_dir = tempfile::tempdir().unwrap();
-        let dir = history::sessions_dir_impl(data_dir.path(), "proj");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!("{ID}.jsonl"));
-        std::fs::write(&path, "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n").unwrap();
-        let before_turn = std::fs::metadata(&path).unwrap().len();
+        let (path, before_turn) = transcript_with_two_lines(data_dir.path(), ID);
         let ctx = test_support::context();
         let transcript = Mutex::new(Some(ID.to_string()));
 
@@ -12349,7 +12439,7 @@ mod tests {
             &ctx,
             TAB,
             StreamChunk::TurnStarted {
-                origin: TurnOrigin::User,
+                origin: TurnOrigin::Scheduled,
             },
             &DisplayPolicy::default(),
         );
@@ -12360,16 +12450,140 @@ mod tests {
         file.write_all(b"{\"type\":\"user\"}\n").unwrap();
         let grown = std::fs::metadata(&path).unwrap().len();
 
-        let snapshot = ctx.subscribe(|| {
-            vec![TabIdentity {
-                tab_id: TAB.to_string(),
-                project: "proj".to_string(),
-                session_id: Some(ID.to_string()),
-                running: true,
-            }]
-        });
+        let tab = snapshot_of(&ctx, TAB, Some(ID));
 
         assert!(grown > before_turn);
-        assert_eq!(snapshot.snapshot.tabs[0].history_until, Some(before_turn));
+        assert_eq!(tab.history_until, Some(before_turn));
+    }
+
+    #[test]
+    fn only_a_turn_the_session_starts_on_its_own_is_marked_by_the_reader() {
+        let started = |origin| StreamChunk::TurnStarted { origin };
+        assert!(!starts_on_its_own(&started(TurnOrigin::User)));
+        assert!(starts_on_its_own(&started(TurnOrigin::Scheduled)));
+        assert!(starts_on_its_own(&started(TurnOrigin::TaskNotification)));
+        assert!(!starts_on_its_own(&StreamChunk::Text {
+            content: String::new()
+        }));
+    }
+
+    #[test]
+    fn a_user_turn_begins_with_the_transcript_size_taken_before_the_message_is_written() {
+        use crate::chat::events::test_support;
+
+        const TAB: &str = "550e8400-e29b-41d4-a716-446655440000";
+        const ID: &str = "abcdef01-2345-6789-abcd-ef0123456789";
+        let data_dir = tempfile::tempdir().unwrap();
+        let (path, before_turn) = transcript_with_two_lines(data_dir.path(), ID);
+        let ctx = test_support::context();
+        let transcript = Mutex::new(Some(ID.to_string()));
+
+        begin_user_turn(
+            &ctx,
+            data_dir.path(),
+            TAB,
+            "proj",
+            &transcript,
+            "fix the build",
+        );
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"{\"type\":\"user\",\"message\":\"fix the build\"}\n")
+            .unwrap();
+        let tab = snapshot_of(&ctx, TAB, Some(ID));
+
+        assert_eq!(tab.turn.prompt.as_deref(), Some("fix the build"));
+        assert_eq!(tab.history_until, Some(before_turn));
+        let grown = std::fs::metadata(&path).unwrap().len();
+        assert!(
+            tab.history_until.unwrap() < grown,
+            "the prompt line starts at or after the mark"
+        );
+    }
+
+    #[test]
+    fn the_first_turn_of_a_new_session_reads_no_history_before_it() {
+        use crate::chat::events::test_support;
+
+        const TAB: &str = "550e8400-e29b-41d4-a716-446655440000";
+        let data_dir = tempfile::tempdir().unwrap();
+        let ctx = test_support::context();
+        let transcript = Mutex::new(None);
+
+        begin_user_turn(&ctx, data_dir.path(), TAB, "proj", &transcript, "hello");
+
+        let tab = snapshot_of(&ctx, TAB, None);
+        assert_eq!(tab.turn.prompt.as_deref(), Some("hello"));
+        assert_eq!(tab.history_until, Some(0));
+    }
+
+    #[test]
+    fn a_user_message_begins_its_turn_before_it_is_written_and_drops_it_when_the_write_fails() {
+        let source = include_str!("session.rs");
+        let from = source
+            .find("    pub(crate) fn send_message(")
+            .expect("send_message");
+        let to = from
+            + source[from..]
+                .find("    fn send_message_with_emit(")
+                .expect("the next method");
+        let body: String = source[from..to].split_whitespace().collect();
+
+        let begun = body.find("begin_user_turn(").expect("the turn begins");
+        let sent = body
+            .find("self.send_message_with_emit(")
+            .expect("the message is written");
+        let dropped = body
+            .find("ctx.reset_turn(&tab_id)")
+            .expect("a failed send drops the turn");
+        assert!(begun < sent && sent < dropped);
+    }
+
+    #[test]
+    fn a_queued_message_begins_its_turn_before_it_is_written_and_drops_it_when_the_write_fails() {
+        let source = include_str!("session.rs");
+        let from = source
+            .find("fn drain_queued_message(")
+            .expect("drain_queued_message");
+        let to = from
+            + source[from..]
+                .find("fn write_and_emit_drained_message(")
+                .expect("the next function");
+        let body: String = source[from..to].split_whitespace().collect();
+
+        let begun = body.find("ctx.begin_turn(").expect("the turn begins");
+        let written = body
+            .find("write_and_emit_drained_message(")
+            .expect("the message is written");
+        let dropped = body
+            .find("ctx.reset_turn(tab_id)")
+            .expect("a failed write drops the turn");
+        assert!(begun < written && written < dropped);
+    }
+
+    #[test]
+    fn a_retry_begins_its_turn_after_the_session_is_announced_and_before_the_reader_runs() {
+        let source = include_str!("session.rs");
+        let from = source
+            .find("    pub(crate) fn start_with_retry(")
+            .expect("start_with_retry");
+        let to = from
+            + source[from..]
+                .find("    pub(crate) fn send_message(")
+                .expect("the next method");
+        let body: String = source[from..to].split_whitespace().collect();
+
+        let announced = body
+            .find("ctx.session_started(&self.tab_id,resume_session_id);")
+            .expect("the session is announced");
+        let begun = body
+            .find("ifresume_at_uuid.is_some(){ctx.begin_turn(&self.tab_id,\"\",None);}")
+            .expect("a retry begins its turn");
+        let reader = body
+            .find("std::thread::spawn(move||{letmutparser=StreamParser::new();")
+            .expect("the stdout reader");
+        assert!(announced < begun && begun < reader);
     }
 }
