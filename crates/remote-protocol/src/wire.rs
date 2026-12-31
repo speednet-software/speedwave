@@ -9,56 +9,6 @@ const MAX_EFFORT_BYTES: usize = 16;
 const MAX_CURSOR_BYTES: usize = 128;
 const MAX_PROJECT_NAME_BYTES: usize = 63;
 
-fn is_ref(value: &str) -> bool {
-    (1..=64).contains(&value.len()) && value.bytes().all(is_url_safe)
-}
-
-fn is_cursor(value: &str) -> bool {
-    (1..=MAX_CURSOR_BYTES).contains(&value.len()) && value.bytes().all(is_url_safe)
-}
-
-fn is_url_safe(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
-}
-
-fn is_uuid(value: &str) -> bool {
-    let groups: Vec<&str> = value.split('-').collect();
-    groups.len() == 5
-        && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, len)| {
-            group.len() == len
-                && group
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
-}
-
-fn is_project_name(value: &str) -> bool {
-    let mut bytes = value.bytes();
-    let first_ok = bytes
-        .next()
-        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-    first_ok
-        && value.len() <= MAX_PROJECT_NAME_BYTES
-        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b))
-}
-
-fn is_model_id(value: &str) -> bool {
-    (1..=MAX_MODEL_ID_BYTES).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic())
-}
-
-fn is_effort_level(value: &str) -> bool {
-    (1..=MAX_EFFORT_BYTES).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_lowercase())
-}
-
-fn is_device_name(value: &str) -> bool {
-    let chars = value.chars().count();
-    (1..=MAX_DEVICE_NAME_CHARS).contains(&chars) && !value.chars().any(char::is_control)
-}
-
-fn is_host_addr(value: &str) -> bool {
-    value.parse::<IpAddr>().is_ok()
-}
-
 checked_string!(
     /// Frame id.
     FrameId,
@@ -147,6 +97,56 @@ checked_string!(
     "^[0-9A-Fa-f:.]{2,45}$",
     is_host_addr
 );
+
+fn is_ref(value: &str) -> bool {
+    (1..=64).contains(&value.len()) && value.bytes().all(is_url_safe)
+}
+
+fn is_cursor(value: &str) -> bool {
+    (1..=MAX_CURSOR_BYTES).contains(&value.len()) && value.bytes().all(is_url_safe)
+}
+
+fn is_url_safe(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn is_uuid(value: &str) -> bool {
+    let groups: Vec<&str> = value.split('-').collect();
+    groups.len() == 5
+        && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, len)| {
+            group.len() == len
+                && group
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+fn is_project_name(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    let first_ok = bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    first_ok
+        && value.len() <= MAX_PROJECT_NAME_BYTES
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b))
+}
+
+fn is_model_id(value: &str) -> bool {
+    (1..=MAX_MODEL_ID_BYTES).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic())
+}
+
+fn is_effort_level(value: &str) -> bool {
+    (1..=MAX_EFFORT_BYTES).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+fn is_device_name(value: &str) -> bool {
+    let chars = value.chars().count();
+    (1..=MAX_DEVICE_NAME_CHARS).contains(&chars) && !value.chars().any(char::is_control)
+}
+
+fn is_host_addr(value: &str) -> bool {
+    value.parse::<IpAddr>().is_ok()
+}
 
 pub(crate) fn is_object_text(text: &[u8]) -> bool {
     text.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{')

@@ -86,9 +86,9 @@ impl fmt::Debug for QrPayload {
 impl QrPayload {
     /// Reads and checks the text of a code.
     pub fn parse(text: &str) -> Result<Self, QrError> {
-        is_object_text(text.as_bytes())
-            .then_some(())
-            .ok_or(QrError::Malformed)?;
+        if !is_object_text(text.as_bytes()) {
+            return Err(QrError::Malformed);
+        }
         let payload: Self = serde_json::from_str(text).map_err(|_| QrError::Malformed)?;
         payload.check().map(|()| payload)
     }
