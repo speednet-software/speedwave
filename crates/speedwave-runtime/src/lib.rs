@@ -255,10 +255,9 @@ pub mod api {
     /// Items of `harness` that other crates use.
     pub mod harness {
         pub use crate::harness::{
-            check_signed_in, claude_code, claude_code_conversation, claude_code_sessions_dir,
-            claude_code_version, needs_login, probe_signed_in, summarize_transcript_head,
-            HarnessCapabilities, HarnessManifest, HarnessPlugin, Interactive, TranscriptHead,
-            TranscriptTail,
+            claude_code, claude_code_conversation, claude_code_sessions_dir, claude_code_version,
+            needs_login, probe_signed_in, summarize_transcript_head, HarnessCapabilities,
+            HarnessManifest, HarnessPlugin, Interactive, TranscriptHead, TranscriptTail,
         };
     }
     /// Items of `host_listener` that other crates use.
@@ -305,8 +304,7 @@ pub mod api {
     pub mod llm_selection {
         pub use crate::llm_selection::{
             available_pairs, default_choice, default_pair, harness_choices, interactive_launch,
-            launch_selection, set_default_pair, set_default_selection, InteractiveLaunch,
-            SelectionError,
+            set_default_pair, set_default_selection, InteractiveLaunch, SelectionError,
         };
         pub use speedwave_llm_config::{
             ConversationPair, DefaultPair, HarnessChoice, Pair, PinDeparture, ResolveError,
@@ -452,14 +450,15 @@ pub mod api {
     /// Items of `harness_session` that other crates use.
     pub mod harness_session {
         pub use crate::harness_session::{
-            invalidate_commands, list_commands_without_session, open, validate_message_id,
-            validate_session_id, AccountInfo, ControlError, ControlQuery, HarnessSession,
-            HistoryBlock, HistoryMessage, HistoryRole, InstanceSlot, ModelRow, ModelSwitchOutcome,
-            NormalizedToolInput, OpenError, OperationError, OperationFailure, PendingTitle, Resume,
-            ResumeSnapshot, SessionEnd, SessionError, SessionEvent, SessionEvents, SessionInfo,
-            SessionLog, SessionRequest, SlashCommand, SlashKind, StreamEvent, SubagentCall,
-            TaskState, ToolInput, ToolKind, TurnOrigin, TurnUsage, WireContentBlock, WorkflowAgent,
-            WorkflowPhase, MAX_MODEL_LEN, MODEL_SETTLE_WAIT,
+            check_start, invalidate_commands, list_commands_without_session, open,
+            validate_message_id, validate_session_id, AccountInfo, CheckedStart, ControlError,
+            ControlQuery, HarnessSession, HistoryBlock, HistoryMessage, HistoryRole, InstanceSlot,
+            ModelRow, ModelSwitchOutcome, NormalizedToolInput, OpenError, OperationError,
+            OperationFailure, PendingTitle, Resume, ResumeSnapshot, SessionEnd, SessionError,
+            SessionEvent, SessionEvents, SessionInfo, SessionLog, SessionRequest, SlashCommand,
+            SlashKind, StreamEvent, SubagentCall, TaskState, ToolInput, ToolKind, TurnOrigin,
+            TurnUsage, WireContentBlock, WorkflowAgent, WorkflowPhase, MAX_MODEL_LEN,
+            MODEL_SETTLE_WAIT,
         };
     }
     /// Items of `resources` that other crates use.

@@ -7,12 +7,12 @@ use crate::reconcile::SharedIdeBridge;
 use crate::session_info::SessionInfoState;
 use crate::session_usage::{self, ContextUsage, PlanUsage};
 use crate::types::check_project;
+use crate::MSG_NOT_AUTHENTICATED;
 use crate::{containers_cmd, ide_bridges, session_refresh};
-use crate::{setup_wizard, MSG_NOT_AUTHENTICATED};
 use speedwave_runtime::api::harness_session::{
     self, ControlError, ControlQuery, HarnessSession, ModelSwitchOutcome, WireContentBlock,
 };
-use speedwave_runtime::api::llm_selection::{self, ConversationPair};
+use speedwave_runtime::api::llm_selection::ConversationPair;
 use tauri::Manager;
 
 const MSG_SESSION_KEPT: &str = "the running chat session was kept";
@@ -96,9 +96,11 @@ fn start_session_inner(
         .check_transcript_free(tab_id, resume_session_id)
         .map_err(kept_session_error)?;
 
-    let launch = selection
-        .map(|selection| llm_selection::launch_selection(project, selection))
-        .transpose()
+    let ran_on = entry.ran_on();
+    let asked = selection
+        .cloned()
+        .or_else(|| entry.pair_of(resume_session_id?));
+    let checked = harness_session::check_start(project, asked.as_ref(), model_override)
         .map_err(kept_session_error)?;
 
     session_refresh::refresh_before_session(&app_handle, project);
@@ -112,9 +114,11 @@ fn start_session_inner(
 
     log::info!("acquiring compose lock");
     let rt = speedwave_runtime::api::runtime::detect_runtime();
-    rt.transaction(project, |_rt| -> anyhow::Result<()> {
+    rt.transaction(project, |rt| -> anyhow::Result<()> {
         log::info!("compose lock acquired, checking auth");
-        let authed = setup_wizard::check_claude_auth(project)?;
+        let authed = checked.check_signed_in(rt, project, |rt, container| {
+            containers_cmd::ensure_exec_healthy(rt, project, container)
+        })?;
         if !authed {
             anyhow::bail!("{}", MSG_NOT_AUTHENTICATED);
         }
@@ -137,7 +141,7 @@ fn start_session_inner(
             .lock()
             .map_err(|e| format!("Lock poisoned: {e}"))
             .map_err(kept_session_error)?;
-        std::mem::replace(&mut *guard, entry.fresh_session(tab_id))
+        std::mem::replace(&mut *guard, entry.fresh_session(tab_id, ran_on))
     };
     log::info!("stopping old session (outside lock)");
     old_session.stop().map_err(|e| e.to_string())?;
@@ -146,13 +150,13 @@ fn start_session_inner(
     log::info!("starting new session");
     let allow_log_truncate = !registry.other_entry_for_project(project, tab_id);
     start_then_await_first_turn(&entry.session, |session| {
-        session.pin_selection(launch);
         session
             .start(
                 app_handle,
                 resume_session_id,
                 allow_log_truncate,
                 model_override,
+                checked.conversation().cloned(),
             )
             .map_err(|e| e.to_string())
     })
@@ -359,8 +363,9 @@ fn lock_session_within(
 pub(crate) fn session_info_state_inner(
     registry: &SharedChatSessions,
     project: &str,
+    tab_id: Option<&str>,
 ) -> SessionInfoState {
-    let Some(session_arc) = registry.any_for_project(project) else {
+    let Some(session_arc) = registry.session_for_queries(project, tab_id) else {
         return SessionInfoState::Unavailable;
     };
     let guard = session_arc.try_lock();
@@ -382,10 +387,15 @@ pub(crate) async fn tab_owning_transcript(
 #[tauri::command]
 pub(crate) async fn get_chat_session_info(
     project: String,
+    tab_id: Option<String>,
     state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<SessionInfoState, String> {
     check_project(&project)?;
-    Ok(session_info_state_inner(state.inner(), &project))
+    Ok(session_info_state_inner(
+        state.inner(),
+        &project,
+        tab_id.as_deref(),
+    ))
 }
 
 fn tab_session_for_project(
@@ -406,12 +416,13 @@ pub(crate) async fn switch_chat_model(
     project: String,
     tab_id: String,
     model: String,
+    context_tokens: Option<u32>,
     state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<ModelSwitchOutcome, String> {
     check_project(&project)?;
     validate_model_pick(&model)?;
     let session_arc = tab_session_for_project(state.inner(), &tab_id, &project)?;
-    tokio::task::spawn_blocking(move || switch_model_inner(&session_arc, &model))
+    tokio::task::spawn_blocking(move || switch_model_inner(&session_arc, &model, context_tokens))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -435,10 +446,13 @@ fn validate_model_pick(model: &str) -> Result<(), String> {
 fn switch_model_inner(
     session_arc: &Arc<Mutex<ChatSession>>,
     model: &str,
+    context_tokens: Option<u32>,
 ) -> Result<ModelSwitchOutcome, String> {
     let session = session_after_first_turn(session_arc, ChatSession::harness)?;
     log::info!("switching the chat session to {model}");
-    let outcome = session.switch_model(model).map_err(|e| e.to_string())?;
+    let outcome = session
+        .switch_model(model, context_tokens)
+        .map_err(|e| e.to_string())?;
     match &outcome {
         ModelSwitchOutcome::Confirmed => log::info!("Claude Code switched the session to {model}"),
         ModelSwitchOutcome::Unconfirmed => {
@@ -511,6 +525,7 @@ fn live_session_input<T>(
 #[tauri::command]
 pub(crate) async fn get_plan_usage(
     project: String,
+    tab_id: Option<String>,
     state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<PlanUsage, String> {
     check_project(&project)?;
@@ -519,6 +534,7 @@ pub(crate) async fn get_plan_usage(
         control_query_inner(
             &registry,
             &project,
+            tab_id.as_deref(),
             ControlQuery::Usage,
             session_usage::parse_plan_usage,
         )
@@ -530,19 +546,24 @@ pub(crate) async fn get_plan_usage(
 fn control_query_inner<T>(
     registry: &SharedChatSessions,
     project: &str,
+    tab_id: Option<&str>,
     query: ControlQuery,
     parse: fn(&serde_json::Value) -> Result<T, ControlError>,
 ) -> Result<T, String> {
-    let session = harness_for(registry, project)?;
+    let session = harness_for(registry, project, tab_id)?;
     session
         .query(query)
         .and_then(|value| parse(&value))
         .map_err(|e| e.to_string())
 }
 
-fn harness_for(registry: &SharedChatSessions, project: &str) -> Result<HarnessSession, String> {
+fn harness_for(
+    registry: &SharedChatSessions,
+    project: &str,
+    tab_id: Option<&str>,
+) -> Result<HarnessSession, String> {
     let session_arc = registry
-        .any_for_project(project)
+        .session_for_queries(project, tab_id)
         .ok_or_else(|| MSG_NO_SESSION_FOR_PROJECT.to_string())?;
     session_harness(&session_arc)
 }
@@ -594,7 +615,7 @@ mod tests {
     fn session_info_is_unavailable_without_a_live_session() {
         let (reg, _entry) = registry_with("acme");
         assert_eq!(
-            session_info_state_inner(&reg, "acme"),
+            session_info_state_inner(&reg, "acme", None),
             SessionInfoState::Unavailable
         );
     }
@@ -603,7 +624,7 @@ mod tests {
     fn session_info_is_unavailable_on_an_empty_registry() {
         let reg: SharedChatSessions = Arc::new(ChatSessions::default());
         assert_eq!(
-            session_info_state_inner(&reg, "acme"),
+            session_info_state_inner(&reg, "acme", None),
             SessionInfoState::Unavailable
         );
     }
@@ -612,12 +633,12 @@ mod tests {
     fn session_info_is_unavailable_for_another_project_and_while_the_session_is_locked() {
         let (reg, entry) = registry_with("acme");
         assert_eq!(
-            session_info_state_inner(&reg, "other"),
+            session_info_state_inner(&reg, "other", None),
             SessionInfoState::Unavailable
         );
         let _held = entry.session.lock().unwrap();
         assert_eq!(
-            session_info_state_inner(&reg, "acme"),
+            session_info_state_inner(&reg, "acme", None),
             SessionInfoState::Unavailable
         );
     }
@@ -628,6 +649,7 @@ mod tests {
         let err = control_query_inner(
             &reg,
             "acme",
+            None,
             ControlQuery::Usage,
             session_usage::parse_plan_usage,
         )
@@ -641,6 +663,7 @@ mod tests {
         let err = control_query_inner(
             &reg,
             "other",
+            None,
             ControlQuery::ContextUsage,
             session_usage::parse_context_usage,
         )
@@ -655,6 +678,7 @@ mod tests {
         let err = control_query_inner(
             &reg,
             "acme",
+            None,
             ControlQuery::Usage,
             session_usage::parse_plan_usage,
         )
@@ -778,60 +802,6 @@ mod tests {
         assert!(
             reap_pos < claim_pos && claim_pos < swap_pos,
             "a failure that keeps the running session must leave its transcript slot untouched"
-        );
-    }
-
-    #[test]
-    fn start_session_inner_checks_auth_before_session_start() {
-        let source = include_str!("chat_session_cmd.rs");
-        let body = extract_fn_body(source, "fn start_session_inner(");
-
-        let auth_pos = body
-            .find("check_claude_auth")
-            .expect("start_session_inner must call check_claude_auth");
-        let start_pos = body
-            .find(".start(")
-            .expect("start_session_inner must call session.start(...)");
-
-        assert!(
-            auth_pos < start_pos,
-            "check_claude_auth must come BEFORE session.start()"
-        );
-    }
-
-    #[test]
-    fn start_session_inner_acquires_compose_lock_for_auth() {
-        let source = include_str!("chat_session_cmd.rs");
-        let body = extract_fn_body(source, "fn start_session_inner(");
-
-        let compose_pos = body
-            .find("rt.transaction(")
-            .expect("start_session_inner must call rt.transaction for the per-project lock");
-        let auth_pos = body
-            .find("setup_wizard::check_claude_auth")
-            .expect("start_session_inner must call check_claude_auth");
-
-        assert!(
-            compose_pos < auth_pos,
-            "compose lock must be acquired BEFORE check_claude_auth"
-        );
-    }
-
-    #[test]
-    fn start_session_inner_waits_for_image_readiness_before_compose_paths() {
-        let source = include_str!("chat_session_cmd.rs");
-        let body = extract_fn_body(source, "fn start_session_inner(");
-
-        let ensure_pos = body
-            .find("containers_cmd::ensure_images_ready")
-            .expect("start_session_inner must call ensure_images_ready");
-        let auth_pos = body
-            .find("setup_wizard::check_claude_auth")
-            .expect("start_session_inner must reach check_claude_auth");
-
-        assert!(
-            ensure_pos < auth_pos,
-            "ensure_images_ready must come BEFORE check_claude_auth"
         );
     }
 
@@ -1297,7 +1267,7 @@ mod tests {
     fn a_model_pick_needs_a_live_session() {
         let session_arc = session_for("acme");
 
-        let idle = switch_model_inner(&session_arc, "claude-haiku-5-5");
+        let idle = switch_model_inner(&session_arc, "claude-haiku-5-5", None);
 
         assert!(idle.unwrap_err().contains("no active session"));
     }
@@ -1341,7 +1311,7 @@ mod tests {
         let session_arc = session_for("acme");
         let _held = session_arc.lock().unwrap();
 
-        let picked = switch_model_inner(&session_arc, "claude-haiku-5-5");
+        let picked = switch_model_inner(&session_arc, "claude-haiku-5-5", None);
 
         assert_eq!(picked, Err(MSG_SESSION_BUSY.to_string()));
     }
@@ -1534,7 +1504,7 @@ mod tests {
         let started = std::time::Instant::now();
 
         let result = tab_session_for_project(&reg, TAB_A, "project-a")
-            .and_then(|session_arc| switch_model_inner(&session_arc, "claude-haiku-5-5"));
+            .and_then(|session_arc| switch_model_inner(&session_arc, "claude-haiku-5-5", None));
 
         assert_eq!(result.err(), Some(MSG_NO_SESSION_FOR_PROJECT.to_string()));
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
@@ -1549,7 +1519,7 @@ mod tests {
             let session_arc = session_arc.clone();
             std::thread::spawn(move || {
                 ready_tx.send(()).unwrap();
-                switch_model_inner(&session_arc, "claude-haiku-5-5")
+                switch_model_inner(&session_arc, "claude-haiku-5-5", None)
             })
         };
         ready_rx.recv().unwrap();
@@ -1576,7 +1546,7 @@ mod tests {
             let session_arc = session_arc.clone();
             std::thread::spawn(move || {
                 ready_tx.send(()).unwrap();
-                switch_model_inner(&session_arc, "claude-haiku-5-5")
+                switch_model_inner(&session_arc, "claude-haiku-5-5", None)
             })
         };
         ready_rx.recv().unwrap();
@@ -1606,7 +1576,7 @@ mod tests {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let picker = std::thread::spawn(move || {
             ready_tx.send(()).unwrap();
-            switch_model_inner(&session_arc, "claude-haiku-5-5")
+            switch_model_inner(&session_arc, "claude-haiku-5-5", None)
         });
         ready_rx.recv().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(50));

@@ -13,7 +13,7 @@ mod types;
 pub use command::{SlashCommand, SlashKind};
 pub use control::{ControlError, ControlQuery, ModelSwitchOutcome, MODEL_SETTLE_WAIT};
 pub use events::{StreamEvent, ToolInput};
-pub use launch::{validate_message_id, validate_session_id};
+pub use launch::{check_start, validate_message_id, validate_session_id, CheckedStart};
 pub use listing::{invalidate_commands, list_commands_without_session};
 pub use picker::{AccountInfo, ModelRow, SessionInfo};
 pub use session::{open, HarnessSession, InstanceSlot, Resume, SessionLog, SessionRequest};

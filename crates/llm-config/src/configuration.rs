@@ -1,4 +1,5 @@
 use crate::kind::Kind;
+use crate::model::DEFAULT_MODEL_ALIAS;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -78,6 +79,35 @@ pub struct ConversationPair {
     pub context_tokens: Option<u32>,
 }
 
+impl ConversationPair {
+    /// The pair after its session took `model` on `kind`.
+    pub fn on_model(
+        &self,
+        kind: Kind,
+        model: &str,
+        context_tokens: Option<u32>,
+        lists: impl Fn(&str) -> bool,
+    ) -> Self {
+        let named = Some(model.to_string());
+        let (model, context_tokens) = if kind.is_anthropic() && model == DEFAULT_MODEL_ALIAS {
+            (None, None)
+        } else if kind.is_anthropic() && lists(model) {
+            (named, None)
+        } else if kind.is_anthropic() || model == DEFAULT_MODEL_ALIAS || named == self.pair.model {
+            (self.pair.model.clone(), self.context_tokens)
+        } else {
+            (named, context_tokens)
+        };
+        Self {
+            pair: DefaultPair {
+                model,
+                ..self.pair.clone()
+            },
+            context_tokens,
+        }
+    }
+}
+
 impl From<DefaultPair> for ConversationPair {
     fn from(pair: DefaultPair) -> Self {
         Self {
@@ -90,6 +120,72 @@ impl From<DefaultPair> for ConversationPair {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn conversation(model: Option<&str>, context_tokens: Option<u32>) -> ConversationPair {
+        ConversationPair {
+            pair: DefaultPair {
+                harness: "claude-code".to_string(),
+                model: model.map(str::to_string),
+                configuration_id: "any".to_string(),
+            },
+            context_tokens,
+        }
+    }
+
+    #[test]
+    fn a_routed_conversation_takes_the_model_and_the_window_of_a_switch() {
+        let started = conversation(Some("vendor/x"), Some(1_000));
+        let after = |model, window| started.on_model(Kind::OpenRouter, model, window, |_| false);
+
+        assert_eq!(
+            after("vendor/y", Some(2_000)),
+            conversation(Some("vendor/y"), Some(2_000))
+        );
+        assert_eq!(
+            after("vendor/y", None),
+            conversation(Some("vendor/y"), None)
+        );
+        assert_eq!(after("vendor/x", None), started);
+        assert_eq!(after("default", None), started);
+    }
+
+    #[test]
+    fn an_anthropic_conversation_takes_a_listed_model_and_the_account_default() {
+        let started = conversation(Some("claude-opus-5"), None);
+        let after = |model| {
+            started.on_model(Kind::AnthropicSubscription, model, Some(1), |listed| {
+                listed == "claude-sonnet-5[1m]"
+            })
+        };
+
+        assert_eq!(
+            after("claude-sonnet-5[1m]"),
+            conversation(Some("claude-sonnet-5[1m]"), None)
+        );
+        assert_eq!(after("default"), conversation(None, None));
+        assert_eq!(after("opus"), started);
+    }
+
+    #[test]
+    fn a_conversation_pair_is_stored_as_the_flat_pair_with_an_optional_window() {
+        let text = |pair: &ConversationPair| serde_json::to_string(pair).unwrap_or_default();
+
+        assert_eq!(
+            text(&conversation(Some("vendor/x"), Some(8_192))),
+            r#"{"harness":"claude-code","model":"vendor/x","configuration_id":"any","context_tokens":8192}"#
+        );
+        assert_eq!(
+            text(&conversation(None, None)),
+            r#"{"harness":"claude-code","configuration_id":"any"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ConversationPair>(
+                r#"{"harness":"claude-code","model":null,"configuration_id":"any"}"#
+            )
+            .ok(),
+            Some(conversation(None, None))
+        );
+    }
 
     #[test]
     fn a_first_configuration_of_a_kind_takes_the_stem_of_the_kind() {

@@ -77,6 +77,12 @@ struct Reader {
     recorder: Option<Recorder>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RanOn {
+    pub(crate) transcript: Option<String>,
+    pub(crate) pair: ConversationPair,
+}
+
 pub struct ChatSession {
     project_name: String,
     tab_id: String,
@@ -92,7 +98,7 @@ pub struct ChatSession {
     first_turn_gate: FirstTurnGate,
     title_state: Arc<crate::session_title::TitleState>,
     recorder: Option<Recorder>,
-    pinned: Option<ConversationPair>,
+    ran_on: Option<RanOn>,
 }
 
 impl ChatSession {
@@ -114,16 +120,31 @@ impl ChatSession {
             first_turn_gate: FirstTurnGate::open(),
             title_state,
             recorder: None,
-            pinned: None,
+            ran_on: None,
         }
     }
 
-    pub(crate) fn pin_selection(&mut self, selection: Option<ConversationPair>) {
-        self.pinned = selection;
+    pub(crate) fn after(mut self, ran_on: Option<RanOn>) -> Self {
+        self.ran_on = ran_on;
+        self
     }
 
-    pub(crate) fn pinned_selection(&self) -> Option<&ConversationPair> {
-        self.pinned.as_ref()
+    pub(crate) fn ran_on(&self) -> Option<RanOn> {
+        match self.session.as_ref().map(HarnessSession::conversation) {
+            Some(pair) => pair.map(|pair| RanOn {
+                transcript: self
+                    .transcript
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone(),
+                pair,
+            }),
+            None => self.ran_on.clone(),
+        }
+    }
+
+    pub(crate) fn provider_kind(&self) -> Option<config::LlmProviderKind> {
+        self.session.as_ref().map(HarnessSession::provider_kind)
     }
 
     pub(crate) fn sharing_instance(mut self, slot: InstanceSlot) -> Self {
@@ -152,6 +173,7 @@ impl ChatSession {
         resume_session_id: Option<&str>,
         allow_log_truncate: bool,
         model_override: Option<&str>,
+        conversation: Option<ConversationPair>,
     ) -> anyhow::Result<()> {
         self.start_with_retry(
             app_handle,
@@ -159,6 +181,7 @@ impl ChatSession {
             None,
             allow_log_truncate,
             model_override,
+            conversation,
         )
     }
 
@@ -169,6 +192,7 @@ impl ChatSession {
         resume_at_uuid: Option<&str>,
         allow_log_truncate: bool,
         model_override: Option<&str>,
+        conversation: Option<ConversationPair>,
     ) -> anyhow::Result<()> {
         let rt = runtime::detect_runtime();
         let harness_slug = harness::claude_code().manifest().slug.clone();
@@ -178,11 +202,6 @@ impl ChatSession {
         }
         crate::pin_cmd::ensure_effort_pin_migrated(&self.project_name)
             .map_err(|e| anyhow::anyhow!(e))?;
-        let provider_kind = config::resolve_claude_config(&self.project_name)?
-            .llm
-            .active_provider()
-            .map_or(config::LlmProviderKind::AnthropicOauth, |entry| entry.kind);
-        let asks_for_session_info = provider_kind.is_anthropic();
 
         self.stop_running_session();
         self.stopping = Arc::new(AtomicBool::new(false));
@@ -195,7 +214,7 @@ impl ChatSession {
         let request = SessionRequest {
             project: self.project_name.clone(),
             model_override: model_override.map(str::to_string),
-            selection: self.pinned.clone(),
+            selection: conversation,
             resume: resume_session_id.map(|id| Resume {
                 session_id: id.to_string(),
                 at_message: resume_at_uuid.map(str::to_string),
@@ -207,6 +226,7 @@ impl ChatSession {
             instance: self.instance.clone(),
         };
         let (session, events) = harness_session::open(&rt, request)?;
+        let asks_for_session_info = session.provider_kind().is_anthropic();
 
         *self
             .transcript
@@ -275,7 +295,7 @@ impl ChatSession {
             .push(std::thread::spawn(move || reader.run(events)));
 
         if let Some(emit) = self.session_info_emitter.clone() {
-            self.spawn_session_info_probe(&session, emit, provider_kind);
+            self.spawn_session_info_probe(&session, emit);
         }
 
         crate::history_import::spawn(&self.project_name, session.clone(), self.stopping.clone());
@@ -356,6 +376,7 @@ impl ChatSession {
 
     pub fn stop(&mut self) -> anyhow::Result<()> {
         self.stopping.store(true, Ordering::SeqCst);
+        self.ran_on = self.ran_on();
         let session = self.session.take();
         if let Some(session) = &session {
             session.stop();
@@ -401,12 +422,7 @@ impl ChatSession {
         }
     }
 
-    fn spawn_session_info_probe(
-        &mut self,
-        session: &HarnessSession,
-        emit: SessionInfoEmitter,
-        provider_kind: config::LlmProviderKind,
-    ) {
+    fn spawn_session_info_probe(&mut self, session: &HarnessSession, emit: SessionInfoEmitter) {
         let project = self.project_name.clone();
         let slot = self.session_info.clone();
         let stopping = self.stopping.clone();
@@ -425,7 +441,7 @@ impl ChatSession {
                     crate::model_picker::normalize_pin_for_session(
                         consts::data_dir(),
                         &project,
-                        provider_kind,
+                        session.provider_kind(),
                         info,
                     );
                 },

@@ -97,15 +97,17 @@ export interface ChatPair {
   harness: string;
   model: string | null;
   configuration_id: string;
-  pinned: boolean;
+  context_tokens: number | null;
+  of_session: boolean;
   configuration: ConfigurationView | null;
 }
 
 /** The `selection` argument of `start_chat` and `resume_conversation`. */
 export interface ChatSelection {
   harness: string;
-  model: string | null;
+  model?: string | null;
   configuration_id: string;
+  context_tokens?: number | null;
 }
 
 /** The `configuration` argument of `add_llm_configuration`. */

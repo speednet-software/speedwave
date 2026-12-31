@@ -10,36 +10,27 @@ use crate::runtime::LockedRuntime;
 
 use crate::settings::ProjectSettings;
 
-/// True when no login is needed for the project's provider, or the harness is signed in.
-pub fn check_signed_in(
+pub(crate) fn check_signed_in(
     plugin: &HarnessPlugin,
     runtime: &LockedRuntime,
     project: &str,
+    switch: Option<&SessionSwitch>,
     ensure_healthy: impl FnOnce(&LockedRuntime, &str) -> anyhow::Result<()>,
 ) -> anyhow::Result<bool> {
+    let needs_login = match switch {
+        Some(switch) => signs_in_to(plugin) && switch.entry.kind == LlmProviderKind::AnthropicOauth,
+        None => project_needs_login(plugin, project)?,
+    };
     let mut signed_in = true;
-    if project_needs_login(plugin, project)? {
+    if needs_login {
         let container = crate::runtime::project_claude_container_name(project);
+        let session_env = switch
+            .map(|switch| switch.env.exec_argv())
+            .unwrap_or_default();
         ensure_healthy(runtime, &container)?;
-        signed_in = probe_signed_in(plugin, runtime, &container)?;
+        signed_in = probe(plugin, runtime, &container, &session_env)?;
     } else {
-        log::info!("the provider needs no harness login, skipping the sign-in probe");
-    }
-    Ok(signed_in)
-}
-
-pub(crate) fn check_signed_in_on(
-    plugin: &HarnessPlugin,
-    runtime: &LockedRuntime,
-    project: &str,
-    switch: &SessionSwitch,
-) -> anyhow::Result<bool> {
-    let mut signed_in = true;
-    if signs_in_to(plugin) && switch.entry.kind == LlmProviderKind::AnthropicOauth {
-        let container = crate::runtime::project_claude_container_name(project);
-        signed_in = probe(plugin, runtime, &container, &switch.env.exec_argv())?;
-    } else {
-        log::info!("the configuration needs no harness login, skipping the sign-in probe");
+        log::info!("the provider of the session needs no harness login, skipping the probe");
     }
     Ok(signed_in)
 }
@@ -262,6 +253,61 @@ mod tests {
                 "status",
             ]
         );
+    }
+
+    fn switch_to(configuration: &str, applied: &str) -> SessionSwitch {
+        crate::compose::session_switch(
+            &crate::compose::session_env_test_support::project(applied),
+            &crate::compose::session_env_test_support::conversation(configuration, None),
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_session_on_the_subscription_is_probed_in_its_own_environment_once_the_container_is_healthy(
+    ) {
+        let (runtime, handles) = MockRuntimeBuilder::new()
+            .push_exec_piped_failure("not signed in")
+            .build();
+        let switch = switch_to("anthropic", "openrouter");
+        let mut healthy = None;
+
+        let signed_in = check_signed_in(
+            claude_code(),
+            &runtime,
+            "acme",
+            Some(&switch),
+            |_, container| {
+                healthy = Some(container.to_string());
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert!(!signed_in);
+        let calls = handles.exec_calls.lock().unwrap();
+        assert_eq!(healthy.as_deref(), Some(calls[0].container.as_str()));
+        let env = switch.env.exec_argv();
+        assert!(calls[0].argv.windows(env.len()).any(|part| part == env));
+    }
+
+    #[test]
+    fn a_session_on_a_routed_configuration_starts_without_a_probe_on_a_subscription_project() {
+        let (runtime, handles) = MockRuntimeBuilder::new()
+            .push_exec_piped_failure("not signed in")
+            .build();
+
+        let signed_in = check_signed_in(
+            claude_code(),
+            &runtime,
+            "acme",
+            Some(&switch_to("openrouter", "anthropic")),
+            |_, _| panic!("no probe, no repair"),
+        );
+
+        assert!(signed_in.unwrap());
+        assert!(handles.exec_calls.lock().unwrap().is_empty());
     }
 
     #[test]

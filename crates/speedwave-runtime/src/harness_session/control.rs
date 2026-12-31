@@ -61,6 +61,11 @@ pub enum ControlError {
         /// Time waited.
         timeout: Duration,
     },
+    /// The provider of the session has no answer to the question.
+    NotAnswered {
+        /// Operation that was not sent.
+        subtype: String,
+    },
     /// The session ended before the answer.
     SessionEnded,
     /// The harness rejected the request.
@@ -138,6 +143,10 @@ impl std::fmt::Display for ControlError {
                 "control request '{subtype}' got no response within {} ms",
                 timeout.as_millis()
             ),
+            Self::NotAnswered { subtype } => write!(
+                f,
+                "the provider of this session does not answer the control request '{subtype}'"
+            ),
             Self::SessionEnded => write!(f, "chat session ended before the control response"),
             Self::Rejected(e) => write!(f, "Claude Code rejected the control request: {e}"),
             Self::Malformed(e) => write!(f, "control response was not understood: {e}"),
@@ -151,6 +160,7 @@ impl ControlError {
         match self {
             Self::Write(_) => "Write",
             Self::Timeout { .. } => "Timeout",
+            Self::NotAnswered { .. } => "NotAnswered",
             Self::SessionEnded => "SessionEnded",
             Self::Rejected(_) => "Rejected",
             Self::Malformed(_) => "Malformed",

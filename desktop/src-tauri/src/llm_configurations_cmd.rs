@@ -8,7 +8,7 @@ use speedwave_runtime::api::llm_configurations::{
     self, ConfigurationEdit, ConfigurationError, ConfigurationList, ConfigurationView,
     CredentialChange, Kind, KindOption, NewConfiguration,
 };
-use speedwave_runtime::api::llm_selection::{self, DefaultPair, HarnessChoice};
+use speedwave_runtime::api::llm_selection::{self, ConversationPair, DefaultPair, HarnessChoice};
 
 const MSG_TEST_UNSUPPORTED: &str =
     "a connection test exists only for a server you run, for OpenRouter and for an OpenAI key";
@@ -25,7 +25,8 @@ pub(crate) struct ChatPair {
     harness: String,
     model: Option<String>,
     configuration_id: String,
-    pinned: bool,
+    context_tokens: Option<u32>,
+    of_session: bool,
     configuration: Option<ConfigurationView>,
 }
 
@@ -170,24 +171,29 @@ pub(crate) async fn get_chat_pair(
     crate::chat_registry::validate_tab_id(&tab_id)?;
     let registry = state.inner().clone();
     blocking(move || {
-        let pinned = registry
+        let ran_on = registry
             .entry(&tab_id)
-            .and_then(|entry| entry.session.lock().ok()?.pinned_selection().cloned());
+            .filter(|entry| entry.project == project)
+            .and_then(|entry| entry.ran_on())
+            .map(|ran| ran.pair);
         let default = llm_selection::default_pair(&project).map_err(|e| e.to_string())?;
         Ok(
-            pair_for_tab(pinned.map(|conversation| conversation.pair), default).map(
-                |(pair, pinned)| {
-                    let configuration =
-                        llm_configurations::configuration(&project, &pair.configuration_id).ok();
-                    ChatPair {
-                        harness: pair.harness,
-                        model: pair.model,
-                        configuration_id: pair.configuration_id,
-                        pinned,
-                        configuration,
-                    }
-                },
-            ),
+            pair_for_tab(ran_on, default).map(|(conversation, of_session)| {
+                let ConversationPair {
+                    pair,
+                    context_tokens,
+                } = conversation;
+                let configuration =
+                    llm_configurations::configuration(&project, &pair.configuration_id).ok();
+                ChatPair {
+                    harness: pair.harness,
+                    model: pair.model,
+                    configuration_id: pair.configuration_id,
+                    context_tokens,
+                    of_session,
+                    configuration,
+                }
+            }),
         )
     })
     .await
@@ -292,12 +298,12 @@ fn probe_key(
 }
 
 fn pair_for_tab(
-    pinned: Option<DefaultPair>,
+    ran_on: Option<ConversationPair>,
     default: Option<DefaultPair>,
-) -> Option<(DefaultPair, bool)> {
-    match pinned {
-        Some(selection) => Some((selection, true)),
-        None => default.map(|pair| (pair, false)),
+) -> Option<(ConversationPair, bool)> {
+    match ran_on {
+        Some(pair) => Some((pair, true)),
+        None => default.map(|pair| (pair.into(), false)),
     }
 }
 
@@ -323,20 +329,20 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_with_a_pinned_selection_shows_it_instead_of_the_default() {
-        let (pair, pinned) = pair_for_tab(Some(selection()), Some(default())).unwrap();
+    fn a_tab_that_ran_a_session_shows_its_pair_instead_of_the_default() {
+        let ran_on = ConversationPair::from(selection());
 
-        assert!(pinned);
-        assert_eq!(pair.configuration_id, "anthropic");
-        assert_eq!(pair.model.as_deref(), Some("opus"));
+        let shown = pair_for_tab(Some(ran_on.clone()), Some(default()));
+
+        assert_eq!(shown, Some((ran_on, true)));
     }
 
     #[test]
-    fn a_new_tab_shows_the_default_pair() {
-        let (pair, pinned) = pair_for_tab(None, Some(default())).unwrap();
-
-        assert!(!pinned);
-        assert_eq!(pair.configuration_id, "openrouter");
+    fn a_tab_that_ran_no_session_shows_the_default_pair() {
+        assert_eq!(
+            pair_for_tab(None, Some(default())),
+            Some((default().into(), false))
+        );
     }
 
     #[test]

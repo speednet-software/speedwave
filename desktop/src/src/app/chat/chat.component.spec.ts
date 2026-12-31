@@ -2797,7 +2797,8 @@ describe('ChatComponent', () => {
         harness: 'claude-code',
         model: 'opus',
         configuration_id: 'anthropic',
-        pinned: true,
+        context_tokens: null,
+        of_session: true,
         configuration: anthropic,
       };
       calls = [];

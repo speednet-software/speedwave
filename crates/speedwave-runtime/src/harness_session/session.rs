@@ -130,6 +130,7 @@ struct Launched {
     model: Option<String>,
     effort: Option<String>,
     pinned: Option<PinnedDefault>,
+    conversation: Mutex<Option<ConversationPair>>,
 }
 
 /// A running conversation with a harness.
@@ -294,6 +295,7 @@ fn connect(
             model: model.clone(),
             effort: effort.clone(),
             pinned: plan.pinned.clone(),
+            conversation: Mutex::new(plan.conversation.clone()),
         },
         _ => Launched::default(),
     };
@@ -547,6 +549,16 @@ impl HarnessSession {
         self.owner.launched.effort.as_deref()
     }
 
+    /// The kind of the configuration the session runs on.
+    pub fn provider_kind(&self) -> LlmProviderKind {
+        self.shared().provider_kind()
+    }
+
+    /// The pair the session runs on, when the project had one to start it on.
+    pub fn conversation(&self) -> Option<ConversationPair> {
+        lock(&self.owner.launched.conversation).clone()
+    }
+
     /// Sends a user message.
     pub fn send_message(&self, blocks: &[WireContentBlock]) -> Result<(), SessionError> {
         let typed = joined_text(blocks);
@@ -619,6 +631,11 @@ impl HarnessSession {
     /// Asks the harness a question about the session.
     pub fn query(&self, query: ControlQuery) -> Result<Value, ControlError> {
         let shared = self.shared();
+        if !shared.provider_kind().is_anthropic() {
+            return Err(ControlError::NotAnswered {
+                subtype: query.subtype().to_string(),
+            });
+        }
         shared
             .begin_control(
                 query.subtype(),
@@ -636,13 +653,36 @@ impl HarnessSession {
         parse_session_info(&self.query(ControlQuery::Initialize)?)
     }
 
-    /// Switches the model of the session.
-    pub fn switch_model(&self, model: &str) -> Result<ModelSwitchOutcome, ControlError> {
+    /// Switches the model of the session, `context_tokens` being its context window when known.
+    pub fn switch_model(
+        &self,
+        model: &str,
+        context_tokens: Option<u32>,
+    ) -> Result<ModelSwitchOutcome, ControlError> {
         match self.model_within_pin(model) {
-            Ok(model) => self.ask_for_model(&model),
+            Ok(model) => {
+                let outcome = self.ask_for_model(&model)?;
+                if !matches!(outcome, ModelSwitchOutcome::Refused { .. }) {
+                    self.note_model(&model, context_tokens);
+                }
+                Ok(outcome)
+            }
             Err(departure) => Ok(ModelSwitchOutcome::Refused {
                 reason: departure.to_string(),
             }),
+        }
+    }
+
+    fn note_model(&self, model: &str, context_tokens: Option<u32>) {
+        let shared = self.shared();
+        let mut conversation = lock(&self.owner.launched.conversation);
+        if let Some(running) = conversation.as_mut() {
+            *running = crate::llm_selection::conversation_on(
+                running,
+                shared.provider_kind(),
+                &shared.catalog_id(model),
+                context_tokens,
+            );
         }
     }
 

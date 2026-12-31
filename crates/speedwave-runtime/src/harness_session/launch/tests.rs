@@ -191,7 +191,10 @@ fn the_model_of_the_pair_launches_the_session_unless_the_tab_chose_another() {
     assert_eq!(of_the_tab["model"], "haiku");
 }
 
-fn start_on(applied: LlmConfig, switch_to: Option<ConversationPair>) -> LaunchInputs {
+fn start_on(
+    applied: crate::config::LlmConfig,
+    switch_to: Option<ConversationPair>,
+) -> LaunchInputs {
     let switch = switch_to.as_ref().map(|conversation| {
         crate::compose::session_switch(&applied, conversation)
             .expect("served")
@@ -243,6 +246,46 @@ fn a_session_in_the_environment_of_the_container_keeps_the_project_flags_and_the
         start_of(plan)["launch_args"],
         serde_json::json!(["--project-only"])
     );
+}
+
+#[test]
+fn a_routed_session_runs_on_the_model_and_the_window_it_is_served_with() {
+    let applied = crate::compose::session_env_test_support::project("anthropic");
+    let on_local = selection("claude-code", None, "local");
+
+    let plan = assemble(&request(), start_on(applied, Some(on_local.into()))).expect("a plan");
+
+    assert_eq!(
+        plan.conversation,
+        Some(ConversationPair {
+            pair: selection("claude-code", Some("qwen3"), "local"),
+            context_tokens: Some(32_768),
+        })
+    );
+}
+
+#[test]
+fn an_anthropic_session_runs_on_the_model_it_launched_with() {
+    let conversation_of = |tab_model| {
+        let on_the_account_default = LaunchInputs {
+            conversation: Some(selection("claude-code", None, "anthropic").into()),
+            model_pin: Some("claude-sonnet-5".to_string()),
+            ..inputs()
+        };
+        started_with(tab_model, on_the_account_default)
+            .expect("a plan")
+            .conversation
+            .expect("a pair")
+            .pair
+            .model
+    };
+
+    assert_eq!(conversation_of(None).as_deref(), Some("claude-sonnet-5"));
+    assert_eq!(
+        conversation_of(Some("claude-opus-5[1m]")).as_deref(),
+        Some("claude-opus-5[1m]")
+    );
+    assert_eq!(conversation_of(Some("default")), None);
 }
 
 fn pinned_model(model: &str) -> speedwave_llm_config::PinnedDefault {

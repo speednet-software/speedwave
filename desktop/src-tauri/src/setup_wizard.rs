@@ -242,15 +242,6 @@ fn probe_claude_sign_in(rt: &runtime::LockedRuntime, project: &str) -> anyhow::R
     )
 }
 
-pub fn check_claude_auth(project: &str) -> anyhow::Result<bool> {
-    speedwave_runtime::api::harness::check_signed_in(
-        speedwave_runtime::api::harness::claude_code(),
-        &runtime::detect_runtime(),
-        project,
-        |rt, container| crate::containers_cmd::ensure_exec_healthy(rt, project, container),
-    )
-}
-
 pub(crate) fn claude_sign_in_verdict(project: &str) -> anyhow::Result<Option<bool>> {
     let rt = runtime::detect_runtime();
     if !rt.is_available() || !runtime::project_has_compose_file(project) {

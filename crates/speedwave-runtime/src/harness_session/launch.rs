@@ -1,13 +1,14 @@
 use super::session::{Resume, SessionRequest};
 use super::OpenError;
 use crate::compose::{SessionEnv, SessionSwitch};
-use crate::config::{self, LlmConfig, LlmProviderKind};
+use crate::config::{self, LlmProviderEntry, LlmProviderKind};
 use crate::defaults::{DEFAULT_FLAGS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS};
-use crate::harness::claude_code;
+use crate::harness::{claude_code, HarnessPlugin};
 use crate::llm_selection::TabStart;
+use crate::runtime::LockedRuntime;
 use speedwave_claude_code_adapter::CONTAINER_PROJECT_DIR;
 use speedwave_harness_protocol::{CoreMessage, ResumeSnapshot};
-use speedwave_llm_config::{ConversationPair, PinnedDefault};
+use speedwave_llm_config::{ConversationPair, DefaultPair, PinnedDefault};
 use std::path::Path;
 
 const MAX_MESSAGE_ID_LEN: usize = 128;
@@ -20,12 +21,39 @@ pub(super) struct Provider {
     pub(super) entry_model: Option<String>,
 }
 
+/// What a start would run on, checked before anything is stopped for it.
+pub struct CheckedStart {
+    conversation: Option<ConversationPair>,
+    plugin: &'static HarnessPlugin,
+    switch: Option<SessionSwitch>,
+}
+
+impl CheckedStart {
+    /// The pair the start runs on, when the project has one.
+    pub fn conversation(&self) -> Option<&ConversationPair> {
+        self.conversation.as_ref()
+    }
+
+    /// True when the configuration of the start needs no harness login, or the harness is signed in.
+    pub fn check_signed_in(
+        &self,
+        runtime: &LockedRuntime,
+        project: &str,
+        ensure_healthy: impl FnOnce(&LockedRuntime, &str) -> anyhow::Result<()>,
+    ) -> anyhow::Result<bool> {
+        crate::harness::check_signed_in(
+            self.plugin,
+            runtime,
+            project,
+            self.switch.as_ref(),
+            ensure_healthy,
+        )
+    }
+}
+
 impl Provider {
-    fn of(switch: Option<&SessionSwitch>, applied: &LlmConfig) -> Self {
-        match switch
-            .map(|switch| &switch.entry)
-            .or(applied.active_provider())
-        {
+    fn of(entry: Option<&LlmProviderEntry>) -> Self {
+        match entry {
             Some(entry) => Self {
                 kind: entry.kind,
                 entry_id: entry.id.clone(),
@@ -58,17 +86,48 @@ pub(super) struct Plan {
     pub(super) spawn_impose: Option<String>,
     pub(super) session_env: Option<SessionEnv>,
     pub(super) pinned: Option<PinnedDefault>,
+    pub(super) conversation: Option<ConversationPair>,
+}
+
+/// Checks the pair and the model a start of the project asks for.
+pub fn check_start(
+    project: &str,
+    asked: Option<&ConversationPair>,
+    model_override: Option<&str>,
+) -> Result<CheckedStart, OpenError> {
+    let start = tab_start(project, asked)?;
+    let (plugin, switch) = (start.plugin, start.switch.clone());
+    let inputs = inputs_of(crate::consts::data_dir(), project, start);
+    if inputs.provider.kind.is_anthropic() {
+        launch_model(&inputs, model_override).map_err(OpenError::Refused)?;
+    }
+    Ok(CheckedStart {
+        conversation: inputs.conversation,
+        plugin,
+        switch,
+    })
 }
 
 pub(super) fn read_inputs(request: &SessionRequest) -> Result<LaunchInputs, OpenError> {
     let project = request.project.as_str();
-    let start = crate::llm_selection::tab_start(project, request.selection.as_ref())
-        .map_err(|e| OpenError::Refused(e.to_string()))?;
+    let start = tab_start(project, request.selection.as_ref())?;
     Ok(inputs_of(crate::consts::data_dir(), project, start))
 }
 
+fn tab_start(project: &str, asked: Option<&ConversationPair>) -> Result<TabStart, OpenError> {
+    crate::llm_selection::tab_start(project, asked).map_err(|e| OpenError::Refused(e.to_string()))
+}
+
 fn inputs_of(data_dir: &Path, project: &str, start: TabStart) -> LaunchInputs {
-    let provider = Provider::of(start.switch.as_ref(), &start.applied);
+    let entry = start
+        .switch
+        .as_ref()
+        .map(|switch| &switch.entry)
+        .or(start.applied.active_provider());
+    let provider = Provider::of(entry);
+    let conversation = start
+        .conversation
+        .map(|conversation| served_on(conversation, entry));
     let rendered_model = if start.switch.is_some() || provider.kind.is_anthropic() {
         None
     } else {
@@ -92,7 +151,20 @@ fn inputs_of(data_dir: &Path, project: &str, start: TabStart) -> LaunchInputs {
         rendered_model,
         session_env,
         pinned: start.pinned,
-        conversation: start.conversation,
+        conversation,
+    }
+}
+
+fn served_on(conversation: ConversationPair, entry: Option<&LlmProviderEntry>) -> ConversationPair {
+    match entry.filter(|entry| !entry.kind.is_anthropic()) {
+        Some(entry) => ConversationPair {
+            pair: DefaultPair {
+                model: entry.model.clone(),
+                ..conversation.pair
+            },
+            context_tokens: entry.context_tokens,
+        },
+        None => conversation,
     }
 }
 
@@ -137,6 +209,11 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
         .resume
         .as_ref()
         .and(request.resume_snapshot.clone().map(Box::new));
+    let kind = inputs.provider.kind;
+    let conversation = inputs.conversation.map(|conversation| match &model {
+        Some(model) => crate::llm_selection::conversation_on(&conversation, kind, model, None),
+        None => conversation,
+    });
     let start = CoreMessage::StartSession {
         model,
         effort: launch_effort_level(inputs.effort_pin.as_deref()),
@@ -156,6 +233,7 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
         spawn_impose,
         session_env: inputs.session_env,
         pinned: inputs.pinned,
+        conversation,
     })
 }
 

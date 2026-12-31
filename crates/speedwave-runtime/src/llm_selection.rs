@@ -1,6 +1,6 @@
 use crate::compose::SessionSwitch;
-use crate::config::{LlmConfig, ResolvedClaudeConfig};
-use crate::defaults::{ANTHROPIC_MODELS, DEFAULT_MODEL_ALIAS};
+use crate::config::{LlmConfig, LlmProviderKind, ResolvedClaudeConfig};
+use crate::defaults::{canonical_anthropic_model_id, ANTHROPIC_MODELS, DEFAULT_MODEL_ALIAS};
 use crate::feature_flags::Feature;
 use crate::harness::{HarnessPlugin, Interactive};
 use crate::runtime::LockedRuntime;
@@ -89,12 +89,13 @@ impl InteractiveLaunch {
 
     /// True when the configuration of the session needs no harness login, or the harness is signed in.
     pub fn check_signed_in(&self, runtime: &LockedRuntime, project: &str) -> anyhow::Result<bool> {
-        match &self.switch {
-            None => crate::harness::check_signed_in(self.plugin, runtime, project, |_, _| Ok(())),
-            Some(switch) => {
-                crate::harness::check_signed_in_on(self.plugin, runtime, project, switch)
-            }
-        }
+        crate::harness::check_signed_in(
+            self.plugin,
+            runtime,
+            project,
+            self.switch.as_ref(),
+            |_, _| Ok(()),
+        )
     }
 }
 
@@ -175,14 +176,6 @@ fn harness_choices_in(
     project: &str,
 ) -> Result<Vec<HarnessChoice>, SelectionError> {
     Project::read(data_dir, project)?.harness_choices()
-}
-
-/// The pair a conversation asked to run on `asked` runs.
-pub fn launch_selection(
-    project: &str,
-    asked: &ConversationPair,
-) -> Result<ConversationPair, SelectionError> {
-    Project::read(crate::consts::data_dir(), project)?.launch_selection(asked)
 }
 
 pub(crate) fn tab_start(
@@ -501,6 +494,18 @@ fn startable(
         }
     })?;
     Ok((plugin, switch))
+}
+
+pub(crate) fn conversation_on(
+    conversation: &ConversationPair,
+    kind: LlmProviderKind,
+    model: &str,
+    context_tokens: Option<u32>,
+) -> ConversationPair {
+    conversation.on_model(kind.into(), model, context_tokens, |model| {
+        let id = canonical_anthropic_model_id(model);
+        ANTHROPIC_MODELS.iter().any(|listed| listed.id == id)
+    })
 }
 
 fn model_flags(model: Option<&str>) -> Vec<String> {

@@ -1563,7 +1563,7 @@ export class ChatSessionStore {
         selection !== null || (tabModel !== null && tabModel !== projectDefault.model);
       if (pair && offDefault) {
         const harnesses = await listLlmPairs<HarnessChoice[]>(this.deps.tauri, { project });
-        const pinned = selection ? choicesNamed(harnesses, pair, selection.model) : [];
+        const pinned = selection ? choicesNamed(harnesses, pair, selection.model ?? null) : [];
         const launched = choicesNamed(harnesses, pair, tabModel);
         const refused = [...pinned, ...launched].find((choice) => choice.unavailable);
         if (refused?.unavailable) reason = backOnDefaultPair(refused.unavailable.reason);

@@ -83,6 +83,7 @@ fn plan() -> Plan {
         spawn_impose: None,
         session_env: None,
         pinned: None,
+        conversation: None,
     }
 }
 
@@ -437,7 +438,7 @@ fn a_control_query_nobody_answers_times_out_with_todays_text() {
 fn a_failure_the_adapter_reports_keeps_its_class_and_text() {
     let (session, _events, mut adapter) = started(fast());
     let asking = session.clone();
-    let switch = std::thread::spawn(move || asking.switch_model("claude-x"));
+    let switch = std::thread::spawn(move || asking.switch_model("claude-x", None));
     let request_id = adapter.hear_request_id();
     adapter.say(&format!(
         r#"{{"type":"control_reply","request_id":"{request_id}","result":{{"status":"failure","error":{{"class":"rejected","message":"unknown model"}}}}}}"#
@@ -456,7 +457,7 @@ fn a_failure_the_adapter_reports_keeps_its_class_and_text() {
 fn a_timeout_the_adapter_reports_is_an_unconfirmed_model_switch() {
     let (session, _events, mut adapter) = started(fast());
     let asking = session.clone();
-    let switch = std::thread::spawn(move || asking.switch_model("claude-x"));
+    let switch = std::thread::spawn(move || asking.switch_model("claude-x", None));
     let request_id = adapter.hear_request_id();
     adapter.say(&format!(
         r#"{{"type":"control_reply","request_id":"{request_id}","result":{{"status":"failure","error":{{"class":"timeout","subtype":"set_model","timeout_ms":20000}}}}}}"#
@@ -500,7 +501,7 @@ fn a_switch_to_a_model_off_the_organization_pin_is_refused_before_the_adapter() 
     let (session, _events, mut adapter) =
         started_under_a_pin_of("opus", provider(LlmProviderKind::AnthropicOauth));
 
-    let outcome = session.switch_model("sonnet").expect("an outcome");
+    let outcome = session.switch_model("sonnet", None).expect("an outcome");
 
     assert_eq!(
         outcome,
@@ -516,7 +517,7 @@ fn a_switch_to_a_model_off_the_organization_pin_is_refused_before_the_adapter() 
 fn asked_of_the_adapter(session: &HarnessSession, adapter: &mut Adapter, model: &str) -> String {
     let asking = session.clone();
     let wanted = model.to_string();
-    let switch = std::thread::spawn(move || asking.switch_model(&wanted));
+    let switch = std::thread::spawn(move || asking.switch_model(&wanted, None));
     let CoreMessage::SetModel { request_id, model } = adapter.hear() else {
         panic!("expected set_model");
     };
@@ -545,6 +546,82 @@ fn a_switch_to_the_pinned_model_or_the_default_reaches_the_adapter_under_the_wir
             "openrouter/vendor/x"
         );
     }
+    session.stop();
+}
+
+fn started_on(kind: LlmProviderKind, model: &str) -> (HarnessSession, SessionEvents, Adapter) {
+    let (transport, mut adapter) = wire(fast());
+    adapter.say_ready();
+    let mut plan = plan();
+    plan.provider = provider(kind);
+    plan.conversation = Some(crate::compose::session_env_test_support::conversation(
+        "anthropic",
+        Some(model),
+    ));
+    let (session, events) = connect(transport, plan, fast(), None, None).expect("starts");
+    assert!(matches!(adapter.hear(), CoreMessage::StartSession { .. }));
+    (session, events, adapter)
+}
+
+#[test]
+fn a_session_keeps_the_pair_it_started_on_until_a_switch_changes_its_model() {
+    let (session, _events, mut adapter) = started_on(LlmProviderKind::OpenRouter, "vendor/x");
+    let started = session.conversation().expect("a pair");
+    let asking = session.clone();
+
+    let switch = std::thread::spawn(move || asking.switch_model("anthropic/vendor/y", Some(8_192)));
+    let request_id = adapter.hear_request_id();
+    adapter.say(&format!(
+        r#"{{"type":"control_reply","request_id":"{request_id}","result":{{"status":"failure","error":{{"class":"timeout","subtype":"set_model","timeout_ms":20000}}}}}}"#
+    ));
+    switch.join().expect("thread").expect("an outcome");
+
+    let switched = session.conversation().expect("a pair");
+    assert_eq!(started.pair.model.as_deref(), Some("vendor/x"));
+    assert_eq!(switched.pair.model.as_deref(), Some("vendor/y"));
+    assert_eq!(switched.context_tokens, Some(8_192));
+    assert_eq!(
+        switched.pair.configuration_id,
+        started.pair.configuration_id
+    );
+    session.stop();
+}
+
+#[test]
+fn a_refused_switch_leaves_the_pair_of_the_session() {
+    let (session, _events, mut adapter) =
+        started_on(LlmProviderKind::AnthropicOauth, "claude-opus-5");
+    let started = session.conversation();
+    let asking = session.clone();
+
+    let switch = std::thread::spawn(move || asking.switch_model("claude-sonnet-5", None));
+    let request_id = adapter.hear_request_id();
+    adapter.say(&format!(
+        r#"{{"type":"control_reply","request_id":"{request_id}","result":{{"status":"failure","error":{{"class":"rejected","message":"unknown model"}}}}}}"#
+    ));
+    switch.join().expect("thread").expect("an outcome");
+
+    assert_eq!(session.conversation(), started);
+    session.stop();
+}
+
+#[test]
+fn a_routed_session_is_never_asked_what_only_anthropic_answers() {
+    let (session, _events, mut adapter) = started_on(LlmProviderKind::OpenRouter, "vendor/x");
+
+    for query in [
+        ControlQuery::Initialize,
+        ControlQuery::Usage,
+        ControlQuery::ContextUsage,
+    ] {
+        assert!(matches!(
+            session.query(query),
+            Err(ControlError::NotAnswered { .. })
+        ));
+    }
+
+    session.interrupt().expect("sent");
+    assert_eq!(adapter.hear(), CoreMessage::InterruptTurn);
     session.stop();
 }
 

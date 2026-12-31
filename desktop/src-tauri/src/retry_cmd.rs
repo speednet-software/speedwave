@@ -7,7 +7,10 @@ use tauri::AppHandle;
 
 use crate::chat_registry::{self, SharedChatSessions, TabEntry};
 
-use speedwave_runtime::api::harness_session::{validate_message_id, validate_session_id};
+use speedwave_runtime::api::harness_session::{
+    check_start, validate_message_id, validate_session_id,
+};
+use speedwave_runtime::api::llm_selection::ConversationPair;
 
 /// Errors surfaced to the frontend from `retry_last_turn`, serialised as a
 /// tagged enum (`{ "kind": "NoAssistantTurn" }` etc.) for kind-only matching.
@@ -35,6 +38,7 @@ impl std::fmt::Display for RetryError {
 impl std::error::Error for RetryError {}
 
 pub(crate) trait SessionDriver {
+    fn check(&mut self, model: Option<&str>) -> Result<(), String>;
     fn stop(&mut self) -> Result<(), String>;
     fn start_with_retry(
         &mut self,
@@ -49,9 +53,18 @@ struct ChatSessionDriver<'a> {
     tab_id: String,
     registry: SharedChatSessions,
     app_handle: &'a AppHandle,
+    conversation: Option<ConversationPair>,
 }
 
 impl SessionDriver for ChatSessionDriver<'_> {
+    fn check(&mut self, model: Option<&str>) -> Result<(), String> {
+        let ran = self.entry.ran_on().map(|ran| ran.pair);
+        let checked =
+            check_start(&self.entry.project, ran.as_ref(), model).map_err(|e| e.to_string())?;
+        self.conversation = checked.conversation().cloned();
+        Ok(())
+    }
+
     fn stop(&mut self) -> Result<(), String> {
         let mut old = {
             let mut guard = self
@@ -59,7 +72,8 @@ impl SessionDriver for ChatSessionDriver<'_> {
                 .session
                 .lock()
                 .map_err(|e| format!("session lock poisoned: {e}"))?;
-            std::mem::replace(&mut *guard, self.entry.fresh_session(&self.tab_id))
+            let fresh = self.entry.fresh_session(&self.tab_id, guard.ran_on());
+            std::mem::replace(&mut *guard, fresh)
         };
         old.stop().map_err(|e| e.to_string())?;
         drop(old);
@@ -87,6 +101,7 @@ impl SessionDriver for ChatSessionDriver<'_> {
                 Some(user_uuid),
                 allow_log_truncate,
                 model,
+                self.conversation.clone(),
             )
             .map_err(|e| e.to_string())
     }
@@ -117,6 +132,7 @@ pub async fn retry_last_turn(
             tab_id,
             registry,
             app_handle: &app_handle,
+            conversation: None,
         };
         retry_last_turn_inner(
             &session_id,
@@ -147,6 +163,7 @@ pub(crate) fn retry_last_turn_inner(
     let _serialize = start_serialize
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    driver.check(model).map_err(RetryError::ResumeFailed)?;
     driver.stop().map_err(RetryError::ResumeFailed)?;
     driver
         .start_with_retry(session_id, user_uuid, model)
@@ -178,11 +195,16 @@ mod tests {
     struct MockDriver {
         stop_calls: u32,
         start_calls: Vec<(String, String, Option<String>)>,
+        check_err: Option<String>,
         stop_err: Option<String>,
         start_err: Option<String>,
     }
 
     impl SessionDriver for MockDriver {
+        fn check(&mut self, _model: Option<&str>) -> Result<(), String> {
+            self.check_err.clone().map_or(Ok(()), Err)
+        }
+
         fn stop(&mut self) -> Result<(), String> {
             self.stop_calls += 1;
             match &self.stop_err {
@@ -227,6 +249,29 @@ mod tests {
             drv.start_calls,
             vec![(VALID_SESSION.to_string(), VALID_UUID.to_string(), None)]
         );
+    }
+
+    #[test]
+    fn a_retry_the_pair_of_the_conversation_does_not_allow_keeps_the_running_session() {
+        let mut drv = MockDriver {
+            check_err: Some("the pair cannot start".to_string()),
+            ..Default::default()
+        };
+
+        let refused = retry_last_turn_inner(
+            VALID_SESSION,
+            VALID_UUID,
+            None,
+            &std::sync::Mutex::new(()),
+            &mut drv,
+        );
+
+        assert_eq!(
+            refused,
+            Err(RetryError::ResumeFailed("the pair cannot start".into()))
+        );
+        assert_eq!(drv.stop_calls, 0);
+        assert!(drv.start_calls.is_empty());
     }
 
     #[test]
@@ -349,6 +394,10 @@ mod tests {
     }
 
     impl SessionDriver for OrderedDriver {
+        fn check(&mut self, _model: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+
         fn stop(&mut self) -> Result<(), String> {
             self.log.lock().unwrap().push("retry stop");
             if let Some(stopped) = self.stopped.take() {

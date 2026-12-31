@@ -9,7 +9,6 @@ use speedwave_runtime::api::defaults::{
     OneMillionContext, ANTHROPIC_MODELS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS, ONE_MILLION_SUFFIX,
 };
 use speedwave_runtime::api::harness_session::{ModelRow, SessionInfo};
-use speedwave_runtime::api::settings::{self, ProjectSettings};
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -251,41 +250,41 @@ fn pin_needs_rewrite(id: &str, pin: &str, wire_id: &str) -> bool {
     true
 }
 
-pub(crate) fn session_info_for(
+pub(crate) fn picker_for(
     registry: &SharedChatSessions,
     project: &str,
-) -> Option<SessionInfo> {
-    match crate::chat_session_cmd::session_info_state_inner(registry, project) {
-        SessionInfoState::Ready { info } => Some(info),
-        SessionInfoState::Pending | SessionInfoState::Unavailable => None,
+    tab_id: Option<&str>,
+) -> Result<Option<ModelPicker>, String> {
+    let kind = registry
+        .session_for_queries(project, tab_id)
+        .and_then(|session| session.try_lock().ok()?.provider_kind());
+    match kind {
+        Some(kind) if !kind.is_anthropic() => {
+            Err("the model picker rows exist for Anthropic providers only".to_string())
+        }
+        Some(kind) => Ok(rows_of(
+            kind,
+            &crate::chat_session_cmd::session_info_state_inner(registry, project, tab_id),
+        )),
+        None => Ok(None),
     }
 }
 
-pub(crate) fn picker_for(
-    project_settings: &ProjectSettings,
-    registry: &SharedChatSessions,
-    project: &str,
-) -> Result<Option<ModelPicker>, String> {
-    let summary = crate::containers_cmd::active_provider_summary_from(project_settings)?;
-    if !summary.kind.is_anthropic() {
-        return Err("the model picker rows exist for Anthropic providers only".to_string());
+fn rows_of(kind: LlmProviderKind, state: &SessionInfoState) -> Option<ModelPicker> {
+    match state {
+        SessionInfoState::Ready { info } => build_picker(info, plan_for(kind, Some(info))),
+        SessionInfoState::Pending | SessionInfoState::Unavailable => None,
     }
-    let info = session_info_for(registry, project);
-    let plan = plan_for(summary.kind, info.as_ref());
-    Ok(info.as_ref().and_then(|info| build_picker(info, plan)))
 }
 
 #[tauri::command]
 pub(crate) fn list_model_picker(
     project: String,
+    tab_id: Option<String>,
     state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<Option<ModelPicker>, String> {
     check_project(&project)?;
-    let mut project_settings = settings::load(&project)
-        .map_err(|e| e.to_string())?
-        .settings;
-    crate::llm_cmd::restrict_to_llm_policy(&mut project_settings)?;
-    picker_for(&project_settings, state.inner(), &project)
+    picker_for(state.inner(), &project, tab_id.as_deref())
 }
 
 #[cfg(test)]
@@ -298,7 +297,6 @@ mod tests {
     use super::*;
     use crate::session_usage::test_support::fixture;
     use serde::Deserialize;
-    use speedwave_runtime::api::config;
     use speedwave_runtime::api::harness_session::AccountInfo;
 
     fn fixture_info(run: &str) -> SessionInfo {
@@ -1039,67 +1037,42 @@ mod tests {
         );
     }
 
-    fn anthropic_oauth_config() -> ProjectSettings {
-        ProjectSettings {
-            claude: Some(config::ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(config::LlmConfig {
-                    schema_version: Some(config::LLM_SCHEMA_VERSION),
-                    providers: vec![config::LlmProviderEntry {
-                        id: config::ANTHROPIC_PROVIDER_ID.to_string(),
-                        kind: LlmProviderKind::AnthropicOauth,
-                        base_url: None,
-                        model: None,
-                        has_api_key: false,
-                        context_tokens: None,
-                        has_custom_headers: false,
-                    }],
-                    active: Some(config::LlmActive {
-                        provider_id: config::ANTHROPIC_PROVIDER_ID.to_string(),
-                        model: None,
-                    }),
-                    ..Default::default()
-                }),
-            }),
-            ..Default::default()
-        }
-    }
-
     fn idle_registry(project: &str) -> (SharedChatSessions, crate::chat_registry::TabEntry) {
         crate::chat_registry::test_support::registry_with(project)
     }
 
     #[test]
     fn picker_offers_no_rows_until_the_session_reports_its_models() {
-        let cfg = anthropic_oauth_config();
         let (registry, entry) = idle_registry("proj");
 
-        assert_eq!(picker_for(&cfg, &registry, "proj").unwrap(), None);
+        assert_eq!(picker_for(&registry, "proj", None).unwrap(), None);
 
         let held = entry.session.lock().unwrap();
-        let respawning = picker_for(&cfg, &registry, "proj");
+        let respawning = picker_for(&registry, "proj", None);
         drop(held);
         assert_eq!(respawning.unwrap(), None);
+        for state in [SessionInfoState::Pending, SessionInfoState::Unavailable] {
+            assert_eq!(rows_of(LlmProviderKind::AnthropicOauth, &state), None);
+        }
+    }
+
+    #[test]
+    fn picker_offers_the_rows_of_the_plan_of_the_session() {
+        let ready = SessionInfoState::Ready {
+            info: fixture_info("run_A"),
+        };
+
+        let rows = rows_of(LlmProviderKind::AnthropicOauth, &ready)
+            .unwrap()
+            .rows;
+
+        assert!(!rows.is_empty());
     }
 
     #[test]
     fn picker_offers_no_rows_for_a_project_without_a_tab() {
-        let cfg = anthropic_oauth_config();
         let registry: SharedChatSessions =
             std::sync::Arc::new(crate::chat_registry::ChatSessions::default());
-        assert_eq!(picker_for(&cfg, &registry, "proj").unwrap(), None);
-    }
-
-    #[test]
-    fn picker_rows_exist_for_anthropic_providers_only() {
-        let mut cfg = anthropic_oauth_config();
-        cfg.edit_llm_view(|llm| {
-            llm.providers[0].kind = LlmProviderKind::Local;
-            llm.providers[0].base_url = Some("http://host.docker.internal:11434".to_string());
-        });
-
-        let err = picker_for(&cfg, &idle_registry("proj").0, "proj").unwrap_err();
-        assert!(err.contains("Anthropic providers only"), "{err}");
+        assert_eq!(picker_for(&registry, "proj", None).unwrap(), None);
     }
 }
