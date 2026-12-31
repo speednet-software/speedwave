@@ -6,6 +6,7 @@ import {
   openUsage,
   configureLocalProvider,
   configureOpenRouter,
+  removeConfiguration,
   pickComposerModel,
   sendMessageAndWait,
   lastAssistantText,
@@ -105,6 +106,7 @@ describe('Local Provider + Resume', function () {
     await openLlmSettings();
     await configureOpenRouter(requireOpenrouterKey());
     expect(await storedProviderModel('openrouter')).toBe(requireOpenrouterModel());
+    expect(await removeConfiguration('local')).toBe(true);
     await applyPendingChangesAndWait();
     await openChat();
     await useCheapOpenRouterModel();

@@ -27,6 +27,7 @@ import {
   composerModelLabel,
   configureAnthropicApiKey,
   removeAnthropicApiKey,
+  removeConfiguration,
   requireAnthropicKey,
   pickComposerModel,
   sendMessageAndWait,
@@ -352,6 +353,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
 
     await openLlmSettings();
     await configureOpenRouter(requireOpenrouterKey());
+    expect(await removeConfiguration('local')).toBe(true);
     await applyPendingChangesAndWait();
     await openChat();
   });

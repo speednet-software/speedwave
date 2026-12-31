@@ -3,12 +3,15 @@ import { activeTabId, chatSpawn, waitForReadySession } from './spawn-args';
 import { defaultProjectSlug, openProjects } from './projects';
 import { invokeOr } from './tauri-invoke';
 
-function requireEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) {
-    throw new Error(`${name} is not set — export it (e.g. \`set -a && source .env\`)`);
-  }
-  return value;
+const OPENROUTER_NAME = 'e2e OpenRouter';
+const ANTHROPIC_KEY_NAME = 'e2e Anthropic key';
+const LOCAL_NAME = 'e2e local server';
+
+export interface StoredConfiguration {
+  id: string;
+  kind: string;
+  name: string;
+  model: string | null;
 }
 
 export function requireOpenrouterModel(): string {
@@ -31,16 +34,24 @@ export function requireLocalLlm(): { baseUrl: string; apiKey: string; model: str
   };
 }
 
+export async function openLlmSettings(): Promise<void> {
+  await openProjectSection('llm', '[data-testid="llm-add-configuration"]');
+}
+
+function requireEnv(name: string): string {
+  const value = process.env[name];
+  if (!value) {
+    throw new Error(`${name} is not set: export it (e.g. \`set -a && source .env\`)`);
+  }
+  return value;
+}
+
 async function openProjectSection(section: string, appears: string): Promise<void> {
   await openProjects();
   await clickUntil(`[data-testid="project-tab-${section}"]`, appears, {
     timeout: 25_000,
     timeoutMsg: `${appears} never appeared after opening the ${section} subsection of the default project`,
   });
-}
-
-export async function openLlmSettings(): Promise<void> {
-  await openProjectSection('llm', '[data-testid="llm-add-configuration"]');
 }
 
 export async function leaveLlmSettings(): Promise<void> {
@@ -58,10 +69,6 @@ export async function storedProviderModel(providerId: string): Promise<string | 
   );
   return config?.providers?.find((p) => p.id === providerId)?.model ?? null;
 }
-
-const OPENROUTER_NAME = 'e2e OpenRouter';
-const ANTHROPIC_KEY_NAME = 'e2e Anthropic key';
-const LOCAL_NAME = 'e2e local server';
 
 export async function openAddConfigurationForm(kind: string): Promise<void> {
   await clickUntil('[data-testid="llm-add-configuration"]', `[data-testid="llm-add-${kind}"]`, {
@@ -123,23 +130,37 @@ export async function removeAnthropicApiKey(): Promise<void> {
   let removed = false;
   try {
     await openLlmSettings();
-    const row = await $(configurationRow('anthropic_api_key'));
-    if (await row.isExisting()) {
-      await (await row.$('[data-testid="llm-action-remove"]')).click();
-      await (await row.$('[data-testid="llm-action-remove-confirm"]')).click();
-      await browser.waitUntil(
-        async () => !(await $(configurationRow('anthropic_api_key')).isExisting()),
-        {
-          timeout: 15_000,
-          interval: 500,
-          timeoutMsg: 'the Anthropic API key configuration is still listed after remove',
-        }
-      );
-      removed = true;
-    }
+    removed = await removeConfiguration('anthropic_api_key');
   } finally {
     await restartAfterKeyChange(removed);
   }
+}
+
+export async function removeConfiguration(kind: string): Promise<boolean> {
+  const stored = (await configurationOfKind(kind)) !== null;
+  if (stored) {
+    await $(configurationRow(kind)).waitForExist({
+      timeout: 15_000,
+      timeoutMsg: `the ${kind} configuration never showed in the list`,
+    });
+    await (await $(`${configurationRow(kind)} [data-testid="llm-action-remove"]`)).click();
+    await (await $(`${configurationRow(kind)} [data-testid="llm-action-remove-confirm"]`)).click();
+    await browser.waitUntil(async () => !(await $(configurationRow(kind)).isExisting()), {
+      timeout: 15_000,
+      interval: 500,
+      timeoutMsg: `the ${kind} configuration is still listed after remove`,
+    });
+  }
+  return stored;
+}
+
+export async function configurationOfKind(kind: string): Promise<StoredConfiguration | null> {
+  const list = await invokeOr<{ configurations: StoredConfiguration[] } | null>(
+    null,
+    'list_llm_configurations',
+    { project: await defaultProjectSlug() }
+  );
+  return list?.configurations.find((c) => c.kind === kind) ?? null;
 }
 
 export async function anthropicAuthMethod(): Promise<'oauth' | 'api key'> {
@@ -312,16 +333,23 @@ export async function pickComposerModel(catalogId: string): Promise<void> {
   });
 }
 
-export async function pickComposerPair(configurationId: string): Promise<string> {
-  await (await $('[data-testid="composer-model-badge"]')).click();
-  const choice = await $(`[data-testid^="model-selector-pair-${configurationId}-"]`);
-  await choice.waitForExist({
-    timeout: 30_000,
-    timeoutMsg: `the composer selector listed no pair of the configuration ${configurationId}`,
-  });
-  const text = await choice.getText();
-  await choice.click();
-  return text;
+export async function pickComposerPair(configurationId: string, model: string): Promise<void> {
+  const pair = `[data-testid="model-selector-pair-${configurationId}-${model}"]`;
+  await browser.waitUntil(
+    async () => {
+      if (await $(pair).isExisting()) return true;
+      if (!(await $('[data-testid="model-selector-search"]').isExisting())) {
+        await (await $('[data-testid="composer-model-badge"]')).click();
+      }
+      return await $(pair).isExisting();
+    },
+    {
+      timeout: 30_000,
+      interval: 1_000,
+      timeoutMsg: `the composer selector never listed ${model} of the configuration ${configurationId}`,
+    }
+  );
+  await (await $(pair)).click();
 }
 
 export async function useCheapOpenRouterModel(): Promise<void> {
@@ -461,28 +489,6 @@ export async function modelRowsUnpriced(model: string, timeoutMs = 30_000): Prom
   return true;
 }
 
-export async function readUsd(selector: string): Promise<number | null> {
-  const el = await $(selector);
-  if (!(await el.isExisting())) return null;
-  const match = (await el.getText()).trim().match(/\$([0-9]+(?:\.[0-9]+)?)/);
-  return match ? parseFloat(match[1]) : null;
-}
-
-export async function waitForUsd(
-  selector: string,
-  opts: { timeout: number; interval: number; timeoutMsg: string }
-): Promise<number> {
-  let resolved: number | null = null;
-  await browser.waitUntil(async () => {
-    const value = await readUsd(selector);
-    if (value === null) return false;
-    resolved = value;
-    return true;
-  }, opts);
-  if (resolved === null) throw new Error(`waitForUsd resolved without a value for ${selector}`);
-  return resolved;
-}
-
 export async function waitForDashboardUsd(opts: {
   timeout: number;
   interval: number;
@@ -524,6 +530,13 @@ export async function staysUnpriced(selector: string, windowMs = 15_000): Promis
     await browser.pause(1_000);
   }
   return (await readUsd(selector)) === null;
+}
+
+async function readUsd(selector: string): Promise<number | null> {
+  const el = await $(selector);
+  if (!(await el.isExisting())) return null;
+  const match = (await el.getText()).trim().match(/\$([0-9]+(?:\.[0-9]+)?)/);
+  return match ? parseFloat(match[1]) : null;
 }
 
 export async function lastAssistantText(): Promise<string> {
