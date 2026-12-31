@@ -363,6 +363,42 @@
     "stage": "handshake"
   },
   {
+    "direction": "client_to_server",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"client.hello\",\"id\":\"c1\",\"re\":null,\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"app_version\":\"1.0.0\",\"capabilities\":[],\"mode\":\"pair\",\"pairing_id\":\"WlpaWlpaWlpaWlpaWlpaWg\",\"client_nonce\":\"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A\",\"eph_pub\":\"BJDpXgXK07eIHjs3prrbx0O50qzpk87Lm2TCQXuXMNYjaznLndtaUzzo0W3uMhiZswHOKGI6njm38OGDHPo_mt0\"}}",
+      "{\"v\":1,\"type\":\"pair.request\",\"id\":\"c2\",\"re\":null,\"body\":{\"method\":\"qr\",\"install_id\":\"6f9619ff-8b86-4d01-b42d-00c04fc964ff\",\"device_name\":\"Pixel\\u20669\",\"device_kind\":\"phone\",\"device_pub\":\"BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q\",\"proof\":\"PivcbU1o0mNRs7_VitsjgLeQtZOf2MudviWn4DvrFgw\"}}"
+    ],
+    "key": null,
+    "name": "pair.request with a bidirectional isolate in the device name",
+    "pad_to_bytes": null,
+    "stage": "handshake"
+  },
+  {
+    "direction": "client_to_server",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"client.hello\",\"id\":\"c1\",\"re\":null,\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"app_version\":\"1.0.0\",\"capabilities\":[],\"mode\":\"pair\",\"pairing_id\":\"WlpaWlpaWlpaWlpaWlpaWg\",\"client_nonce\":\"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A\",\"eph_pub\":\"BJDpXgXK07eIHjs3prrbx0O50qzpk87Lm2TCQXuXMNYjaznLndtaUzzo0W3uMhiZswHOKGI6njm38OGDHPo_mt0\"}}",
+      "{\"v\":1,\"type\":\"pair.request\",\"id\":\"c2\",\"re\":null,\"body\":{\"method\":\"qr\",\"install_id\":\"6f9619ff-8b86-4d01-b42d-00c04fc964ff\",\"device_name\":\"Pixel\\u202e9\",\"device_kind\":\"phone\",\"device_pub\":\"BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q\",\"proof\":\"PivcbU1o0mNRs7_VitsjgLeQtZOf2MudviWn4DvrFgw\"}}"
+    ],
+    "key": null,
+    "name": "pair.request with a right-to-left override in the device name",
+    "pad_to_bytes": null,
+    "stage": "handshake"
+  },
+  {
+    "direction": "client_to_server",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"client.hello\",\"id\":\"c1\",\"re\":null,\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"app_version\":\"1.0.0\",\"capabilities\":[],\"mode\":\"pair\",\"pairing_id\":\"WlpaWlpaWlpaWlpaWlpaWg\",\"client_nonce\":\"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A\",\"eph_pub\":\"BJDpXgXK07eIHjs3prrbx0O50qzpk87Lm2TCQXuXMNYjaznLndtaUzzo0W3uMhiZswHOKGI6njm38OGDHPo_mt0\"}}",
+      "{\"v\":1,\"type\":\"pair.request\",\"id\":\"c2\",\"re\":null,\"body\":{\"method\":\"qr\",\"install_id\":\"6f9619ff-8b86-4d01-b42d-00c04fc964ff\",\"device_name\":\"Pixel\\u200b9\",\"device_kind\":\"phone\",\"device_pub\":\"BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q\",\"proof\":\"PivcbU1o0mNRs7_VitsjgLeQtZOf2MudviWn4DvrFgw\"}}"
+    ],
+    "key": null,
+    "name": "pair.request with a zero-width space in the device name",
+    "pad_to_bytes": null,
+    "stage": "handshake"
+  },
+  {
     "direction": "server_to_client",
     "expected_error": "BAD_FRAME",
     "frames": [
@@ -381,6 +417,17 @@
     ],
     "key": "k_c2s",
     "name": "plain frame after auth.ok",
+    "pad_to_bytes": null,
+    "stage": "session"
+  },
+  {
+    "direction": "server_to_client",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"seq\":0,\"ct\":\"p4ZsSBMUn-rICXd_Hp2RNjEz1z2Fj77WMLKBzq8frwjuHArYUs7zHUg3oT69Q4sImIomw7bwFTZXjvzJ16Ke9mNm3QB0_b7WmcqceTpXLKW2-FkfMPrKaxoQyjkzP0FlrbK6sxy6IPetQVennI0ivN7atIG1-wlc2da9dhhmfvnKYZFp4Mux5Lk4oFKGy1AfhdBfjhgO6dTC3hK6_dgEIVy0a7bZ_L7JCnBPEdIoxUxU0kwGogpqqpb9RV7dSoVgPFsLKzM7vt3ZKEvh1El_lTAgWtVqBUctuVkrWuqqfGrFc1zjWZT31AILDM6wxUvZITXI_L2l\"}"
+    ],
+    "key": "k_s2c",
+    "name": "question.answered with a right-to-left override in the device name",
     "pad_to_bytes": null,
     "stage": "session"
   },

@@ -1,6 +1,6 @@
 use speedwave_secure_channel::{
-    hkdf_sha256, hmac_sha256, proofs_match, push_lp, sha256, AeadKey, Bytes, Digest, EcdhKeyPair,
-    PairingId, PairingKey, PairingKeyError, PublicKey, SharedSecret,
+    hkdf_sha256, hmac_sha256, proofs_match, push_lp, sha256, AeadKey, Digest, EcdhKeyPair,
+    PairSecret, PairingId, PairingKey, PairingKeyError, PublicKey, SharedSecret,
 };
 use zeroize::Zeroizing;
 
@@ -88,7 +88,7 @@ pub fn pairing_key(z: &SharedSecret, t_pair: &Digest) -> PairingKey {
 }
 
 /// Proof that the device knows the QR secret.
-pub fn pair_secret_proof(pair_secret: &Bytes<32>, t_pair: &Digest) -> Digest {
+pub fn pair_secret_proof(pair_secret: &PairSecret, t_pair: &Digest) -> Digest {
     hmac_sha256(
         pair_secret.as_bytes(),
         &[PAIR_SECRET_LABEL, t_pair.as_bytes()],

@@ -175,7 +175,7 @@ impl FrameReceiver {
         self.version = Some(version);
     }
 
-    /// Starts the session stage.
+    /// Starts the session stage. The key moves into the receiver, as it does into a sender.
     pub fn authenticate(&mut self, key: AeadKey) -> Result<(), FrameError> {
         ensure(self.key.is_none(), FrameError::WrongStage)?;
         self.key = Some(key);
@@ -284,7 +284,17 @@ impl FrameSender {
         self.version = version;
     }
 
-    /// Starts the session stage.
+    /// Starts the session stage. The key moves into the sender, so one key cannot start two senders:
+    ///
+    /// ```compile_fail,E0382
+    /// use speedwave_remote_protocol::{AeadKey, Direction, FrameSender};
+    ///
+    /// let key = AeadKey::from_bytes([1u8; 32]);
+    /// let mut first = FrameSender::new(Direction::ServerToClient);
+    /// let mut second = FrameSender::new(Direction::ServerToClient);
+    /// first.authenticate(key).unwrap();
+    /// second.authenticate(key).unwrap();
+    /// ```
     pub fn authenticate(&mut self, key: AeadKey) -> Result<(), FrameError> {
         ensure(self.key.is_none(), FrameError::WrongStage)?;
         self.key = Some(key);

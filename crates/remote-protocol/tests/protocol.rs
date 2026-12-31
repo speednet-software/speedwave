@@ -17,8 +17,8 @@ use speedwave_remote_protocol::{
     server_auth_proof, session_keys, AeadKey, Body, Bytes, DeviceKind, DeviceName, Digest,
     Direction, EcdhKeyPair, EmptyBody, EphemeralKeyPair, ErrorCode, FrameError, FrameId,
     FrameReceiver, FrameSender, FrameType, InstallId, Level, PairMethod, PairRequestBody,
-    PairTranscript, PairingId, PairingKey, PublicKey, QrPayload, SharedSecret, MAX_FRAME_BYTES,
-    MAX_HANDSHAKE_FRAME_BYTES, MAX_PAIRINGS,
+    PairSecret, PairTranscript, PairingId, PairingKey, PublicKey, QrPayload, SharedSecret,
+    MAX_FRAME_BYTES, MAX_HANDSHAKE_FRAME_BYTES, MAX_PAIRINGS,
 };
 use speedwave_secure_channel::{push_lp, seal};
 
@@ -463,7 +463,7 @@ fn the_crypto_vector_recomputes_from_its_inputs() {
     assert_eq!(t_pair.to_text(), text(p, "t_pair"));
     let k = pairing_key(&z, &t_pair);
     assert_eq!(*k.as_bytes(), bytes32(p, "k"));
-    let pair_secret = Bytes::<32>::from_text(text(&c, "pair_secret")).unwrap();
+    let pair_secret = PairSecret::from_text(text(&c, "pair_secret")).unwrap();
     assert_eq!(
         pair_secret_proof(&pair_secret, &t_pair).to_text(),
         text(&c, "pair_secret_proof")
@@ -659,7 +659,7 @@ fn proof_frame(sender: &mut FrameSender, frame_id: &str, re: Option<&str>, body:
 fn both_sides_run_the_pairing_and_authentication_on_the_codec() {
     let c = fixture("crypto-v1.json");
     let p = &c["pairing"];
-    let pair_secret = Bytes::<32>::from_text(text(&c, "pair_secret")).unwrap();
+    let pair_secret = PairSecret::from_text(text(&c, "pair_secret")).unwrap();
 
     let pair = &c["pair_connection"];
     let mut desktop_in = FrameReceiver::new(Direction::ClientToServer);
@@ -846,7 +846,6 @@ fn both_sides_run_the_pairing_and_authentication_on_the_codec() {
         bytes32(auth, "k_c2s")
     );
 
-    let key_of = |key: &AeadKey| AeadKey::from_bytes(*key.as_bytes());
     for sender in [&mut server_tx, &mut phone_tx] {
         sender.set_version(1);
     }
@@ -854,16 +853,14 @@ fn both_sides_run_the_pairing_and_authentication_on_the_codec() {
         receiver.set_version(1);
     }
     server_tx
-        .authenticate(key_of(&server_keys.server_to_client))
+        .authenticate(server_keys.server_to_client)
         .unwrap();
-    phone_tx
-        .authenticate(key_of(&client_keys.client_to_server))
-        .unwrap();
+    phone_tx.authenticate(client_keys.client_to_server).unwrap();
     client_in
-        .authenticate(key_of(&client_keys.server_to_client))
+        .authenticate(client_keys.server_to_client)
         .unwrap();
     server_in
-        .authenticate(key_of(&server_keys.client_to_server))
+        .authenticate(server_keys.client_to_server)
         .unwrap();
 
     let auth_ok = server_tx

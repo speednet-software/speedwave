@@ -13,5 +13,6 @@ pub use crypto::{
 pub use seal::{open, seal, OpenError, SealError};
 pub use version::{negotiate, OlderSide, VersionRange};
 pub use wire::{
-    nullable, present, push_lp, Bytes, Digest, InvalidValue, Nonce, PairingId, PublicKey,
+    nullable, present, push_lp, Bytes, Digest, InvalidValue, Nonce, PairSecret, PairingId,
+    PublicKey,
 };

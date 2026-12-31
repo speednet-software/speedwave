@@ -9,6 +9,30 @@ const MAX_EFFORT_BYTES: usize = 16;
 const MAX_CURSOR_BYTES: usize = 128;
 const MAX_PROJECT_NAME_BYTES: usize = 63;
 
+const FORMAT_CHAR_RANGES: &[(char, char)] = &[
+    ('\u{ad}', '\u{ad}'),
+    ('\u{600}', '\u{605}'),
+    ('\u{61c}', '\u{61c}'),
+    ('\u{6dd}', '\u{6dd}'),
+    ('\u{70f}', '\u{70f}'),
+    ('\u{890}', '\u{891}'),
+    ('\u{8e2}', '\u{8e2}'),
+    ('\u{180e}', '\u{180e}'),
+    ('\u{200b}', '\u{200f}'),
+    ('\u{202a}', '\u{202e}'),
+    ('\u{2060}', '\u{2064}'),
+    ('\u{2066}', '\u{206f}'),
+    ('\u{feff}', '\u{feff}'),
+    ('\u{fff9}', '\u{fffb}'),
+    ('\u{110bd}', '\u{110bd}'),
+    ('\u{110cd}', '\u{110cd}'),
+    ('\u{13430}', '\u{1343f}'),
+    ('\u{1bca0}', '\u{1bca3}'),
+    ('\u{1d173}', '\u{1d17a}'),
+    ('\u{e0001}', '\u{e0001}'),
+    ('\u{e0020}', '\u{e007f}'),
+];
+
 checked_string!(
     /// Frame id.
     FrameId,
@@ -141,7 +165,14 @@ fn is_effort_level(value: &str) -> bool {
 
 fn is_device_name(value: &str) -> bool {
     let chars = value.chars().count();
-    (1..=MAX_DEVICE_NAME_CHARS).contains(&chars) && !value.chars().any(char::is_control)
+    (1..=MAX_DEVICE_NAME_CHARS).contains(&chars)
+        && !value.chars().any(|c| c.is_control() || is_format_char(c))
+}
+
+fn is_format_char(c: char) -> bool {
+    FORMAT_CHAR_RANGES
+        .iter()
+        .any(|&(start, end)| (start..=end).contains(&c))
 }
 
 fn is_host_addr(value: &str) -> bool {
@@ -245,6 +276,63 @@ mod tests {
         assert!(DeviceName::new("ż".repeat(MAX_DEVICE_NAME_CHARS + 1)).is_err());
         for bad in ["", "a\nb", "a\tb", "a\0b", "a\u{7f}b", "a\u{85}b"] {
             assert!(DeviceName::new(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn device_names_refuse_unicode_format_characters() {
+        for bad in [
+            "Pixel\u{202e}9",
+            "\u{202a}Pixel",
+            "Pixel\u{202c}",
+            "Pixel\u{2066}9",
+            "Pixel\u{2069}",
+            "Pi\u{200b}xel",
+            "Pi\u{200c}xel",
+            "Pi\u{200d}xel",
+            "Pi\u{2060}xel",
+            "\u{feff}Pixel",
+            "Pi\u{ad}xel",
+            "Pixel\u{e0001}",
+            "Pixel\u{e0041}",
+        ] {
+            assert!(DeviceName::new(bad).is_err(), "{bad:?}");
+            assert!(
+                serde_json::from_value::<DeviceName>(serde_json::Value::String(bad.into()))
+                    .is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(DeviceName::new("Telefon \u{2065}").is_ok());
+    }
+
+    #[test]
+    fn every_listed_format_character_range_is_refused_and_its_neighbours_are_not() {
+        assert_eq!(FORMAT_CHAR_RANGES.len(), 21);
+        let mut previous_end = None;
+        for &(start, end) in FORMAT_CHAR_RANGES {
+            assert!(start <= end);
+            assert!(previous_end.is_none_or(|p| p < start));
+            previous_end = Some(end);
+            for c in start..=end {
+                assert!(!is_device_name(&format!("a{c}b")), "U+{:04X}", c as u32);
+            }
+            let before = char::from_u32(start as u32 - 1).unwrap_or_else(|| panic!("char"));
+            let after = char::from_u32(end as u32 + 1).unwrap_or_else(|| panic!("char"));
+            let in_table = |c: char| {
+                FORMAT_CHAR_RANGES
+                    .iter()
+                    .any(|&(s, e)| (s..=e).contains(&c))
+            };
+            for neighbour in [before, after] {
+                if !in_table(neighbour) && !neighbour.is_control() {
+                    assert!(
+                        is_device_name(&format!("a{neighbour}b")),
+                        "U+{:04X}",
+                        neighbour as u32
+                    );
+                }
+            }
         }
     }
 

@@ -36,7 +36,8 @@ pub use qr::{QrError, QrPayload};
 pub use schema::protocol_schema;
 pub use speedwave_secure_channel::{
     proofs_match, AeadKey, Bytes, Digest, EcdhKeyPair, EphemeralKeyPair, InvalidKey, InvalidValue,
-    Nonce, PairingId, PairingKey, PairingKeyError, PublicKey, SharedSecret, VersionRange,
+    Nonce, PairSecret, PairingId, PairingKey, PairingKeyError, PublicKey, SharedSecret,
+    VersionRange,
 };
 pub use version::{local_version_range, negotiate, UpdateSide};
 pub use wire::{

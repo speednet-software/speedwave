@@ -2,7 +2,7 @@ use std::fmt;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use speedwave_secure_channel::{nullable, Bytes, PairingId, PublicKey};
+use speedwave_secure_channel::{nullable, PairSecret, PairingId, PublicKey};
 
 use crate::codes::{PairMethod, QrKind};
 use crate::consts::MAX_QR_ADDRS;
@@ -53,7 +53,7 @@ pub struct QrPayload {
     pub pairing_id: Option<PairingId>,
     /// Pairing secret, only for `pair`.
     #[serde(deserialize_with = "nullable")]
-    pub pair_secret: Option<Bytes<32>>,
+    pub pair_secret: Option<PairSecret>,
     /// Desktop public key, only for `pair`.
     #[serde(deserialize_with = "nullable")]
     pub desktop_pub: Option<PublicKey>,
@@ -74,7 +74,7 @@ impl fmt::Debug for QrPayload {
             .field("kind", &self.kind)
             .field("method", &self.method)
             .field("pairing_id", &self.pairing_id)
-            .field("pair_secret", &self.pair_secret.map(|_| ".."))
+            .field("pair_secret", &self.pair_secret.as_ref().map(|_| ".."))
             .field("desktop_pub", &self.desktop_pub)
             .field("addrs", &self.addrs)
             .field("port", &self.port)

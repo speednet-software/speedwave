@@ -52,7 +52,23 @@ secret_bytes!(
     DirectionKey
 );
 secret_bytes!(
-    /// AES-256-GCM key.
+    /// AES-256-GCM key. It is neither `Clone` nor `Copy`, so a key is moved into exactly one sender or receiver.
+    ///
+    /// ```compile_fail,E0599
+    /// use speedwave_secure_channel::AeadKey;
+    ///
+    /// let key = AeadKey::from_bytes([1u8; 32]);
+    /// let _second = key.clone();
+    /// ```
+    ///
+    /// ```compile_fail,E0382
+    /// use speedwave_secure_channel::AeadKey;
+    ///
+    /// fn take(_: AeadKey) {}
+    /// let key = AeadKey::from_bytes([1u8; 32]);
+    /// take(key);
+    /// take(key);
+    /// ```
     AeadKey
 );
 

@@ -6,6 +6,8 @@ use base64::Engine;
 use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use subtle::ConstantTimeEq;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// An invalid wire value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +85,89 @@ impl<const N: usize> JsonSchema for Bytes<N> {
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         let pattern = format!("^[A-Za-z0-9_-]{{{}}}$", (4 * N).div_ceil(3));
         json_schema!({ "type": "string", "pattern": pattern })
+    }
+}
+
+/// Secret of a pairing code, zeroized on drop; a clone is zeroized too.
+#[derive(Clone)]
+pub struct PairSecret(Zeroizing<[u8; 32]>);
+
+impl PairSecret {
+    /// Wraps raw bytes.
+    pub fn new(bytes: [u8; 32]) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
+    /// Decodes base64url.
+    pub fn from_text(text: &str) -> Result<Self, InvalidValue> {
+        let decoded = b64_decode(text).map(Zeroizing::new);
+        let mut bytes = Zeroizing::new([0u8; 32]);
+        match decoded.as_deref().map(Vec::as_slice) {
+            Some(raw) if raw.len() == 32 => {
+                bytes.copy_from_slice(raw);
+                Ok(Self(bytes))
+            }
+            _ => Err(InvalidValue::new("base64url value")),
+        }
+    }
+
+    /// The raw bytes.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// The base64url text without padding.
+    pub fn to_text(&self) -> String {
+        b64_encode(self.0.as_slice())
+    }
+}
+
+impl Zeroize for PairSecret {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for PairSecret {}
+
+impl PartialEq for PairSecret {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ct_eq(&*other.0).into()
+    }
+}
+
+impl Eq for PairSecret {}
+
+impl fmt::Debug for PairSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PairSecret(..)")
+    }
+}
+
+impl Serialize for PairSecret {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&Zeroizing::new(self.to_text()))
+    }
+}
+
+impl<'de> Deserialize<'de> for PairSecret {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = Zeroizing::new(String::deserialize(deserializer)?);
+        Self::from_text(&text).map_err(D::Error::custom)
+    }
+}
+
+impl JsonSchema for PairSecret {
+    fn schema_name() -> Cow<'static, str> {
+        Bytes::<32>::schema_name()
+    }
+
+    fn schema_id() -> Cow<'static, str> {
+        Bytes::<32>::schema_id()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        Bytes::<32>::json_schema(generator)
     }
 }
 
@@ -294,6 +379,62 @@ mod tests {
         assert_eq!(
             Bytes::<16>::json_schema(&mut generator).to_value(),
             serde_json::json!({ "type": "string", "pattern": "^[A-Za-z0-9_-]{22}$" })
+        );
+    }
+
+    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+
+    #[test]
+    fn a_pair_secret_reads_and_writes_the_text_of_a_32_byte_value() {
+        let text = Bytes::<32>::new([7u8; 32]).to_text();
+        let secret = PairSecret::from_text(&text).unwrap_or_else(|_| panic!("valid"));
+        assert_eq!(*secret.as_bytes(), [7u8; 32]);
+        assert_eq!(secret.to_text(), text);
+        assert_eq!(
+            serde_json::to_string(&secret).unwrap_or_default(),
+            format!("\"{text}\"")
+        );
+        let read: PairSecret =
+            serde_json::from_str(&format!("\"{text}\"")).unwrap_or_else(|_| panic!("parses"));
+        assert_eq!(read, secret);
+        for bad in ["", "AQID", &format!("{text}="), &"A".repeat(44)] {
+            assert!(PairSecret::from_text(bad).is_err(), "{bad}");
+            assert!(serde_json::from_str::<PairSecret>(&format!("\"{bad}\"")).is_err());
+        }
+        assert!(serde_json::from_str::<PairSecret>("5").is_err());
+    }
+
+    #[test]
+    fn a_pair_secret_compares_by_value_and_does_not_print_its_bytes() {
+        let secret = PairSecret::new([0xabu8; 32]);
+        assert_eq!(secret, secret.clone());
+        assert_ne!(secret, PairSecret::new([0xacu8; 32]));
+        let printed = format!("{secret:?}");
+        assert_eq!(printed, "PairSecret(..)");
+        assert!(!printed.contains(&secret.to_text()));
+        assert!(!printed.contains("171"));
+    }
+
+    #[test]
+    fn a_pair_secret_and_its_clones_are_zeroized() {
+        assert_zeroize_on_drop::<PairSecret>();
+        let mut secret = PairSecret::new([9u8; 32]);
+        let mut copy = secret.clone();
+        zeroize::Zeroize::zeroize(&mut secret);
+        assert_eq!(*secret.as_bytes(), [0u8; 32]);
+        assert_eq!(*copy.as_bytes(), [9u8; 32]);
+        zeroize::Zeroize::zeroize(&mut copy);
+        assert_eq!(*copy.as_bytes(), [0u8; 32]);
+    }
+
+    #[test]
+    fn a_pair_secret_has_the_schema_of_a_32_byte_value() {
+        assert_eq!(PairSecret::schema_name(), Bytes::<32>::schema_name());
+        assert_eq!(PairSecret::schema_id(), Bytes::<32>::schema_id());
+        let mut generator = SchemaGenerator::default();
+        assert_eq!(
+            PairSecret::json_schema(&mut generator),
+            Bytes::<32>::json_schema(&mut generator)
         );
     }
 

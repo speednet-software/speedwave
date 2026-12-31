@@ -17,12 +17,12 @@ use speedwave_remote_protocol::{
     DeviceKind, DeviceName, Digest, Direction, EcdhKeyPair, EffortLevel, EffortSetBody, EmptyBody,
     EphemeralKeyPair, ErrorBody, ErrorCode, EventKind, FrameId, FrameSender, FrameType, HelloMode,
     HistoryBody, HistoryCursor, HistoryPageBody, InstallId, Level, Message, MessageId,
-    MessageSendBody, ModelId, ModelSetBody, Nonce, PairMethod, PairRequestBody, PairTranscript,
-    PairingId, PairingKey, ProjectInfo, ProjectName, ProjectsBody, ProofBody, PublicKey, QrKind,
-    QrPayload, Question, QuestionAnswerBody, QuestionOption, QueueSetBody, QueuedText, Role,
-    ServerHelloBody, SessionInfo, SharedSecret, TabEventBody, TabId, TabInfo, TabOpenBody,
-    TabOpenedBody, TabRefBody, TabSnapshotBody, ToolResult, ToolUseId, TurnEvent, TurnOrigin,
-    TurnState, MAX_FRAME_BYTES, MAX_HANDSHAKE_FRAME_BYTES, MAX_MESSAGE_BYTES,
+    MessageSendBody, ModelId, ModelSetBody, Nonce, PairMethod, PairRequestBody, PairSecret,
+    PairTranscript, PairingId, PairingKey, ProjectInfo, ProjectName, ProjectsBody, ProofBody,
+    PublicKey, QrKind, QrPayload, Question, QuestionAnswerBody, QuestionOption, QueueSetBody,
+    QueuedText, Role, ServerHelloBody, SessionInfo, SharedSecret, TabEventBody, TabId, TabInfo,
+    TabOpenBody, TabOpenedBody, TabRefBody, TabSnapshotBody, ToolResult, ToolUseId, TurnEvent,
+    TurnOrigin, TurnState, MAX_FRAME_BYTES, MAX_HANDSHAKE_FRAME_BYTES, MAX_MESSAGE_BYTES,
 };
 use speedwave_secure_channel::{open, push_lp, seal};
 
@@ -258,7 +258,7 @@ fn derive() -> Derived {
     let auth = connection(&AUTH_CONNECTION, &k);
     let other = connection(&OTHER_CONNECTION, &k);
     Derived {
-        pair_proof: pair_secret_proof(&Nonce::new(pair_secret), &first.t_pair),
+        pair_proof: pair_secret_proof(&PairSecret::new(pair_secret), &first.t_pair),
         pair_done: pair_done_proof(&k, &first.t_pair),
         device_proof: device_auth_proof(&k, &auth.t_auth),
         server_proof: server_auth_proof(&k, &auth.t_auth),
@@ -1037,6 +1037,8 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
     let k_c2s = Some("k_c2s");
     let k_s2c = Some("k_s2c");
     let pair_hello = frame_of(valid, "client.hello");
+    let pair_request = frame_of(valid, "pair.request");
+    let question_answered_inner = inner_of(valid, "tab.event question.answered");
     let auth_hello = frame_of(valid, "client.hello auth");
     let server_hello = frame_of(valid, "server.hello");
     let auth_proof = frame_of(valid, "auth.proof");
@@ -1084,6 +1086,43 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             ToServer,
             k_c2s,
             vec![seal_c2s(&projects_list_inner.replacen("{\"type\"", "{\"x\":1,\"type\"", 1))],
+            BadFrame,
+        ),
+        invalid(
+            "pair.request with a right-to-left override in the device name",
+            ToServer,
+            None,
+            vec![
+                pair_hello.clone(),
+                pair_request.replacen("Pixel 9", "Pixel\\u202e9", 1),
+            ],
+            BadFrame,
+        ),
+        invalid(
+            "pair.request with a bidirectional isolate in the device name",
+            ToServer,
+            None,
+            vec![
+                pair_hello.clone(),
+                pair_request.replacen("Pixel 9", "Pixel\\u20669", 1),
+            ],
+            BadFrame,
+        ),
+        invalid(
+            "pair.request with a zero-width space in the device name",
+            ToServer,
+            None,
+            vec![
+                pair_hello.clone(),
+                pair_request.replacen("Pixel 9", "Pixel\\u200b9", 1),
+            ],
+            BadFrame,
+        ),
+        invalid(
+            "question.answered with a right-to-left override in the device name",
+            ToClient,
+            k_s2c,
+            vec![seal_s2c(&question_answered_inner.replacen("Pixel 9", "Pixel\\u202e9", 1))],
             BadFrame,
         ),
         invalid(
@@ -1534,7 +1573,7 @@ fn qr_payload(d: &Derived) -> QrPayload {
         kind: QrKind::Pair,
         method: Some(PairMethod::Qr),
         pairing_id: Some(d.first.pairing_id),
-        pair_secret: Some(Nonce::new(d.pair_secret)),
+        pair_secret: Some(PairSecret::new(d.pair_secret)),
         desktop_pub: Some(pair_of(&d.first.desktop_scalar).public_key()),
         addrs: vec![speedwave_remote_protocol::HostAddr::new("192.168.1.20").unwrap()],
         port: 49213,
