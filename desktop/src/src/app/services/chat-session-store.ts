@@ -34,7 +34,7 @@ import { LoggerService } from './logger.service';
 import { DEFAULT_ALIAS } from './model-picker.service';
 import type { ClaudeContextUsage, ModelSwitchOutcome } from '../models/claude-control';
 import type { ChatSessionEventKind } from '../models/notifications';
-import type { EventNumber, TabSnapshot } from '../models/chat-cards';
+import type { AttachmentBlock, EventNumber, TabSnapshot } from '../models/chat-cards';
 import {
   isBlankOrSlashOnly,
   isControlShaped,
@@ -189,7 +189,10 @@ const TURN_CUT_OFF_MESSAGE = 'The response was interrupted when Speedwave stoppe
 
 function replayedUserBlocks(turn: TabSnapshot['turn']): MessageBlock[] | null {
   if (turn.prompt !== null) {
-    return turn.prompt === '' ? null : [{ type: 'text', content: turn.prompt }];
+    const blocks: MessageBlock[] =
+      turn.prompt === '' ? [] : [{ type: 'text', content: turn.prompt }];
+    blocks.push(...turn.attachments);
+    return blocks.length === 0 ? null : blocks;
   }
   const started = turn.chunks.find((chunk) => chunk.chunk_type === 'TurnStarted');
   const origin = started?.chunk_type === 'TurnStarted' ? started.data.origin : 'user';
@@ -1489,20 +1492,24 @@ export class ChatSessionStore {
     if (surfaceText.length > 0) {
       displayBlocks.push({ type: 'text', content: surfaceText });
     }
-    for (const att of chatInput.attachments) {
-      displayBlocks.push(
-        att.kind === 'image'
-          ? { type: 'image', media_type: att.mediaType, alt: att.filename }
-          : { type: 'file', filename: att.filename, size_bytes: att.sizeBytes }
-      );
-    }
+    const attachmentBlocks: AttachmentBlock[] = chatInput.attachments.map((att) =>
+      att.kind === 'image'
+        ? { type: 'image', media_type: att.mediaType, alt: att.filename }
+        : { type: 'file', filename: att.filename, size_bytes: att.sizeBytes }
+    );
+    displayBlocks.push(...attachmentBlocks);
     const isControlSend = chatInput.attachments.length === 0 && isControlShaped(chatInput.text);
     if (isControlSend) this.recordTypedModelCommand(chatInput.text);
     this.openTurn(isControlSend ? null : displayBlocks);
     this.requestAutoScroll();
     this.notifyChange();
 
-    const invokeArgs = { blocks: wireBlocks, displayText: surfaceText, tabId: this.tabId };
+    const invokeArgs = {
+      blocks: wireBlocks,
+      displayText: surfaceText,
+      tabId: this.tabId,
+      ...(attachmentBlocks.length > 0 ? { attachments: attachmentBlocks } : {}),
+    };
     const generation = this._sessionGeneration;
     const turnId = this._turnId;
     const project = this.project;

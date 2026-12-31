@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::chat::cards::{load_cards, CardUpdate};
@@ -98,8 +98,30 @@ pub struct TurnBuffer {
     pub chunks: Vec<StreamChunk>,
     /// Whether the turn outgrew the buffer.
     pub truncated: bool,
-    /// Prompt of a turn the module began; empty when the history holds it.
+    /// Text of the user's message; empty for a retry, a control command or attachments only, `None` for a self-started or truncated turn.
     pub prompt: Option<String>,
+    /// Attachments the message of that turn shows.
+    pub attachments: Vec<AttachmentBlock>,
+}
+
+/// What the user bubble shows of an attachment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AttachmentBlock {
+    /// An image.
+    Image {
+        /// Media type.
+        media_type: String,
+        /// File name.
+        alt: String,
+    },
+    /// A file.
+    File {
+        /// File name.
+        filename: String,
+        /// Size in bytes.
+        size_bytes: u64,
+    },
 }
 
 /// What a late subscriber needs to know about one tab.
@@ -159,7 +181,7 @@ impl TabState {
         let ends = ends_turn(chunk);
         if matches!(chunk, StreamChunk::TurnStarted { .. }) {
             if !self.start_pending {
-                self.begin(None);
+                self.begin(None, Vec::new());
             }
             self.start_pending = false;
         }
@@ -171,10 +193,15 @@ impl TabState {
         }
     }
 
-    fn begin(&mut self, prompt: Option<String>) {
-        self.turn_bytes = prompt.as_ref().map_or(0, String::len);
+    fn begin(&mut self, prompt: Option<String>, attachments: Vec<AttachmentBlock>) {
+        let attachment_bytes = serde_json::to_vec(&attachments).map_or(0, |bytes| bytes.len());
+        self.turn_bytes = prompt
+            .as_ref()
+            .map_or(0, String::len)
+            .saturating_add(attachment_bytes);
         self.turn = TurnBuffer {
             prompt,
+            attachments,
             ..TurnBuffer::default()
         };
         self.in_turn = true;
@@ -387,7 +414,13 @@ impl ChatContext {
         }
     }
 
-    pub(crate) fn begin_turn(&self, tab_id: &str, prompt: &str, history_until: Option<u64>) {
+    pub(crate) fn begin_turn(
+        &self,
+        tab_id: &str,
+        prompt: &str,
+        attachments: &[AttachmentBlock],
+        history_until: Option<u64>,
+    ) {
         let mut state = self.lock_state();
         if !state.accepts(self.generation, Some(tab_id)) {
             return;
@@ -398,7 +431,7 @@ impl ChatContext {
         } else {
             prompt.to_string()
         };
-        tab.begin(Some(shown));
+        tab.begin(Some(shown), attachments.to_vec());
         tab.start_pending = true;
         tab.history_until = history_until;
     }

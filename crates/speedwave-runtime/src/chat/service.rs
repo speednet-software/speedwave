@@ -11,7 +11,7 @@ use crate::chat::chat_registry::{
 use crate::chat::control_channel::{
     ContextUsage, ModelSwitchOutcome, PlanUsage, SessionInfo, SessionInfoState,
 };
-use crate::chat::events::{ChatContext, ChatHost, ChatSubscription};
+use crate::chat::events::{AttachmentBlock, ChatContext, ChatHost, ChatSubscription};
 use crate::chat::history::{self, ConversationSummary, ConversationTranscript};
 use crate::chat::operations;
 use crate::chat::pii_display::{detokenize_summaries, detokenize_transcript, load_display_policy};
@@ -100,8 +100,16 @@ impl ChatService {
         tab_id: &str,
         blocks: &[WireContentBlock],
         display_text: &str,
+        attachments: &[AttachmentBlock],
     ) -> Result<(), String> {
-        operations::send_message_inner(&self.registry, &self.ctx, tab_id, blocks, display_text)
+        operations::send_message_inner(
+            &self.registry,
+            &self.ctx,
+            tab_id,
+            blocks,
+            display_text,
+            attachments,
+        )
     }
 
     /// Answers a question Claude Code asked in a tab.
@@ -311,7 +319,7 @@ mod tests {
     use crate::chat::control_channel::SessionInfoEvent;
     use crate::chat::events::test_support::NoopHost;
     use crate::chat::events::{
-        ChatEvent, SequencedEvent, SessionEvent, TabSnapshot, CHAT_EVENT_CAPACITY,
+        AttachmentBlock, ChatEvent, SequencedEvent, SessionEvent, TabSnapshot, CHAT_EVENT_CAPACITY,
         MAX_TURN_BUFFER_BYTES,
     };
     use crate::chat::pii_display::DisplayPolicy;
@@ -960,7 +968,8 @@ mod tests {
         let chat = service();
         chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
 
-        chat.ctx.begin_turn(TEST_TAB_ID, "fix the build", Some(120));
+        chat.ctx
+            .begin_turn(TEST_TAB_ID, "fix the build", &[], Some(120));
         let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
 
         assert_eq!(tab.turn.prompt.as_deref(), Some("fix the build"));
@@ -972,7 +981,8 @@ mod tests {
     fn system_init_and_the_turn_start_join_the_turn_the_prompt_began() {
         let chat = service();
         chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
-        chat.ctx.begin_turn(TEST_TAB_ID, "fix the build", Some(120));
+        chat.ctx
+            .begin_turn(TEST_TAB_ID, "fix the build", &[], Some(120));
 
         publish_chunk(&chat, system_init());
         publish_chunk(&chat, turn_started());
@@ -991,7 +1001,8 @@ mod tests {
     fn the_end_of_the_turn_takes_the_prompt_with_it() {
         let chat = service();
         chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
-        chat.ctx.begin_turn(TEST_TAB_ID, "fix the build", Some(120));
+        chat.ctx
+            .begin_turn(TEST_TAB_ID, "fix the build", &[], Some(120));
         publish_chunk(&chat, turn_started());
         publish_chunk(&chat, result());
 
@@ -1007,7 +1018,8 @@ mod tests {
         let chat = service();
         chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
 
-        chat.ctx.begin_turn(TEST_TAB_ID, "/model opus", Some(0));
+        chat.ctx
+            .begin_turn(TEST_TAB_ID, "/model opus", &[], Some(0));
 
         let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
         assert_eq!(tab.turn.prompt.as_deref(), Some(""));
@@ -1021,7 +1033,7 @@ mod tests {
         publish_chunk(&chat, result());
 
         chat.ctx
-            .begin_turn(TEST_TAB_ID, "and then the docs", Some(900));
+            .begin_turn(TEST_TAB_ID, "and then the docs", &[], Some(900));
         publish_chunk(
             &chat,
             StreamChunk::QueueDrained {
@@ -1037,11 +1049,56 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_the_module_began_keeps_the_attachments_the_bubble_shows() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        let shown = [
+            AttachmentBlock::Image {
+                media_type: "image/png".to_string(),
+                alt: "shot.png".to_string(),
+            },
+            AttachmentBlock::File {
+                filename: "notes.md".to_string(),
+                size_bytes: 2048,
+            },
+        ];
+
+        chat.ctx
+            .begin_turn(TEST_TAB_ID, "what is this?", &shown, Some(10));
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(tab.turn.prompt.as_deref(), Some("what is this?"));
+        assert_eq!(tab.turn.attachments, shown);
+        publish_chunk(&chat, result());
+        assert!(tab_snapshot(&chat, TEST_TAB_ID)
+            .unwrap()
+            .turn
+            .attachments
+            .is_empty());
+    }
+
+    #[test]
+    fn a_message_of_attachments_only_begins_a_turn_with_an_empty_prompt_and_its_attachments() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        let shown = [AttachmentBlock::File {
+            filename: "report.pdf".to_string(),
+            size_bytes: 9,
+        }];
+
+        chat.ctx.begin_turn(TEST_TAB_ID, "", &shown, Some(10));
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+
+        assert_eq!(tab.turn.prompt.as_deref(), Some(""));
+        assert_eq!(tab.turn.attachments, shown);
+    }
+
+    #[test]
     fn a_retry_begins_a_turn_whose_prompt_the_history_holds() {
         let chat = service();
         chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
 
-        chat.ctx.begin_turn(TEST_TAB_ID, "", Some(640));
+        chat.ctx.begin_turn(TEST_TAB_ID, "", &[], Some(640));
         let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
 
         assert_eq!(tab.turn.prompt.as_deref(), Some(""));
@@ -1070,7 +1127,7 @@ mod tests {
     fn a_second_turn_start_without_an_end_starts_a_fresh_buffer_without_the_old_prompt() {
         let chat = service();
         chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
-        chat.ctx.begin_turn(TEST_TAB_ID, "first", Some(1));
+        chat.ctx.begin_turn(TEST_TAB_ID, "first", &[], Some(1));
         publish_chunk(&chat, turn_started());
         publish_chunk(&chat, text("cut off"));
 
@@ -1085,7 +1142,7 @@ mod tests {
     fn a_turn_over_the_limit_drops_its_prompt_with_its_chunks() {
         let chat = service();
         chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
-        chat.ctx.begin_turn(TEST_TAB_ID, "long one", Some(7));
+        chat.ctx.begin_turn(TEST_TAB_ID, "long one", &[], Some(7));
         publish_chunk(&chat, turn_started());
 
         let megabyte = "word ".repeat(209_716);
@@ -1103,7 +1160,8 @@ mod tests {
     fn a_restart_in_the_same_card_drops_the_turn_and_the_prompt_of_the_replaced_session() {
         let chat = service();
         chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
-        chat.ctx.begin_turn(TEST_TAB_ID, "old prompt", Some(18234));
+        chat.ctx
+            .begin_turn(TEST_TAB_ID, "old prompt", &[], Some(18234));
         publish_chunk(&chat, turn_started());
 
         chat.ctx.reset_turn(TEST_TAB_ID);
@@ -1294,7 +1352,7 @@ mod tests {
         let old = chat.ctx.begin_generation(TEST_TAB_ID);
         emit_sanitized_chunk(&old, TEST_TAB_ID, turn_started(), &policy);
         let new = chat.ctx.begin_generation(TEST_TAB_ID);
-        new.begin_turn(TEST_TAB_ID, "new prompt", Some(7));
+        new.begin_turn(TEST_TAB_ID, "new prompt", &[], Some(7));
         let mut events = chat.subscribe().events;
         emit_sanitized_chunk(&new, TEST_TAB_ID, turn_started(), &policy);
         emit_sanitized_chunk(&new, TEST_TAB_ID, text("new"), &policy);
@@ -1308,7 +1366,7 @@ mod tests {
             tab_id: TEST_TAB_ID.to_string(),
             status: SessionInfoState::Unavailable,
         }));
-        old.begin_turn(TEST_TAB_ID, "old prompt", Some(1));
+        old.begin_turn(TEST_TAB_ID, "old prompt", &[], Some(1));
         old.mark_history_until(TEST_TAB_ID, Some(2));
         old.reset_turn(TEST_TAB_ID);
         old.forget_tab(TEST_TAB_ID);

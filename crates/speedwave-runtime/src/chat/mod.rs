@@ -21,7 +21,8 @@ pub use control_channel::{
     RateWindow, SessionInfo, SessionInfoEvent, SessionInfoState,
 };
 pub use events::{
-    ChatEvent, ChatHost, ChatSnapshot, SequencedEvent, SessionEvent, TabSnapshot, TurnBuffer,
+    AttachmentBlock, ChatEvent, ChatHost, ChatSnapshot, SequencedEvent, SessionEvent, TabSnapshot,
+    TurnBuffer,
 };
 pub use history::{
     last_session_model_impl, validate_session_id, ConversationMessage, ConversationSummary,

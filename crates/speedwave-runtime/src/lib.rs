@@ -120,8 +120,8 @@ pub mod api {
         pub use crate::chat::{
             build_picker, claude_container_name, ensure_effort_pin_migrated,
             last_session_model_impl, plan_for, validate_session_id, validate_tab_id, AccountInfo,
-            ChatEvent, ChatHost, ChatService, ChatSnapshot, ContextCategory, ContextKind,
-            ContextUsage, ExtraUsage, ModelPicker, ModelRow, ModelScopedWindow,
+            AttachmentBlock, ChatEvent, ChatHost, ChatService, ChatSnapshot, ContextCategory,
+            ContextKind, ContextUsage, ExtraUsage, ModelPicker, ModelRow, ModelScopedWindow,
             ModelSwitchFailedEvent, ModelSwitchOutcome, PickerRow, PlanUsage, RateLimits,
             RateWindow, RetryError, SequencedEvent, SessionEvent, SessionInfo, SessionInfoEvent,
             SessionInfoState, StreamChunk, SubagentCall, TabSessionInfo, TabSnapshot,

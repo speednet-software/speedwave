@@ -14,10 +14,16 @@ interface OpenCards {
   active_card_id: string | null;
 }
 
+/** What the user bubble shows of an attachment. */
+export type AttachmentBlock =
+  | { type: 'image'; media_type: string; alt: string }
+  | { type: 'file'; filename: string; size_bytes: number };
+
 interface TurnBuffer {
   chunks: StreamChunk[];
   truncated: boolean;
   prompt: string | null;
+  attachments: AttachmentBlock[];
 }
 
 /** The chat module's view of one tab. */

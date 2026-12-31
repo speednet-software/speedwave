@@ -1,7 +1,7 @@
 use crate::chat::control_channel::{
     self, ControlChannel, ControlHandle, ControlQuery, SessionInfoEvent, SessionInfoState,
 };
-use crate::chat::events::{ChatContext, ChatEvent, SessionEvent};
+use crate::chat::events::{AttachmentBlock, ChatContext, ChatEvent, SessionEvent};
 use crate::chat::history;
 use crate::chat::pii_display::DisplayPolicy;
 use crate::chat::workflow_progress::{self, WorkflowAgent, WorkflowPhase, WorkflowTracker};
@@ -2316,10 +2316,12 @@ fn begin_user_turn(
     project: &str,
     transcript: &Mutex<Option<String>>,
     prompt: &str,
+    attachments: &[AttachmentBlock],
 ) {
     ctx.begin_turn(
         tab_id,
         prompt,
+        attachments,
         transcript_size(data_dir, project, transcript),
     );
 }
@@ -2797,6 +2799,7 @@ impl ChatSession {
                 &self.project_name,
                 &self.transcript,
                 "",
+                &[],
             );
         }
         let h = std::thread::spawn(move || {
@@ -3183,6 +3186,7 @@ impl ChatSession {
         ctx: &ChatContext,
         blocks: &[WireContentBlock],
         display_text: &str,
+        attachments: &[AttachmentBlock],
     ) -> anyhow::Result<()> {
         let display_policy =
             crate::chat::pii_display::load_display_policy(ctx.data_dir(), &self.project_name);
@@ -3194,6 +3198,7 @@ impl ChatSession {
             &self.project_name,
             &self.transcript,
             display_text,
+            attachments,
         );
         let sent = self.send_message_with_emit(blocks, |chunk| {
             emit_sanitized_chunk(ctx, &tab_id, chunk, &display_policy)
@@ -3571,6 +3576,7 @@ fn drain_queued_message(
     ctx.begin_turn(
         tab_id,
         &drained.text,
+        &[],
         history::transcript_len_impl(ctx.data_dir(), project, session_id),
     );
     let written = write_and_emit_drained_message(session_id, &drained.text, stdin, settled, emit);
@@ -12492,6 +12498,7 @@ mod tests {
             "proj",
             &transcript,
             "fix the build",
+            &[],
         );
         let mut file = std::fs::OpenOptions::new()
             .append(true)
@@ -12511,6 +12518,26 @@ mod tests {
     }
 
     #[test]
+    fn a_user_turn_begins_with_the_attachments_the_message_shows() {
+        use crate::chat::events::test_support;
+
+        const TAB: &str = "550e8400-e29b-41d4-a716-446655440000";
+        let data_dir = tempfile::tempdir().unwrap();
+        let ctx = test_support::context();
+        let transcript = Mutex::new(None);
+        let shown = [AttachmentBlock::Image {
+            media_type: "image/png".to_string(),
+            alt: "shot.png".to_string(),
+        }];
+
+        begin_user_turn(&ctx, data_dir.path(), TAB, "proj", &transcript, "", &shown);
+
+        let tab = snapshot_of(&ctx, TAB, None);
+        assert_eq!(tab.turn.prompt.as_deref(), Some(""));
+        assert_eq!(tab.turn.attachments, shown);
+    }
+
+    #[test]
     fn the_first_turn_of_a_new_session_reads_no_history_before_it() {
         use crate::chat::events::test_support;
 
@@ -12519,7 +12546,15 @@ mod tests {
         let ctx = test_support::context();
         let transcript = Mutex::new(None);
 
-        begin_user_turn(&ctx, data_dir.path(), TAB, "proj", &transcript, "hello");
+        begin_user_turn(
+            &ctx,
+            data_dir.path(),
+            TAB,
+            "proj",
+            &transcript,
+            "hello",
+            &[],
+        );
 
         let tab = snapshot_of(&ctx, TAB, None);
         assert_eq!(tab.turn.prompt.as_deref(), Some("hello"));
@@ -12586,7 +12621,7 @@ mod tests {
             .find("ctx.session_started(&self.tab_id,resume_session_id);")
             .expect("the session is announced");
         let begun = body
-            .find("ifresume_at_uuid.is_some(){begin_user_turn(&ctx,ctx.data_dir(),&self.tab_id,&self.project_name,&self.transcript,\"\",);}")
+            .find("ifresume_at_uuid.is_some(){begin_user_turn(&ctx,ctx.data_dir(),&self.tab_id,&self.project_name,&self.transcript,\"\",&[],);}")
             .expect("a retry begins its turn");
         let reader = body
             .find("std::thread::spawn(move||{letmutparser=StreamParser::new();")

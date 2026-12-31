@@ -514,7 +514,12 @@ describe('ChatStateService', () => {
       history_until: number | null;
       last_seq: number;
       session_info: { state: string };
-      turn: { chunks: unknown[]; truncated: boolean; prompt: string | null };
+      turn: {
+        chunks: unknown[];
+        truncated: boolean;
+        prompt: string | null;
+        attachments: unknown[];
+      };
     };
 
     function liveTab(
@@ -538,6 +543,7 @@ describe('ChatStateService', () => {
           ],
           truncated: false,
           prompt: null,
+          attachments: [],
         },
         ...over,
       };
@@ -1010,7 +1016,9 @@ describe('ChatStateService', () => {
 
       it('loads the whole history when the turn outgrew its buffer', async () => {
         answerWith([card(CARD_A, SESSION_A, true)], CARD_A, [
-          liveTab(CARD_A, SESSION_A, { turn: { chunks: [], truncated: true, prompt: null } }),
+          liveTab(CARD_A, SESSION_A, {
+            turn: { chunks: [], truncated: true, prompt: null, attachments: [] },
+          }),
         ]);
 
         await startApp();
@@ -1077,7 +1085,7 @@ describe('ChatStateService', () => {
         answerWith([card(CARD_A, SESSION_A)], CARD_A, [
           liveTab(CARD_A, SESSION_A, {
             history_until: null,
-            turn: { chunks: [], truncated: false, prompt: null },
+            turn: { chunks: [], truncated: false, prompt: null, attachments: [] },
           }),
         ]);
 
@@ -1245,6 +1253,7 @@ describe('ChatStateService', () => {
                 ],
                 truncated: false,
                 prompt: null,
+                attachments: [],
               },
             }),
           ];

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use speedwave_runtime::api::chat::{
-    validate_session_id, validate_tab_id, ChatService, ChatSnapshot, ContextUsage,
+    validate_session_id, validate_tab_id, AttachmentBlock, ChatService, ChatSnapshot, ContextUsage,
     ModelSwitchOutcome, PlanUsage, SessionInfoState, WireContentBlock,
 };
 
@@ -106,12 +106,16 @@ pub(crate) async fn send_message(
     tab_id: String,
     blocks: Vec<WireContentBlock>,
     display_text: String,
+    attachments: Option<Vec<AttachmentBlock>>,
     state: tauri::State<'_, Arc<ChatService>>,
 ) -> Result<(), String> {
     let chat = state.inner().clone();
-    tokio::task::spawn_blocking(move || chat.send_message(&tab_id, &blocks, &display_text))
-        .await
-        .map_err(|e| e.to_string())?
+    let attachments = attachments.unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        chat.send_message(&tab_id, &blocks, &display_text, &attachments)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

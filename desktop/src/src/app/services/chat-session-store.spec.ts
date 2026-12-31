@@ -28,7 +28,7 @@ import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
 import { LoggerService } from './logger.service';
 import { SlashService } from '../chat/slash/slash.service';
-import type { TabSnapshot } from '../models/chat-cards';
+import type { AttachmentBlock, TabSnapshot } from '../models/chat-cards';
 import { makeStagedImage } from '../testing/attachments';
 import { PlanUsageService } from './plan-usage.service';
 import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-tauri.service';
@@ -461,7 +461,8 @@ describe('ChatSessionStore', () => {
       chunks: StreamChunk[],
       session: string | null = null,
       prompt: string | null = null,
-      lastSeq = 0
+      lastSeq = 0,
+      attachments: AttachmentBlock[] = []
     ): TabSnapshot {
       return {
         tab_id: 'test-tab-id',
@@ -470,7 +471,7 @@ describe('ChatSessionStore', () => {
         running: true,
         history_until: null,
         session_info: { state: 'pending' },
-        turn: { chunks, truncated: false, prompt },
+        turn: { chunks, truncated: false, prompt, attachments },
         last_seq: lastSeq,
       };
     }
@@ -596,6 +597,33 @@ describe('ChatSessionStore', () => {
 
       expect(calls).toHaveLength(1);
       expect(calls[0]).toMatchObject({ untilOffset: 321 });
+    });
+
+    it('shows the image and the file of the message beside its text', async () => {
+      const shown: AttachmentBlock[] = [
+        { type: 'image', media_type: 'image/png', alt: 'shot.png' },
+        { type: 'file', filename: 'notes.md', size_bytes: 2048 },
+      ];
+
+      await store.attachRunningTab(runningTab([], null, 'what is this?', 0, shown));
+
+      expect(store.messagesFromState()).toEqual([
+        expect.objectContaining({
+          role: 'user',
+          blocks: [{ type: 'text', content: 'what is this?' }, ...shown],
+        }),
+      ]);
+    });
+
+    it('shows a message of attachments only without a text block', async () => {
+      const shown: AttachmentBlock[] = [{ type: 'file', filename: 'report.pdf', size_bytes: 9 }];
+
+      await store.attachRunningTab(runningTab([], null, '', 0, shown));
+
+      expect(store.messagesFromState()).toEqual([
+        expect.objectContaining({ role: 'user', blocks: shown }),
+      ]);
+      expect(store.isStreamingFromState()).toBe(true);
     });
 
     it('opens a turn without a user entry when the prompt is empty', async () => {
@@ -868,6 +896,7 @@ describe('ChatSessionStore', () => {
         ],
         displayText: 'Summarize this',
         tabId: store.tabId,
+        attachments: [{ type: 'file', filename: 'raport końcowy.xlsx', size_bytes: 734_003_200 }],
       });
       expect(store.messages[0].blocks).toEqual([
         { type: 'text', content: 'Summarize this' },
@@ -900,6 +929,7 @@ describe('ChatSessionStore', () => {
         ],
         displayText: 'Co tu widać?',
         tabId: store.tabId,
+        attachments: [{ type: 'image', media_type: 'image/png', alt: 'paste-1.png' }],
       });
       expect(store.messages[0].blocks).toEqual([
         { type: 'text', content: 'Co tu widać?' },
@@ -927,6 +957,7 @@ describe('ChatSessionStore', () => {
         blocks: [{ type: 'text', text: '@/workspace/.speedwave/pastes/paste-2.jpg' }],
         displayText: '',
         tabId: store.tabId,
+        attachments: [{ type: 'image', media_type: 'image/jpeg', alt: 'paste-2.jpg' }],
       });
     });
 

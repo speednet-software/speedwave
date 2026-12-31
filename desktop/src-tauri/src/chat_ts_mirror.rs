@@ -749,6 +749,40 @@ mod tests {
     }
 
     #[test]
+    fn attachment_blocks_match_the_ts_mirror() {
+        use speedwave_runtime::api::chat::AttachmentBlock;
+        let ts = include_str!("../../src/src/app/models/chat-cards.ts");
+        let samples = [
+            AttachmentBlock::Image {
+                media_type: String::new(),
+                alt: String::new(),
+            },
+            AttachmentBlock::File {
+                filename: String::new(),
+                size_bytes: 0,
+            },
+        ];
+        let union = crate::ts_mirror::ts_tagged_union(ts, "AttachmentBlock");
+
+        assert!(union.named.is_empty());
+        let mut rust_tags = Vec::new();
+        for sample in &samples {
+            let json = serde_json::to_value(sample).unwrap();
+            let tag = json["type"].as_str().unwrap().to_string();
+            assert_eq!(
+                union.inline.get(&tag),
+                Some(&crate::ts_mirror::rust_fields(sample)),
+                "AttachmentBlock member `{tag}` must carry the fields of the Rust variant"
+            );
+            rust_tags.push(tag);
+        }
+        let mut ts_tags: Vec<String> = union.inline.keys().cloned().collect();
+        ts_tags.sort_unstable();
+        rust_tags.sort_unstable();
+        assert_eq!(rust_tags, ts_tags);
+    }
+
+    #[test]
     fn the_event_number_is_the_one_optional_field_the_payloads_gain() {
         let ts = include_str!("../../src/src/app/models/chat-cards.ts");
         let payload = SessionInfoEvent {

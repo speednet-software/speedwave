@@ -5,7 +5,7 @@ use crate::chat::control_channel::{
     self, ContextUsage, ControlHandle, ControlQuery, ModelSwitchOutcome, PlanUsage,
     SessionInfoState,
 };
-use crate::chat::events::ChatContext;
+use crate::chat::events::{AttachmentBlock, ChatContext};
 use crate::chat::session::{
     claude_container_name, ChatSession, FirstTurnGate, WireContentBlock, FIRST_TURN_WAIT,
     MAX_ASK_USER_ANSWER_LEN, MAX_MESSAGE_LEN, MAX_MODEL_ID_LEN,
@@ -130,8 +130,10 @@ pub(crate) fn send_message_inner(
     tab_id: &str,
     blocks: &[WireContentBlock],
     display_text: &str,
+    attachments: &[AttachmentBlock],
 ) -> Result<(), String> {
-    if display_text.len() > MAX_MESSAGE_LEN {
+    let attachment_bytes = serde_json::to_vec(attachments).map_or(usize::MAX, |bytes| bytes.len());
+    if display_text.len() > MAX_MESSAGE_LEN || attachment_bytes > MAX_MESSAGE_LEN {
         return Err("Message too long".to_string());
     }
     let session_arc = tab_session(registry, tab_id)?;
@@ -143,7 +145,7 @@ pub(crate) fn send_message_inner(
     after_first_turn(&session_arc, |session| {
         log::info!("lock acquired, sending message");
         session
-            .send_message(ctx, blocks, display_text)
+            .send_message(ctx, blocks, display_text, attachments)
             .map_err(|e| e.to_string())
     })
 }
@@ -433,7 +435,19 @@ mod tests {
         let reg: SharedChatSessions = Arc::new(ChatSessions::default());
         let ctx = crate::chat::events::test_support::context();
         let text = "x".repeat(MAX_MESSAGE_LEN + 1);
-        let err = send_message_inner(&reg, &ctx, TAB_A, &[], &text).unwrap_err();
+        let err = send_message_inner(&reg, &ctx, TAB_A, &[], &text, &[]).unwrap_err();
+        assert_eq!(err, "Message too long");
+    }
+
+    #[test]
+    fn attachments_over_the_limit_are_refused_before_their_tab_is_looked_up() {
+        let reg: SharedChatSessions = Arc::new(ChatSessions::default());
+        let ctx = crate::chat::events::test_support::context();
+        let shown = [AttachmentBlock::File {
+            filename: "x".repeat(MAX_MESSAGE_LEN),
+            size_bytes: 1,
+        }];
+        let err = send_message_inner(&reg, &ctx, TAB_A, &[], "hi", &shown).unwrap_err();
         assert_eq!(err, "Message too long");
     }
 
@@ -449,7 +463,7 @@ mod tests {
     fn a_message_to_a_tab_without_a_session_says_so() {
         let reg: SharedChatSessions = Arc::new(ChatSessions::default());
         let ctx = crate::chat::events::test_support::context();
-        let err = send_message_inner(&reg, &ctx, TAB_A, &[], "hi").unwrap_err();
+        let err = send_message_inner(&reg, &ctx, TAB_A, &[], "hi", &[]).unwrap_err();
         assert_eq!(err, MSG_NO_SESSION_FOR_TAB);
     }
 
@@ -457,7 +471,7 @@ mod tests {
     fn a_message_to_a_malformed_tab_id_is_refused() {
         let reg: SharedChatSessions = Arc::new(ChatSessions::default());
         let ctx = crate::chat::events::test_support::context();
-        assert!(send_message_inner(&reg, &ctx, "not-a-tab", &[], "hi").is_err());
+        assert!(send_message_inner(&reg, &ctx, "not-a-tab", &[], "hi", &[]).is_err());
     }
 
     #[test]
