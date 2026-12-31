@@ -1,7 +1,8 @@
 import { applyPendingChangesAndWait, requestBackendRestart, waitForChatApply } from './shell';
 import { activeTabId, chatSpawn, waitForReadySession } from './spawn-args';
 import { defaultProjectSlug, openProjects } from './projects';
-import { invokeOr } from './tauri-invoke';
+import { invokeCommand } from './tauri-invoke';
+import type { LlmConfigResponse } from '../../src/src/app/models/llm';
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -60,7 +61,7 @@ export async function leaveLlmSettings(): Promise<void> {
 
 export async function storedProviderModel(providerId: string): Promise<string | null> {
   const config = await defaultProjectLlmConfig();
-  return config?.providers?.find((p) => p.id === providerId)?.model ?? null;
+  return config.providers?.find((p) => p.id === providerId)?.model ?? null;
 }
 
 export async function configureOpenRouter(apiKey: string): Promise<void> {
@@ -147,22 +148,23 @@ export async function removeAnthropicApiKey(): Promise<void> {
 async function storedAnthropic(): Promise<{ kind: string | null; active: boolean }> {
   const config = await defaultProjectLlmConfig();
   return {
-    kind: config?.providers?.find((p) => p.id === 'anthropic')?.kind ?? null,
-    active: config?.active?.provider_id === 'anthropic',
+    kind: config.providers?.find((p) => p.id === 'anthropic')?.kind ?? null,
+    active: config.active?.provider_id === 'anthropic',
   };
 }
 
-async function defaultProjectLlmConfig(): Promise<{
-  providers?: { id: string; kind: string; model?: string | null }[];
-  active?: { provider_id: string } | null;
-} | null> {
+async function defaultProjectLlmConfig(): Promise<LlmConfigResponse> {
   const project = await defaultProjectSlug();
   if (project === null) {
     throw new Error(
       'list_projects has no default_project, so get_llm_config has no project to read'
     );
   }
-  return invokeOr(null, 'get_llm_config', { project });
+  const result = await invokeCommand<LlmConfigResponse>('get_llm_config', { project });
+  if (!result.ok) {
+    throw new Error(`get_llm_config for project ${project} failed: ${result.reason}`);
+  }
+  return result.value;
 }
 
 async function restartAfterKeyChange(keyChanged: boolean): Promise<void> {
