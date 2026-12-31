@@ -21,7 +21,7 @@ use super::types::{OpenError, OperationError, OperationFailure, SessionError, Se
 use crate::config::LlmProviderKind;
 
 use crate::log_file;
-use speedwave_llm_config::{DefaultPair, PinDeparture, PinnedDefault};
+use speedwave_llm_config::{ConversationPair, PinDeparture, PinnedDefault};
 
 use serde_json::Value;
 
@@ -82,7 +82,7 @@ pub struct SessionRequest {
     /// Model chosen for this tab, over the project's pin.
     pub model_override: Option<String>,
     /// The harness, model and configuration the session starts from.
-    pub selection: Option<DefaultPair>,
+    pub selection: Option<ConversationPair>,
     /// Conversation to resume.
     pub resume: Option<Resume>,
     /// Totals of the conversation to resume, read from its transcript.

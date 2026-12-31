@@ -478,7 +478,7 @@ fn started_under_a_pin_of(
     adapter.say_ready();
     let mut plan = plan();
     plan.pinned = speedwave_llm_config::PinnedDefault::of(
-        Some(&DefaultPair {
+        Some(&speedwave_llm_config::DefaultPair {
             harness: "claude-code".to_string(),
             model: Some(model.to_string()),
             configuration_id: provider.entry_id.clone(),
@@ -1208,9 +1208,12 @@ fn the_short_lived_adapter_that_lists_commands_is_marked_so_the_session_count_sk
 #[test]
 fn a_tab_on_another_configuration_starts_its_adapter_under_the_environment_of_that_configuration() {
     let applied = crate::compose::session_env_test_support::project("anthropic");
-    let switch = crate::compose::session_switch(&applied, "openrouter", None)
-        .expect("served")
-        .expect("a switch");
+    let switch = crate::compose::session_switch(
+        &applied,
+        &crate::compose::session_env_test_support::conversation("openrouter", None),
+    )
+    .expect("served")
+    .expect("a switch");
     let env = switch.env.exec_argv();
 
     let pinned = AdapterExec::Session(Some(&switch.env)).argv("abc");

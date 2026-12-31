@@ -30,25 +30,6 @@ pub(crate) struct ChatPair {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct ChatSelection {
-    harness: String,
-    model: Option<String>,
-    configuration_id: String,
-}
-
-impl ChatSelection {
-    pub(crate) fn resolve(&self, project: &str) -> Result<DefaultPair, String> {
-        llm_selection::launch_selection(
-            project,
-            &self.harness,
-            self.model.as_deref(),
-            &self.configuration_id,
-        )
-        .map_err(|e| e.to_string())
-    }
-}
-
-#[derive(Deserialize)]
 pub(crate) struct NewLlmConfiguration {
     kind: Kind,
     name: Option<String>,
@@ -193,17 +174,21 @@ pub(crate) async fn get_chat_pair(
             .entry(&tab_id)
             .and_then(|entry| entry.session.lock().ok()?.pinned_selection().cloned());
         let default = llm_selection::default_pair(&project).map_err(|e| e.to_string())?;
-        Ok(pair_for_tab(pinned, default).map(|(pair, pinned)| {
-            let configuration =
-                llm_configurations::configuration(&project, &pair.configuration_id).ok();
-            ChatPair {
-                harness: pair.harness,
-                model: pair.model,
-                configuration_id: pair.configuration_id,
-                pinned,
-                configuration,
-            }
-        }))
+        Ok(
+            pair_for_tab(pinned.map(|conversation| conversation.pair), default).map(
+                |(pair, pinned)| {
+                    let configuration =
+                        llm_configurations::configuration(&project, &pair.configuration_id).ok();
+                    ChatPair {
+                        harness: pair.harness,
+                        model: pair.model,
+                        configuration_id: pair.configuration_id,
+                        pinned,
+                        configuration,
+                    }
+                },
+            ),
+        )
     })
     .await
 }

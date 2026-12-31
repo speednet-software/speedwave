@@ -2,6 +2,7 @@ use crate::compatibility::{EnabledHarnesses, HarnessDescription};
 use crate::configuration::{Configuration, DefaultPair};
 use crate::kind::Kind;
 use crate::model::same_model;
+use crate::validation::is_valid_model;
 use serde::Serialize;
 
 /// One way to start a session.
@@ -170,11 +171,9 @@ impl ResolveError {
 }
 
 impl DefaultPair {
-    /// The model a session of this pair names explicitly on `kind`, when its environment carries `carried`.
-    pub fn model_to_pass(&self, kind: Kind, carried: Option<&str>) -> Option<&str> {
-        self.model
-            .as_deref()
-            .filter(|model| kind.is_anthropic() || carried != Some(model))
+    /// The model a session of this pair names explicitly on `kind`; the environment carries a routed one.
+    pub fn model_to_pass(&self, kind: Kind) -> Option<&str> {
+        self.model.as_deref().filter(|_| kind.is_anthropic())
     }
 }
 
@@ -183,6 +182,7 @@ impl DefaultPair {
 pub struct Pairs {
     harnesses: Vec<String>,
     pairs: Vec<Pair>,
+    open_configurations: Vec<String>,
 }
 
 impl Pairs {
@@ -212,6 +212,11 @@ impl Pairs {
         Self {
             harnesses: enabled.harnesses().iter().map(|h| h.slug.clone()).collect(),
             pairs,
+            open_configurations: configurations
+                .iter()
+                .filter(|configuration| configuration.kind.has_open_model_list())
+                .map(|configuration| configuration.id.clone())
+                .collect(),
         }
     }
 
@@ -220,7 +225,19 @@ impl Pairs {
         &self.pairs
     }
 
-    /// Whether the project can start `pair`.
+    /// Whether a conversation can run on `pair`, listed or not.
+    pub fn can_run(&self, pair: &DefaultPair) -> bool {
+        let any_model = DefaultPair {
+            model: None,
+            ..pair.clone()
+        };
+        self.contains(pair)
+            || (self.contains(&any_model)
+                && self.open_configurations.contains(&pair.configuration_id)
+                && pair.model.as_deref().is_some_and(is_valid_model))
+    }
+
+    /// Whether the project lists `pair`.
     pub fn contains(&self, pair: &DefaultPair) -> bool {
         self.matching(pair).is_some()
     }
@@ -697,6 +714,30 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_runs_on_any_well_formed_model_of_a_server_or_openrouter() {
+        let found = pairs(false);
+
+        for configuration in ["openrouter", "local"] {
+            let on = |model| default_on("claude-code", Some(model), configuration);
+            assert!(found.can_run(&on("shared-model")));
+            assert!(found.can_run(&on("vendor/discovered")));
+            for malformed in ["", "  ", "--flag", "a\nb"] {
+                assert!(!found.can_run(&on(malformed)), "{malformed:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_anthropic_conversation_and_one_on_an_unlisted_pair_keep_the_listed_models() {
+        let found = pairs(false);
+
+        assert!(found.can_run(&default_on("claude-code", Some("opus"), "anthropic")));
+        assert!(!found.can_run(&default_on("claude-code", Some("discovered"), "anthropic")));
+        assert!(!found.can_run(&default_on("codex", Some("discovered"), "openrouter")));
+        assert!(!found.can_run(&default_on("claude-code", Some("discovered"), "gone")));
+    }
+
+    #[test]
     fn a_default_names_the_pair_with_the_configuration_name() {
         let found = pairs(true);
         let default = DefaultPair {
@@ -801,41 +842,18 @@ mod tests {
     }
 
     #[test]
-    fn an_anthropic_pair_always_passes_its_model_because_its_environment_carries_none() {
+    fn only_an_anthropic_pair_passes_its_model() {
+        let on_opus = pair_of(Some("opus"));
+
         assert_eq!(
-            pair_of(Some("opus")).model_to_pass(Kind::AnthropicSubscription, Some("opus")),
+            on_opus.model_to_pass(Kind::AnthropicSubscription),
             Some("opus")
         );
+        assert_eq!(on_opus.model_to_pass(Kind::AnthropicApiKey), Some("opus"));
+        assert_eq!(on_opus.model_to_pass(Kind::OpenRouter), None);
+        assert_eq!(on_opus.model_to_pass(Kind::LocalServer), None);
         assert_eq!(
-            pair_of(Some("sonnet")).model_to_pass(Kind::AnthropicApiKey, None),
-            Some("sonnet")
-        );
-    }
-
-    #[test]
-    fn a_routed_pair_passes_its_model_only_when_its_environment_carries_another() {
-        assert_eq!(
-            pair_of(Some("vendor/x")).model_to_pass(Kind::OpenRouter, Some("vendor/x")),
-            None
-        );
-        assert_eq!(
-            pair_of(Some("vendor/y")).model_to_pass(Kind::OpenRouter, Some("vendor/x")),
-            Some("vendor/y")
-        );
-        assert_eq!(
-            pair_of(Some("qwen3")).model_to_pass(Kind::LocalServer, None),
-            Some("qwen3")
-        );
-    }
-
-    #[test]
-    fn a_pair_without_a_model_passes_none() {
-        assert_eq!(
-            pair_of(None).model_to_pass(Kind::AnthropicSubscription, None),
-            None
-        );
-        assert_eq!(
-            pair_of(None).model_to_pass(Kind::OpenRouter, Some("vendor/x")),
+            pair_of(None).model_to_pass(Kind::AnthropicSubscription),
             None
         );
     }

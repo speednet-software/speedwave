@@ -67,6 +67,26 @@ pub struct DefaultPair {
     pub configuration_id: String,
 }
 
+/// The pair one conversation runs on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationPair {
+    /// The harness, the model and the configuration.
+    #[serde(flatten)]
+    pub pair: DefaultPair,
+    /// Context window of a model the configuration does not store, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u32>,
+}
+
+impl From<DefaultPair> for ConversationPair {
+    fn from(pair: DefaultPair) -> Self {
+        Self {
+            pair,
+            context_tokens: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

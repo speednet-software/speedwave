@@ -309,7 +309,7 @@ pub mod api {
             SelectionError,
         };
         pub use speedwave_llm_config::{
-            DefaultPair, HarnessChoice, Pair, PinDeparture, ResolveError,
+            ConversationPair, DefaultPair, HarnessChoice, Pair, PinDeparture, ResolveError,
         };
     }
     /// Items of `log_file` that other crates use.

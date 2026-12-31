@@ -134,6 +134,10 @@ impl Kind {
         }
     }
 
+    pub(crate) fn has_open_model_list(self) -> bool {
+        matches!(self, Self::LocalServer | Self::OpenRouter)
+    }
+
     /// True for the two Anthropic kinds.
     pub fn is_anthropic(self) -> bool {
         matches!(self, Self::AnthropicSubscription | Self::AnthropicApiKey)
@@ -261,6 +265,16 @@ mod tests {
         );
         assert_eq!(Kind::LocalServer.access_class(), AccessClass::ApiKey);
         assert_eq!(Kind::OpenRouter.access_class(), AccessClass::ApiKey);
+    }
+
+    #[test]
+    fn only_a_server_of_the_user_and_openrouter_run_models_no_list_names() {
+        let open: Vec<Kind> = Kind::ALL
+            .into_iter()
+            .filter(|kind| kind.has_open_model_list())
+            .collect();
+
+        assert_eq!(open, [Kind::OpenRouter, Kind::LocalServer]);
     }
 
     #[test]

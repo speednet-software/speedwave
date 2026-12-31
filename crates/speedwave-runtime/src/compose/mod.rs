@@ -49,7 +49,9 @@ pub use browser::{browser_endpoint_bearer, browser_url_state};
 pub(crate) use quoting::harden_env_scalar_quoting;
 #[cfg(test)]
 pub(crate) use session_env::test_support as session_env_test_support;
-pub(crate) use session_env::{session_switch, SessionEnv, SessionSwitch};
+pub(crate) use session_env::{
+    session_switch, switch_from_stale_container, SessionEnv, SessionSwitch,
+};
 
 pub use security_check::{SecurityCheck, SecurityExpectedPaths, SecurityRule, SecurityViolation};
 

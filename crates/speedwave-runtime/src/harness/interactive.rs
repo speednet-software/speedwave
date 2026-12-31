@@ -129,9 +129,12 @@ mod tests {
     #[test]
     fn a_session_on_another_configuration_sets_its_environment_before_the_command() {
         let applied = crate::compose::session_env_test_support::project("anthropic");
-        let switch = crate::compose::session_switch(&applied, "openrouter", None)
-            .unwrap()
-            .unwrap();
+        let switch = crate::compose::session_switch(
+            &applied,
+            &crate::compose::session_env_test_support::conversation("openrouter", None),
+        )
+        .unwrap()
+        .unwrap();
         let interactive =
             Interactive::session_on(claude_code(), &switch.env, &["--flag".to_string()]);
 

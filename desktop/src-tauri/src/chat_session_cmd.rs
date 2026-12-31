@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex};
 use crate::chat::{self, ChatSession};
 use crate::chat_registry::clear_chat_sessions;
 use crate::chat_registry::{self, SharedChatSessions};
-use crate::llm_configurations_cmd::ChatSelection;
 use crate::reconcile::SharedIdeBridge;
 use crate::session_info::SessionInfoState;
 use crate::session_usage::{self, ContextUsage, PlanUsage};
@@ -13,6 +12,7 @@ use crate::{setup_wizard, MSG_NOT_AUTHENTICATED};
 use speedwave_runtime::api::harness_session::{
     self, ControlError, ControlQuery, HarnessSession, ModelSwitchOutcome, WireContentBlock,
 };
+use speedwave_runtime::api::llm_selection::{self, ConversationPair};
 use tauri::Manager;
 
 const MSG_SESSION_KEPT: &str = "the running chat session was kept";
@@ -22,7 +22,7 @@ pub(crate) async fn start_chat(
     project: String,
     tab_id: String,
     model: Option<String>,
-    selection: Option<ChatSelection>,
+    selection: Option<ConversationPair>,
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<(), String> {
@@ -51,7 +51,7 @@ pub(crate) async fn resume_conversation(
     session_id: String,
     tab_id: String,
     model: Option<String>,
-    selection: Option<ChatSelection>,
+    selection: Option<ConversationPair>,
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<(), String> {
@@ -80,7 +80,7 @@ fn start_session_inner(
     tab_id: &str,
     resume_session_id: Option<&str>,
     model_override: Option<&str>,
-    selection: Option<&ChatSelection>,
+    selection: Option<&ConversationPair>,
     registry: SharedChatSessions,
     app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
@@ -97,7 +97,7 @@ fn start_session_inner(
         .map_err(kept_session_error)?;
 
     let launch = selection
-        .map(|selection| selection.resolve(project))
+        .map(|selection| llm_selection::launch_selection(project, selection))
         .transpose()
         .map_err(kept_session_error)?;
 

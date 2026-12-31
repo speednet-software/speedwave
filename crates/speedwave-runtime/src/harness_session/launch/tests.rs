@@ -30,7 +30,7 @@ fn inputs() -> LaunchInputs {
         rendered_model: None,
         session_env: None,
         pinned: None,
-        pair: None,
+        conversation: None,
     }
 }
 
@@ -178,7 +178,7 @@ fn selection(harness: &str, model: Option<&str>, configuration: &str) -> Default
 #[test]
 fn the_model_of_the_pair_launches_the_session_unless_the_tab_chose_another() {
     let on_sonnet = || LaunchInputs {
-        pair: Some(selection("claude-code", Some("sonnet"), "anthropic")),
+        conversation: Some(selection("claude-code", Some("sonnet"), "anthropic").into()),
         ..inputs()
     };
     let mut choosing = request();
@@ -191,97 +191,57 @@ fn the_model_of_the_pair_launches_the_session_unless_the_tab_chose_another() {
     assert_eq!(of_the_tab["model"], "haiku");
 }
 
-#[test]
-fn a_selection_of_another_harness_is_refused() {
-    let applied = crate::compose::session_env_test_support::project("anthropic");
-    let pinned = selection("codex", None, "chatgpt");
-
-    let Err(error) = served_by(&applied, Vec::new(), Some(&pinned)) else {
-        panic!("refused");
-    };
-
-    assert_eq!(
-        error,
-        "the harness 'codex' cannot start sessions yet; only Claude Code does"
-    );
+fn start_on(applied: LlmConfig, switch_to: Option<ConversationPair>) -> LaunchInputs {
+    let switch = switch_to.as_ref().map(|conversation| {
+        crate::compose::session_switch(&applied, conversation)
+            .expect("served")
+            .expect("a switch")
+    });
+    let dir = tempfile::tempdir().expect("a directory");
+    inputs_of(
+        dir.path(),
+        "acme",
+        TabStart {
+            plugin: claude_code(),
+            conversation: switch_to,
+            switch,
+            applied,
+            flags: vec!["--project-only".to_string()],
+            effort_pin: None,
+            pinned: None,
+        },
+    )
 }
 
 #[test]
-fn a_tab_pinned_to_another_configuration_starts_on_it_without_the_project_flags() {
+fn a_session_on_its_own_environment_runs_its_provider_without_the_project_flags_model_or_impose() {
     let applied = crate::compose::session_env_test_support::project("anthropic");
-    let pinned = selection("claude-code", Some("qwen3"), "local");
-    let project_flags = vec!["--project-only".to_string()];
+    let on_openrouter = selection("claude-code", Some("vendor/x"), "openrouter");
 
-    let served = served_by(&applied, project_flags, Some(&pinned)).expect("served");
-
-    assert_eq!(served.provider.kind, LlmProviderKind::Local);
-    assert_eq!(served.provider.entry_id, "local");
-    assert_eq!(served.provider.entry_model.as_deref(), Some("qwen3"));
-    assert_eq!(
-        served.flags,
-        crate::config::session_flags(Some(LlmProviderKind::Local))
-    );
-    let env = served.session_env.expect("an environment").exec_argv();
-    assert!(
-        env.contains(&"ANTHROPIC_MODEL=local/qwen3".to_string()),
-        "{env:?}"
-    );
-    assert!(
-        env.contains(&"ANTHROPIC_BASE_URL=http://proxy:4000".to_string()),
-        "{env:?}"
-    );
-}
-
-#[test]
-fn a_tab_pinned_to_a_routed_configuration_launches_without_a_model_argument_or_impose() {
-    let applied = crate::compose::session_env_test_support::project("anthropic");
-    let mut selecting = request();
-    selecting.selection = Some(selection("claude-code", Some("vendor/x"), "openrouter"));
-    let served = served_by(&applied, Vec::new(), selecting.selection.as_ref()).expect("served");
-    let mut pinned = inputs();
-    pinned.provider = served.provider;
-    pinned.flags = served.flags;
-    pinned.session_env = served.session_env;
-
-    let plan = assemble(&selecting, pinned).expect("a plan");
+    let plan = assemble(&request(), start_on(applied, Some(on_openrouter.into()))).expect("a plan");
 
     assert!(plan.session_env.is_some());
     assert!(plan.spawn_impose.is_none());
     assert_eq!(plan.provider.kind, LlmProviderKind::OpenRouter);
+    assert_eq!(plan.provider.entry_id, "openrouter");
+    assert_eq!(plan.provider.entry_model.as_deref(), Some("vendor/x"));
     let start = start_of(plan);
     assert_eq!(start["model"], serde_json::Value::Null);
     assert_eq!(start.get("launch_args"), None);
 }
 
 #[test]
-fn a_tab_on_the_default_configuration_keeps_the_project_flags_and_the_container_environment() {
+fn a_session_in_the_environment_of_the_container_keeps_the_project_flags_and_the_default_provider()
+{
     let applied = crate::compose::session_env_test_support::project("anthropic");
-    let pinned = selection("claude-code", Some("opus"), "anthropic");
-    let project_flags = vec!["--project-only".to_string()];
 
-    let chosen = served_by(&applied, project_flags.clone(), Some(&pinned)).expect("served");
-    let unpinned = served_by(&applied, project_flags.clone(), None).expect("served");
+    let plan = assemble(&request(), start_on(applied, None)).expect("a plan");
 
-    for served in [chosen, unpinned] {
-        assert!(served.session_env.is_none());
-        assert_eq!(served.flags, project_flags);
-        assert_eq!(served.provider.entry_id, "anthropic");
-    }
-}
-
-#[test]
-fn a_tab_pinned_to_a_configuration_the_stack_cannot_serve_is_refused_with_the_reason() {
-    let mut applied = crate::compose::session_env_test_support::project("anthropic");
-    applied.proxy_enabled = Some(false);
-    let pinned = selection("claude-code", Some("vendor/x"), "openrouter");
-
-    let Err(error) = served_by(&applied, Vec::new(), Some(&pinned)) else {
-        panic!("refused");
-    };
-
-    assert!(
-        error.contains("only on the default configuration"),
-        "{error}"
+    assert!(plan.session_env.is_none());
+    assert_eq!(plan.provider.entry_id, "anthropic");
+    assert_eq!(
+        start_of(plan)["launch_args"],
+        serde_json::json!(["--project-only"])
     );
 }
 
@@ -300,7 +260,7 @@ fn pinned_model(model: &str) -> speedwave_llm_config::PinnedDefault {
 fn under_a_pin_of(model: &str) -> LaunchInputs {
     LaunchInputs {
         pinned: Some(pinned_model(model)),
-        pair: Some(selection("claude-code", Some(model), "anthropic")),
+        conversation: Some(selection("claude-code", Some(model), "anthropic").into()),
         ..inputs()
     }
 }

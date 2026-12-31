@@ -107,7 +107,11 @@ fn check<'a>(
         Err(ValidationError::DuplicateId(configuration.id.clone()))
     } else if !is_valid_name(&configuration.name) {
         Err(ValidationError::InvalidName(configuration.id.clone()))
-    } else if !is_valid_model(configuration.model.as_deref()) {
+    } else if configuration
+        .model
+        .as_deref()
+        .is_some_and(|model| !model.trim().is_empty() && !is_valid_model(model))
+    {
         Err(ValidationError::InvalidModel(configuration.id.clone()))
     } else if configuration.context_tokens == Some(0) {
         Err(ValidationError::ZeroContextTokens(configuration.id.clone()))
@@ -118,8 +122,8 @@ fn check<'a>(
     }
 }
 
-fn is_valid_model(model: Option<&str>) -> bool {
-    model.is_none_or(|m| !m.starts_with('-') && !m.chars().any(char::is_control))
+pub(crate) fn is_valid_model(model: &str) -> bool {
+    !model.trim().is_empty() && !model.starts_with('-') && !model.chars().any(char::is_control)
 }
 
 fn is_valid_name(name: &str) -> bool {
