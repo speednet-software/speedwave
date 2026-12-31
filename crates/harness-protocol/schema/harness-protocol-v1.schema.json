@@ -352,7 +352,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The harness switched the model for a `/model` command the person typed.",
+          "description": "The harness carried out a typed `/model`.",
           "properties": {
             "model": {
               "description": "The model the command named.",

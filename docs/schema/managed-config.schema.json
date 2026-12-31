@@ -122,7 +122,7 @@
           ]
         },
         "context_tokens": {
-          "description": "Context window of the model, when known.",
+          "description": "Context window of the model.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -183,7 +183,7 @@
       ]
     },
     "DefaultPair": {
-      "description": "The harness, model and configuration new chats and the CLI start with.",
+      "description": "A harness, a model and a configuration.",
       "properties": {
         "configuration_id": {
           "description": "The configuration the harness runs on.",
@@ -194,7 +194,7 @@
           "type": "string"
         },
         "model": {
-          "description": "The model, or none for the account default.",
+          "description": "The model.",
           "type": [
             "string",
             "null"
@@ -436,7 +436,7 @@
         },
         {
           "const": "local",
-          "description": "A server the user runs, speaking Anthropic Messages.",
+          "description": "A server the person runs.",
           "type": "string"
         },
         {
@@ -686,7 +686,7 @@
       ]
     },
     "LlmSettings": {
-      "description": "The LLM configurations of a project and the default pair new chats start with.",
+      "description": "The LLM settings of a project.",
       "properties": {
         "configurations": {
           "default": [],
