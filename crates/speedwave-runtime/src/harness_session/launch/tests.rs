@@ -205,7 +205,7 @@ fn a_selection_of_another_harness_is_refused() {
     let applied = crate::compose::session_env_test_support::project("anthropic");
     let pinned = selection("codex", None, "chatgpt");
 
-    let Err(error) = served_by(&applied, Vec::new(), Some(&pinned)) else {
+    let Err(error) = served_by(&applied, Vec::new(), Some(&pinned), None) else {
         panic!("refused");
     };
 
@@ -221,7 +221,7 @@ fn a_tab_pinned_to_another_configuration_starts_on_it_without_the_project_flags(
     let pinned = selection("claude-code", Some("qwen3"), "local");
     let project_flags = vec!["--project-only".to_string()];
 
-    let served = served_by(&applied, project_flags, Some(&pinned)).expect("served");
+    let served = served_by(&applied, project_flags, Some(&pinned), None).expect("served");
 
     assert_eq!(served.provider.kind, LlmProviderKind::Local);
     assert_eq!(served.provider.entry_id, "local");
@@ -246,7 +246,8 @@ fn a_tab_pinned_to_a_routed_configuration_launches_without_a_model_argument_or_i
     let applied = crate::compose::session_env_test_support::project("anthropic");
     let mut selecting = request();
     selecting.selection = Some(selection("claude-code", Some("vendor/x"), "openrouter"));
-    let served = served_by(&applied, Vec::new(), selecting.selection.as_ref()).expect("served");
+    let served =
+        served_by(&applied, Vec::new(), selecting.selection.as_ref(), None).expect("served");
     let mut pinned = inputs();
     pinned.provider = served.provider;
     pinned.flags = served.flags;
@@ -268,8 +269,8 @@ fn a_tab_on_the_default_configuration_keeps_the_project_flags_and_the_container_
     let pinned = selection("claude-code", Some("opus"), "anthropic");
     let project_flags = vec!["--project-only".to_string()];
 
-    let chosen = served_by(&applied, project_flags.clone(), Some(&pinned)).expect("served");
-    let unpinned = served_by(&applied, project_flags.clone(), None).expect("served");
+    let chosen = served_by(&applied, project_flags.clone(), Some(&pinned), None).expect("served");
+    let unpinned = served_by(&applied, project_flags.clone(), None, None).expect("served");
 
     for served in [chosen, unpinned] {
         assert!(served.session_env.is_none());
@@ -284,7 +285,7 @@ fn a_tab_pinned_to_a_configuration_the_stack_cannot_serve_is_refused_with_the_re
     applied.proxy_enabled = Some(false);
     let pinned = selection("claude-code", Some("vendor/x"), "openrouter");
 
-    let Err(error) = served_by(&applied, Vec::new(), Some(&pinned)) else {
+    let Err(error) = served_by(&applied, Vec::new(), Some(&pinned), None) else {
         panic!("refused");
     };
 
@@ -292,4 +293,45 @@ fn a_tab_pinned_to_a_configuration_the_stack_cannot_serve_is_refused_with_the_re
         error.contains("only on the default configuration"),
         "{error}"
     );
+}
+
+fn pinned_configuration(configuration: &str) -> speedwave_llm_config::PinnedDefault {
+    speedwave_llm_config::PinnedDefault::of(
+        Some(&selection("claude-code", None, configuration)),
+        speedwave_llm_config::PinnedFields {
+            harness: true,
+            model: false,
+            configuration: true,
+        },
+    )
+    .expect("a pin")
+}
+
+#[test]
+fn a_tab_pinned_to_a_pair_off_the_organization_pin_is_refused_and_names_the_policy() {
+    let applied = crate::compose::session_env_test_support::project("anthropic");
+    let pin = pinned_configuration("anthropic");
+    let other = selection("claude-code", Some("vendor/x"), "openrouter");
+
+    let Err(error) = served_by(&applied, Vec::new(), Some(&other), Some(&pin)) else {
+        panic!("refused");
+    };
+
+    assert_eq!(
+        error,
+        "the policy of your organization sets the LLM configuration of this project to 'anthropic', so a session cannot start on another one"
+    );
+}
+
+#[test]
+fn a_tab_on_the_pinned_configuration_or_without_a_pair_starts_under_the_organization_pin() {
+    let applied = crate::compose::session_env_test_support::project("anthropic");
+    let pin = pinned_configuration("anthropic");
+    let same = selection("claude-code", Some("opus"), "anthropic");
+
+    let chosen = served_by(&applied, Vec::new(), Some(&same), Some(&pin)).expect("served");
+    let unpinned = served_by(&applied, Vec::new(), None, Some(&pin)).expect("served");
+
+    assert_eq!(chosen.provider.entry_id, "anthropic");
+    assert_eq!(unpinned.provider.entry_id, "anthropic");
 }

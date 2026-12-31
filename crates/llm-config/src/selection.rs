@@ -36,6 +36,17 @@ pub struct ModelChoice {
     pub configuration_id: String,
     /// The name the person sees.
     pub configuration_name: String,
+    /// Why a session cannot start on it now, none when it can.
+    pub unavailable: Option<ModelUnavailable>,
+}
+
+/// Why a session cannot start on a model now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModelUnavailable {
+    /// The sentence the person reads.
+    pub reason: String,
+    /// True when an organization policy sets the pair of the project.
+    pub by_policy: bool,
 }
 
 /// Why a harness cannot be picked and what would make it pickable.
@@ -157,6 +168,15 @@ impl ResolveError {
     }
 }
 
+impl DefaultPair {
+    /// The model a session of this pair names explicitly on `kind`, when its environment carries `carried`.
+    pub fn model_to_pass(&self, kind: Kind, carried: Option<&str>) -> Option<&str> {
+        self.model
+            .as_deref()
+            .filter(|model| kind.is_anthropic() || carried != Some(model))
+    }
+}
+
 /// Every pair a project can start, for the enabled harnesses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pairs {
@@ -214,7 +234,11 @@ impl Pairs {
     }
 
     /// The enabled harnesses with their models, or with the reason they cannot run.
-    pub fn choices(&self, enabled: &EnabledHarnesses<'_>) -> Vec<HarnessChoice> {
+    pub fn choices(
+        &self,
+        enabled: &EnabledHarnesses<'_>,
+        unavailable: impl Fn(&Pair) -> Option<ModelUnavailable>,
+    ) -> Vec<HarnessChoice> {
         enabled
             .harnesses()
             .iter()
@@ -227,9 +251,10 @@ impl Pairs {
                         model: pair.model.clone(),
                         configuration_id: pair.configuration_id.clone(),
                         configuration_name: pair.configuration_name.clone(),
+                        unavailable: unavailable(pair),
                     })
                     .collect();
-                let unavailable = models.is_empty().then(|| unavailable(harness));
+                let unavailable = models.is_empty().then(|| harness_unavailable(harness));
                 HarnessChoice {
                     slug: harness.slug.clone(),
                     name: harness.name.clone(),
@@ -308,7 +333,7 @@ impl Pairs {
     }
 }
 
-fn unavailable(harness: &HarnessDescription) -> Unavailable {
+fn harness_unavailable(harness: &HarnessDescription) -> Unavailable {
     let accepts: Vec<Kind> = Kind::ALL
         .into_iter()
         .filter(|kind| harness.accepts(*kind))
@@ -759,6 +784,54 @@ mod tests {
             .contains("experimental_harnesses"));
     }
 
+    fn pair_of(model: Option<&str>) -> DefaultPair {
+        DefaultPair {
+            harness: "claude-code".to_string(),
+            model: model.map(str::to_string),
+            configuration_id: "any".to_string(),
+        }
+    }
+
+    #[test]
+    fn an_anthropic_pair_always_passes_its_model_because_its_environment_carries_none() {
+        assert_eq!(
+            pair_of(Some("opus")).model_to_pass(Kind::AnthropicSubscription, Some("opus")),
+            Some("opus")
+        );
+        assert_eq!(
+            pair_of(Some("sonnet")).model_to_pass(Kind::AnthropicApiKey, None),
+            Some("sonnet")
+        );
+    }
+
+    #[test]
+    fn a_routed_pair_passes_its_model_only_when_its_environment_carries_another() {
+        assert_eq!(
+            pair_of(Some("vendor/x")).model_to_pass(Kind::OpenRouter, Some("vendor/x")),
+            None
+        );
+        assert_eq!(
+            pair_of(Some("vendor/y")).model_to_pass(Kind::OpenRouter, Some("vendor/x")),
+            Some("vendor/y")
+        );
+        assert_eq!(
+            pair_of(Some("qwen3")).model_to_pass(Kind::LocalServer, None),
+            Some("qwen3")
+        );
+    }
+
+    #[test]
+    fn a_pair_without_a_model_passes_none() {
+        assert_eq!(
+            pair_of(None).model_to_pass(Kind::AnthropicSubscription, None),
+            None
+        );
+        assert_eq!(
+            pair_of(None).model_to_pass(Kind::OpenRouter, Some("vendor/x")),
+            None
+        );
+    }
+
     #[test]
     fn an_at_sign_with_an_empty_side_is_part_of_the_model() {
         assert_eq!(split_selector("model@"), ("model@", None));
@@ -769,7 +842,7 @@ mod tests {
     fn choices(experimental: bool, configurations: &[Configuration]) -> Vec<HarnessChoice> {
         let all = harnesses();
         let enabled = EnabledHarnesses::of(&all, experimental);
-        Pairs::of(&enabled, configurations, offered).choices(&enabled)
+        Pairs::of(&enabled, configurations, offered).choices(&enabled, |_| None)
     }
 
     fn choice<'a>(choices: &'a [HarnessChoice], slug: &str) -> &'a HarnessChoice {
@@ -803,6 +876,40 @@ mod tests {
                 ("sonnet".to_string(), "Anthropic subscription"),
                 ("shared-model".to_string(), "OpenRouter"),
                 ("shared-model".to_string(), "Local server"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_model_the_project_cannot_start_now_is_listed_with_the_reason() {
+        let all = harnesses();
+        let enabled = EnabledHarnesses::of(&all, false);
+        let refused = |pair: &Pair| {
+            (pair.configuration_id == "local").then(|| ModelUnavailable {
+                reason: "the server is off the proxy".to_string(),
+                by_policy: false,
+            })
+        };
+
+        let listed = Pairs::of(&enabled, &configurations(), offered).choices(&enabled, refused);
+
+        let reasons: Vec<(&str, Option<&str>)> = choice(&listed, "claude-code")
+            .models
+            .iter()
+            .map(|m| {
+                (
+                    m.configuration_id.as_str(),
+                    m.unavailable.as_ref().map(|u| u.reason.as_str()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                ("anthropic", None),
+                ("anthropic", None),
+                ("openrouter", None),
+                ("local", Some("the server is off the proxy")),
             ]
         );
     }

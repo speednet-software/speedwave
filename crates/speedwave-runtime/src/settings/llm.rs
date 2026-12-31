@@ -356,7 +356,7 @@ fn managed_section_of(legacy: &Value) -> Result<Value, String> {
 fn legacy_provider_of(entry: &LlmProviderEntry) -> LegacyProvider {
     LegacyProvider {
         id: entry.id.clone(),
-        kind: kind_of(entry.kind),
+        kind: Kind::from(entry.kind),
         base_url: entry.base_url.clone(),
         model: entry.model.clone(),
         context_tokens: entry.context_tokens,
@@ -366,7 +366,7 @@ fn legacy_provider_of(entry: &LlmProviderEntry) -> LegacyProvider {
 }
 
 fn configuration_of(entry: &LlmProviderEntry, stored: &[Configuration]) -> Configuration {
-    let kind = kind_of(entry.kind);
+    let kind = Kind::from(entry.kind);
     let base = stored
         .iter()
         .find(|c| c.id == entry.id && c.kind == kind)
@@ -394,12 +394,14 @@ fn entry_of(configuration: &Configuration) -> Option<LlmProviderEntry> {
     })
 }
 
-fn kind_of(kind: LlmProviderKind) -> Kind {
-    match kind {
-        LlmProviderKind::AnthropicOauth => Kind::AnthropicSubscription,
-        LlmProviderKind::AnthropicApiKey => Kind::AnthropicApiKey,
-        LlmProviderKind::Local => Kind::LocalServer,
-        LlmProviderKind::OpenRouter => Kind::OpenRouter,
+impl From<LlmProviderKind> for Kind {
+    fn from(kind: LlmProviderKind) -> Self {
+        match kind {
+            LlmProviderKind::AnthropicOauth => Self::AnthropicSubscription,
+            LlmProviderKind::AnthropicApiKey => Self::AnthropicApiKey,
+            LlmProviderKind::Local => Self::LocalServer,
+            LlmProviderKind::OpenRouter => Self::OpenRouter,
+        }
     }
 }
 

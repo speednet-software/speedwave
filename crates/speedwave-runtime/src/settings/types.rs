@@ -4,6 +4,7 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use speedwave_browser_policy::OrganizationLimits;
+use speedwave_llm_config::{PinnedDefault, PinnedFields};
 
 use super::error::SettingsError;
 use super::llm::LlmSettings;
@@ -254,6 +255,20 @@ impl Effective<ProjectSettings> {
 
     pub(crate) fn slack_message_footer_locked(&self) -> bool {
         self.locks.is_locked("integrations.slack_message_footer")
+    }
+
+    pub(crate) fn pinned_default(&self) -> Option<PinnedDefault> {
+        let fields = PinnedFields {
+            harness: self.locks.is_locked("llm.default.harness"),
+            model: self.locks.is_locked("llm.default.model"),
+            configuration: self.locks.is_locked("llm.default.configuration_id"),
+        };
+        let pair = self
+            .settings
+            .llm
+            .as_ref()
+            .and_then(LlmSettings::default_pair);
+        PinnedDefault::of(pair, fields)
     }
 }
 

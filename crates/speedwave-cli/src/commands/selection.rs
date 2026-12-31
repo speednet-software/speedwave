@@ -44,6 +44,9 @@ pub(super) fn refused(error: SelectionError, project: &str) -> anyhow::Error {
         SelectionError::NotServed { configuration, .. } => Some(format!(
             "Make a pair of it the default with: speedwave default set <harness> <model>@{configuration}, then run: speedwave apply --project {project}"
         )),
+        SelectionError::PinnedByPolicy(_) => Some(format!(
+            "Start the pair the policy sets with: speedwave --project {project}"
+        )),
         SelectionError::Resolve(_)
         | SelectionError::NotAvailable
         | SelectionError::HarnessCannotStart(_) => {
@@ -143,6 +146,7 @@ fn configuration_of(pair: &Pair) -> String {
 mod tests {
     use super::*;
     use crate::exit_code::exit_code;
+    use speedwave_runtime::api::llm_selection::PinDeparture;
 
     fn pair(harness: &str, model: Option<&str>, id: &str, name: &str) -> Pair {
         Pair {
@@ -213,6 +217,10 @@ mod tests {
                     reason: "the project serves only the default configuration".into(),
                 },
                 "speedwave default set <harness> <model>@openrouter, then run: speedwave apply --project acme",
+            ),
+            (
+                SelectionError::PinnedByPolicy(PinDeparture::Configuration("anthropic".into())),
+                "Start the pair the policy sets with: speedwave --project acme",
             ),
         ];
 

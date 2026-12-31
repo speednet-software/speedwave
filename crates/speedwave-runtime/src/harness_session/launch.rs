@@ -6,7 +6,7 @@ use crate::defaults::{DEFAULT_FLAGS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS};
 use crate::harness::claude_code;
 use speedwave_claude_code_adapter::CONTAINER_PROJECT_DIR;
 use speedwave_harness_protocol::{CoreMessage, ResumeSnapshot};
-use speedwave_llm_config::DefaultPair;
+use speedwave_llm_config::{DefaultPair, PinnedDefault};
 
 const MAX_MESSAGE_ID_LEN: usize = 128;
 
@@ -45,13 +45,17 @@ pub(super) fn read_inputs(request: &SessionRequest) -> Result<LaunchInputs, Open
     let refused = |e: &dyn std::fmt::Display| OpenError::Refused(e.to_string());
     let project = request.project.as_str();
     let data_dir = crate::consts::data_dir();
-    let effort_pin = crate::settings::load(project)
-        .map_err(|e| refused(&e))?
-        .settings
-        .effort_pin;
+    let effective = crate::settings::load(project).map_err(|e| refused(&e))?;
+    let pinned = effective.pinned_default();
+    let effort_pin = effective.settings.effort_pin;
     let resolved = config::resolve_claude_config(project).map_err(|e| refused(&e))?;
-    let served = served_by(&resolved.llm, resolved.flags, request.selection.as_ref())
-        .map_err(|e| refused(&e))?;
+    let served = served_by(
+        &resolved.llm,
+        resolved.flags,
+        request.selection.as_ref(),
+        pinned.as_ref(),
+    )
+    .map_err(|e| refused(&e))?;
     let rendered_model = if served.session_env.is_some() || served.provider.kind.is_anthropic() {
         None
     } else {
@@ -143,7 +147,14 @@ fn served_by(
     applied: &LlmConfig,
     project_flags: Vec<String>,
     selection: Option<&DefaultPair>,
+    pinned: Option<&PinnedDefault>,
 ) -> Result<Served, String> {
+    if let Some(departure) = selection
+        .zip(pinned)
+        .and_then(|(selection, pin)| pin.departure_of(selection))
+    {
+        return Err(departure.to_string());
+    }
     let claude_code = claude_code().manifest().slug.as_str();
     if let Some(other) = selection.filter(|selection| selection.harness != claude_code) {
         return Err(crate::harness::cannot_start_sessions(&other.harness));

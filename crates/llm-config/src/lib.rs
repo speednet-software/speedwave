@@ -5,6 +5,7 @@ mod configuration;
 mod credential;
 mod kind;
 mod migration;
+mod pin;
 mod selection;
 mod validation;
 
@@ -13,5 +14,8 @@ pub use configuration::{Configuration, DefaultPair};
 pub use credential::Credential;
 pub use kind::{AccessClass, Kind, KindGroup, WireFormat};
 pub use migration::{migrate_providers, LegacyActive, LegacyProvider, Migrated};
-pub use selection::{HarnessChoice, ModelChoice, Pair, Pairs, ResolveError, Unavailable};
+pub use pin::{PinDeparture, PinnedDefault, PinnedFields};
+pub use selection::{
+    HarnessChoice, ModelChoice, ModelUnavailable, Pair, Pairs, ResolveError, Unavailable,
+};
 pub use validation::{validate, validate_default, ValidationError};

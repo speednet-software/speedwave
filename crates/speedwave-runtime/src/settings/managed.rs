@@ -499,6 +499,101 @@ mod tests {
         );
     }
 
+    fn pair(model: Option<&str>, configuration: &str) -> speedwave_llm_config::DefaultPair {
+        speedwave_llm_config::DefaultPair {
+            harness: "claude-code".to_string(),
+            model: model.map(str::to_string),
+            configuration_id: configuration.to_string(),
+        }
+    }
+
+    fn project_with_two_configurations() -> tempfile::TempDir {
+        let dir = project_dir();
+        let provider = |id: &str, kind, model: Option<&str>| crate::config::LlmProviderEntry {
+            id: id.to_string(),
+            kind,
+            base_url: None,
+            model: model.map(str::to_string),
+            has_api_key: false,
+            context_tokens: None,
+            has_custom_headers: false,
+        };
+        super::super::update_with(dir.path(), &Managed::default(), "acme", |s| {
+            s.set_llm_view(&crate::config::LlmConfig {
+                providers: vec![
+                    provider(
+                        "anthropic",
+                        crate::config::LlmProviderKind::AnthropicOauth,
+                        None,
+                    ),
+                    provider(
+                        "openrouter",
+                        crate::config::LlmProviderKind::OpenRouter,
+                        Some("vendor/x"),
+                    ),
+                ],
+                active: Some(crate::config::LlmActive {
+                    provider_id: "openrouter".to_string(),
+                    model: Some("vendor/x".to_string()),
+                }),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_project_without_an_organization_pin_of_the_default_pair_has_none() {
+        let dir = project_with_two_configurations();
+
+        let loaded = super::super::load_with(dir.path(), &Managed::default(), "acme").unwrap();
+
+        assert_eq!(loaded.pinned_default(), None);
+    }
+
+    #[test]
+    fn an_active_provider_pinned_at_the_old_path_binds_the_configuration_and_leaves_the_model() {
+        use speedwave_llm_config::PinDeparture;
+        let dir = project_with_two_configurations();
+        let org = organization(
+            r#"{"projects": {"claude": {"llm": {"active": {"provider_id": "anthropic"}}}}}"#,
+        );
+
+        let pinned = super::super::load_with(dir.path(), &org, "acme")
+            .unwrap()
+            .pinned_default()
+            .unwrap();
+
+        assert_eq!(
+            pinned.departure_of(&pair(Some("vendor/x"), "openrouter")),
+            Some(PinDeparture::Configuration("anthropic".to_string()))
+        );
+        assert_eq!(pinned.departure_of(&pair(Some("opus"), "anthropic")), None);
+        assert_eq!(pinned.departure_of(&pair(None, "anthropic")), None);
+    }
+
+    #[test]
+    fn a_default_pair_pinned_with_its_model_binds_the_model_too() {
+        use speedwave_llm_config::PinDeparture;
+        let dir = project_with_two_configurations();
+        let org = organization(
+            r#"{"projects": {"llm": {"default": {
+                "harness": "claude-code", "model": "opus", "configuration_id": "anthropic"}}}}"#,
+        );
+
+        let pinned = super::super::load_with(dir.path(), &org, "acme")
+            .unwrap()
+            .pinned_default()
+            .unwrap();
+
+        assert_eq!(pinned.departure_of(&pair(Some("opus"), "anthropic")), None);
+        assert_eq!(
+            pinned.departure_of(&pair(Some("sonnet"), "anthropic")),
+            Some(PinDeparture::Model("opus".to_string()))
+        );
+    }
+
     #[test]
     fn an_old_llm_pin_that_cannot_be_translated_is_refused_with_its_reason() {
         for (text, reason) in [

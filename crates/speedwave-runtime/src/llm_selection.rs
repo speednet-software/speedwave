@@ -6,7 +6,8 @@ use crate::harness::{HarnessPlugin, Interactive};
 use crate::runtime::LockedRuntime;
 use crate::settings::{self, LlmSettings, ProjectSettings};
 use speedwave_llm_config::{
-    Configuration, DefaultPair, EnabledHarnesses, HarnessChoice, Pair, Pairs, ResolveError,
+    Configuration, DefaultPair, EnabledHarnesses, HarnessChoice, Kind, ModelUnavailable, Pair,
+    Pairs, PinDeparture, PinnedDefault, ResolveError,
 };
 use std::path::Path;
 
@@ -35,6 +36,8 @@ pub enum SelectionError {
         /// Why the project cannot serve it.
         reason: String,
     },
+    /// An organization policy sets the pair of the project and the pair departs from it.
+    PinnedByPolicy(PinDeparture),
     /// The settings cannot be read or written.
     Settings(String),
 }
@@ -49,6 +52,7 @@ impl std::fmt::Display for SelectionError {
                 f.write_str(&crate::harness::cannot_start_sessions(harness))
             }
             Self::NotServed { reason, .. } => f.write_str(reason),
+            Self::PinnedByPolicy(departure) => write!(f, "{departure}"),
             Self::Settings(message) => f.write_str(message),
         }
     }
@@ -60,13 +64,12 @@ impl std::error::Error for SelectionError {}
 pub struct InteractiveLaunch {
     /// The harness plugin.
     pub plugin: &'static HarnessPlugin,
-    /// Flags that select the model.
-    pub flags: Vec<String>,
+    flags: Vec<String>,
     switch: Option<SessionSwitch>,
 }
 
 impl InteractiveLaunch {
-    /// The session in the harness terminal: `project_flags` of the default configuration, or the flags and environment of the configuration asked for once, then `extra`.
+    /// The session in the harness terminal.
     pub fn interactive(&self, project_flags: &[String], extra: &[String]) -> Interactive {
         let base = self
             .switch
@@ -149,7 +152,13 @@ fn harness_choices_in(
     project: &str,
 ) -> Result<Vec<HarnessChoice>, SelectionError> {
     let settings = restricted_settings_in(data_dir, project)?;
-    Ok(choices_for(&settings, experimental_enabled_in(data_dir)?))
+    let pinned = pinned_default_in(data_dir, project)?;
+    let applied = applied_llm_in(data_dir, project)?;
+    Ok(choices_for(
+        &settings,
+        experimental_enabled_in(data_dir)?,
+        |pair| unavailable(pair, pinned.as_ref(), &applied),
+    ))
 }
 
 /// The pair the project can start that a harness, a model and a configuration name.
@@ -180,11 +189,10 @@ fn launch_selection_in(
         model: model.map(str::to_string),
         configuration_id: configuration_id.to_string(),
     };
-    if available_pairs_in(data_dir, project)?.contains(&selection) {
-        Ok(selection)
-    } else {
-        Err(SelectionError::NotAvailable)
+    if !available_pairs_in(data_dir, project)?.contains(&selection) {
+        return Err(SelectionError::NotAvailable);
     }
+    permitted(selection, pinned_default_in(data_dir, project)?.as_ref())
 }
 
 /// The session a harness and model request starts.
@@ -220,11 +228,9 @@ fn interactive_launch_in(
             switch: None,
         }),
         Some(selection) => {
-            let applied = crate::config::resolve_project_config_in(data_dir, project)
-                .map_err(|e| SelectionError::Settings(format!("{e:#}")))?
-                .0
-                .llm;
-            launch_of(&selection, default.as_ref(), &applied)
+            let pinned = pinned_default_in(data_dir, project)?;
+            let applied = applied_llm_in(data_dir, project)?;
+            launch_of(&selection, default.as_ref(), &applied, pinned.as_ref())
         }
     }
 }
@@ -303,11 +309,63 @@ fn refusal_of(error: ResolveError, experimental: bool) -> SelectionError {
     }
 }
 
+fn permitted(
+    selection: DefaultPair,
+    pinned: Option<&PinnedDefault>,
+) -> Result<DefaultPair, SelectionError> {
+    match pinned.and_then(|pin| pin.departure_of(&selection)) {
+        Some(departure) => Err(SelectionError::PinnedByPolicy(departure)),
+        None => Ok(selection),
+    }
+}
+
+fn unavailable(
+    pair: &Pair,
+    pinned: Option<&PinnedDefault>,
+    applied: &LlmConfig,
+) -> Option<ModelUnavailable> {
+    startable(&pair.to_default(), pinned, applied)
+        .err()
+        .map(|refusal| ModelUnavailable {
+            reason: refusal.to_string(),
+            by_policy: matches!(refusal, SelectionError::PinnedByPolicy(_)),
+        })
+}
+
 fn launch_of(
     selection: &DefaultPair,
     default: Option<&DefaultPair>,
     applied: &LlmConfig,
+    pinned: Option<&PinnedDefault>,
 ) -> Result<InteractiveLaunch, SelectionError> {
+    let (plugin, switch) = startable(selection, pinned, applied)?;
+    let kind = switch
+        .as_ref()
+        .map(|switch| &switch.entry)
+        .or(applied.active_provider())
+        .map(|entry| Kind::from(entry.kind));
+    let carried = match &switch {
+        Some(_) => selection.model.as_deref(),
+        None => default
+            .filter(|pair| pair.configuration_id == selection.configuration_id)
+            .and_then(|pair| pair.model.as_deref()),
+    };
+    let model = kind.and_then(|kind| selection.model_to_pass(kind, carried));
+    Ok(InteractiveLaunch {
+        plugin,
+        flags: model_flags(model),
+        switch,
+    })
+}
+
+fn startable(
+    selection: &DefaultPair,
+    pinned: Option<&PinnedDefault>,
+    applied: &LlmConfig,
+) -> Result<(&'static HarnessPlugin, Option<SessionSwitch>), SelectionError> {
+    if let Some(departure) = pinned.and_then(|pin| pin.departure_of(selection)) {
+        return Err(SelectionError::PinnedByPolicy(departure));
+    }
     let plugin = crate::harness::registered_plugin(&selection.harness)
         .ok_or_else(|| SelectionError::HarnessCannotStart(selection.harness.clone()))?;
     let switch = crate::compose::session_switch(
@@ -319,24 +377,7 @@ fn launch_of(
         configuration: selection.configuration_id.clone(),
         reason: refusal.to_string(),
     })?;
-    let anthropic = match &switch {
-        Some(switch) => switch.entry.kind.is_anthropic(),
-        None => applied
-            .active_provider()
-            .is_some_and(|entry| entry.kind.is_anthropic()),
-    };
-    let rendered = default
-        .filter(|pair| switch.is_none() && pair.configuration_id == selection.configuration_id)
-        .and_then(|pair| pair.model.as_deref());
-    let model = selection
-        .model
-        .as_deref()
-        .filter(|model| anthropic || (switch.is_none() && rendered != Some(model)));
-    Ok(InteractiveLaunch {
-        plugin,
-        flags: model_flags(model),
-        switch,
-    })
+    Ok((plugin, switch))
 }
 
 fn model_flags(model: Option<&str>) -> Vec<String> {
@@ -349,13 +390,31 @@ fn restricted_settings_in(
     data_dir: &Path,
     project: &str,
 ) -> Result<ProjectSettings, SelectionError> {
-    let mut settings = settings::load_in(data_dir, project)
-        .map_err(|e| SelectionError::Settings(e.to_string()))?
-        .settings;
+    let mut settings = effective_in(data_dir, project)?.settings;
     let limits =
         settings::limits_in(data_dir).map_err(|e| SelectionError::Settings(e.to_string()))?;
     crate::llm_policy::restrict_settings(&mut settings, &limits);
     Ok(settings)
+}
+
+fn pinned_default_in(
+    data_dir: &Path,
+    project: &str,
+) -> Result<Option<PinnedDefault>, SelectionError> {
+    Ok(effective_in(data_dir, project)?.pinned_default())
+}
+
+fn effective_in(
+    data_dir: &Path,
+    project: &str,
+) -> Result<settings::Effective<ProjectSettings>, SelectionError> {
+    settings::load_in(data_dir, project).map_err(|e| SelectionError::Settings(e.to_string()))
+}
+
+fn applied_llm_in(data_dir: &Path, project: &str) -> Result<LlmConfig, SelectionError> {
+    crate::config::resolve_project_config_in(data_dir, project)
+        .map(|(resolved, _)| resolved.llm)
+        .map_err(|e| SelectionError::Settings(format!("{e:#}")))
 }
 
 fn experimental_enabled_in(data_dir: &Path) -> Result<bool, SelectionError> {
@@ -371,10 +430,14 @@ fn pairs_for(settings: &ProjectSettings, experimental: bool) -> Pairs {
     Pairs::of(&enabled, &configurations_of(settings), models_of)
 }
 
-fn choices_for(settings: &ProjectSettings, experimental: bool) -> Vec<HarnessChoice> {
+fn choices_for(
+    settings: &ProjectSettings,
+    experimental: bool,
+    unavailable: impl Fn(&Pair) -> Option<ModelUnavailable>,
+) -> Vec<HarnessChoice> {
     let descriptions = crate::harness::registered_descriptions();
     let enabled = EnabledHarnesses::of(&descriptions, experimental);
-    Pairs::of(&enabled, &configurations_of(settings), models_of).choices(&enabled)
+    Pairs::of(&enabled, &configurations_of(settings), models_of).choices(&enabled, unavailable)
 }
 
 pub(crate) fn configurations_of(settings: &ProjectSettings) -> Vec<Configuration> {
@@ -399,6 +462,7 @@ mod tests {
     use super::*;
     use crate::config::{LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind};
     use crate::settings::Limits;
+    use speedwave_llm_config::PinnedFields;
 
     fn entry(id: &str, kind: LlmProviderKind, model: Option<&str>) -> LlmProviderEntry {
         LlmProviderEntry {
@@ -639,7 +703,7 @@ mod tests {
                 .unwrap();
 
         crate::llm_policy::restrict_settings(&mut stored, &policy);
-        let choices = choices_for(&stored, true);
+        let choices = choices_for(&stored, true, |_| None);
 
         assert!(choices[0]
             .models
@@ -848,16 +912,7 @@ mod tests {
     fn an_anthropic_api_key_does_not_start_once_beside_a_subscription_default() {
         let dir = tempfile::tempdir().unwrap();
         migrated_project(dir.path());
-        settings::update_in(dir.path(), "acme", |s| {
-            let mut view = s.llm_view().unwrap();
-            view.providers.push(entry(
-                "anthropic-key",
-                LlmProviderKind::AnthropicApiKey,
-                None,
-            ));
-            s.set_llm_view(&view);
-        })
-        .unwrap();
+        with_an_anthropic_key(dir.path());
         let model = format!("{}@anthropic-key", first_anthropic_model());
 
         let error = interactive_launch_in(dir.path(), "acme", None, Some(&model))
@@ -869,6 +924,212 @@ mod tests {
             "{error:?}"
         );
         assert!(error.to_string().contains("share one proxy route"));
+    }
+
+    fn with_an_anthropic_key(dir: &Path) {
+        settings::update_in(dir, "acme", |s| {
+            let mut view = s.llm_view().unwrap();
+            view.providers.push(entry(
+                "anthropic-key",
+                LlmProviderKind::AnthropicApiKey,
+                None,
+            ));
+            s.set_llm_view(&view);
+        })
+        .unwrap();
+    }
+
+    fn applied(dir: &Path) -> LlmConfig {
+        applied_llm_in(dir, "acme").unwrap()
+    }
+
+    fn pair(model: Option<&str>, configuration: &str) -> DefaultPair {
+        DefaultPair {
+            harness: "claude-code".into(),
+            model: model.map(Into::into),
+            configuration_id: configuration.into(),
+        }
+    }
+
+    fn pin(model: Option<&str>, configuration: &str, fields: PinnedFields) -> PinnedDefault {
+        PinnedDefault::of(Some(&pair(model, configuration)), fields).unwrap()
+    }
+
+    const PINNED_CONFIGURATION: PinnedFields = PinnedFields {
+        harness: true,
+        model: false,
+        configuration: true,
+    };
+
+    const PINNED_PAIR: PinnedFields = PinnedFields {
+        harness: true,
+        model: true,
+        configuration: true,
+    };
+
+    #[test]
+    fn a_one_off_start_off_the_pinned_configuration_is_refused_and_names_the_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        let pinned = pin(None, "anthropic", PINNED_CONFIGURATION);
+        let default = pair(None, "anthropic");
+
+        let error = launch_of(
+            &pair(Some("vendor/x"), "openrouter"),
+            Some(&default),
+            &applied(dir.path()),
+            Some(&pinned),
+        )
+        .map(|_| ())
+        .unwrap_err();
+
+        assert!(
+            matches!(
+                &error,
+                SelectionError::PinnedByPolicy(PinDeparture::Configuration(id)) if id == "anthropic"
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "the policy of your organization sets the LLM configuration of this project to 'anthropic', so a session cannot start on another one"
+        );
+    }
+
+    #[test]
+    fn a_pin_of_the_configuration_alone_lets_another_model_of_it_start_once() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        let pinned = pin(None, "anthropic", PINNED_CONFIGURATION);
+        let first = first_anthropic_model();
+
+        let launch = launch_of(
+            &pair(Some(first), "anthropic"),
+            Some(&pair(None, "anthropic")),
+            &applied(dir.path()),
+            Some(&pinned),
+        )
+        .map_err(|e| e.to_string())
+        .unwrap();
+
+        assert_eq!(launch.flags, ["--model".to_string(), first.to_string()]);
+    }
+
+    #[test]
+    fn a_pin_of_the_whole_pair_refuses_another_model_of_the_pinned_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        let first = first_anthropic_model();
+        let other = ANTHROPIC_MODELS[1].id;
+        let pinned = pin(Some(first), "anthropic", PINNED_PAIR);
+
+        let error = launch_of(
+            &pair(Some(other), "anthropic"),
+            Some(&pair(Some(first), "anthropic")),
+            &applied(dir.path()),
+            Some(&pinned),
+        )
+        .map(|_| ())
+        .unwrap_err();
+
+        assert!(
+            matches!(
+                &error,
+                SelectionError::PinnedByPolicy(PinDeparture::Model(model)) if model == first
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_tab_pair_is_permitted_only_within_the_pinned_part() {
+        let pinned = pin(None, "anthropic", PINNED_CONFIGURATION);
+
+        let within = permitted(pair(Some("opus"), "anthropic"), Some(&pinned));
+        let outside = permitted(pair(Some("vendor/x"), "openrouter"), Some(&pinned));
+        let unpinned = permitted(pair(Some("vendor/x"), "openrouter"), None);
+
+        assert_eq!(within.ok(), Some(pair(Some("opus"), "anthropic")));
+        assert!(matches!(outside, Err(SelectionError::PinnedByPolicy(_))));
+        assert_eq!(unpinned.ok(), Some(pair(Some("vendor/x"), "openrouter")));
+    }
+
+    fn reasons(choices: &[HarnessChoice], configuration: &str) -> Vec<Option<ModelUnavailable>> {
+        choices[0]
+            .models
+            .iter()
+            .filter(|m| m.configuration_id == configuration)
+            .map(|m| m.unavailable.clone())
+            .collect()
+    }
+
+    #[test]
+    fn the_picker_marks_the_pairs_off_the_pin_as_set_by_the_policy_with_the_refusal_text() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        let stored = restricted_settings_in(dir.path(), "acme").unwrap();
+        let llm = applied(dir.path());
+        let pinned = pin(None, "anthropic", PINNED_CONFIGURATION);
+
+        let choices = choices_for(&stored, false, |pair| {
+            unavailable(pair, Some(&pinned), &llm)
+        });
+
+        assert!(reasons(&choices, "anthropic").iter().all(Option::is_none));
+        assert_eq!(
+            reasons(&choices, "openrouter"),
+            [Some(ModelUnavailable {
+                reason: "the policy of your organization sets the LLM configuration of this project to 'anthropic', so a session cannot start on another one".into(),
+                by_policy: true,
+            })]
+        );
+    }
+
+    #[test]
+    fn the_picker_marks_a_pair_the_stack_cannot_serve_with_the_text_of_the_refused_start() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        with_an_anthropic_key(dir.path());
+        let model = format!("{}@anthropic-key", first_anthropic_model());
+
+        let choices = harness_choices_in(dir.path(), "acme").unwrap();
+        let refused_start = interactive_launch_in(dir.path(), "acme", None, Some(&model))
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+
+        let key_models = reasons(&choices, "anthropic-key");
+        assert!(!key_models.is_empty());
+        assert!(key_models.iter().all(|unavailable| {
+            unavailable.as_ref()
+                == Some(&ModelUnavailable {
+                    reason: refused_start.clone(),
+                    by_policy: false,
+                })
+        }));
+        assert!(reasons(&choices, "anthropic").iter().all(Option::is_none));
+        assert!(reasons(&choices, "openrouter").iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn with_the_proxy_off_the_picker_leaves_only_the_default_configuration_available() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        settings::update_in(dir.path(), "acme", |s| {
+            s.edit_llm_view(|view| view.proxy_enabled = Some(false));
+        })
+        .unwrap();
+
+        let choices = harness_choices_in(dir.path(), "acme").unwrap();
+
+        assert!(reasons(&choices, "anthropic").iter().all(Option::is_none));
+        assert_eq!(
+            reasons(&choices, "openrouter"),
+            [Some(ModelUnavailable {
+                reason: "the LLM proxy is turned off for this project, so a session starts only on the default configuration".into(),
+                by_policy: false,
+            })]
+        );
     }
 
     #[test]
