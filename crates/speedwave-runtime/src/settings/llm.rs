@@ -184,13 +184,26 @@ impl LlmSettings {
         Ok(())
     }
 
-    pub(crate) fn replace(&mut self, configuration: Configuration) -> Result<(), String> {
+    pub(crate) fn replace(
+        &mut self,
+        configuration: Configuration,
+        default_follows: bool,
+    ) -> Result<(), String> {
         let mut candidate = self.clone();
         let slot = candidate
             .configurations
             .iter_mut()
             .find(|c| c.id == configuration.id)
             .ok_or_else(|| format!("the configuration '{}' does not exist", configuration.id))?;
+        let model = configuration.model.clone();
+        let default = candidate
+            .default
+            .as_mut()
+            .filter(|pair| default_follows && pair.configuration_id == configuration.id)
+            .filter(|pair| slot.model != model && pair.model.is_some());
+        if let Some(pair) = default {
+            pair.model = model;
+        }
         *slot = configuration;
         candidate.check()?;
         *self = candidate;
@@ -816,7 +829,7 @@ mod tests {
         let mut changed = settings.configurations()[1].clone();
         changed.name = "Workstation".to_string();
 
-        settings.replace(changed).unwrap();
+        settings.replace(changed, true).unwrap();
 
         let names: Vec<&str> = settings
             .configurations()
@@ -827,12 +840,53 @@ mod tests {
         assert_eq!(settings.default_pair().unwrap().configuration_id, "local");
     }
 
+    fn default_after_a_new_model(id: &str, default: DefaultPair, follows: bool) -> DefaultPair {
+        let mut settings = stored(
+            &[
+                ("anthropic", LlmProviderKind::AnthropicOauth),
+                ("openrouter", LlmProviderKind::OpenRouter),
+            ],
+            None,
+        );
+        settings.set_default_pair(default);
+        let mut changed = settings
+            .configurations()
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .clone();
+        changed.model = Some("vendor/new".to_string());
+        settings.replace(changed, follows).unwrap();
+        settings.default_pair().unwrap().clone()
+    }
+
+    #[test]
+    fn the_default_pair_follows_the_new_model_of_its_own_configuration_only() {
+        let on = |model: Option<&str>, id: &str| DefaultPair {
+            harness: CLAUDE_CODE_HARNESS.to_string(),
+            model: model.map(str::to_string),
+            configuration_id: id.to_string(),
+        };
+        let old = on(Some("vendor/old"), "openrouter");
+        let elsewhere = on(Some("claude-opus-5"), "anthropic");
+        let any_model = on(None, "openrouter");
+
+        let after = |default: &DefaultPair, follows| {
+            default_after_a_new_model("openrouter", default.clone(), follows)
+        };
+
+        assert_eq!(after(&old, true), on(Some("vendor/new"), "openrouter"));
+        assert_eq!(after(&old, false), old);
+        assert_eq!(after(&elsewhere, true), elsewhere);
+        assert_eq!(after(&any_model, true), any_model);
+    }
+
     #[test]
     fn replacing_an_unknown_configuration_is_refused() {
         let mut settings = stored(&[], None);
 
         assert!(settings
-            .replace(Configuration::new("ghost", Kind::OpenRouter))
+            .replace(Configuration::new("ghost", Kind::OpenRouter), true)
             .is_err());
     }
 

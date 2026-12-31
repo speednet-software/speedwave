@@ -367,14 +367,15 @@ impl<'a> Scope<'a> {
                 (Credential::Headers, edit.custom_headers),
             ],
         )?;
+        let default_follows = !self.default_model_pinned()?;
         self.section()?
-            .replace(configuration.clone())
+            .replace(configuration.clone(), default_follows)
             .map_err(ConfigurationError::Invalid)?;
         self.write_secrets(&configuration, &writes)?;
         let changed = configuration.clone();
         self.edit_section(move |section| {
             section
-                .replace(configuration)
+                .replace(configuration, default_follows)
                 .map_err(ConfigurationError::Invalid)
         })?;
         Ok(self.view(&changed, &self.enabled()))
@@ -419,6 +420,13 @@ impl<'a> Scope<'a> {
             .map_err(storage)?
             .settings;
         Ok(crate::llm_selection::configurations_of(&loaded))
+    }
+
+    fn default_model_pinned(&self) -> Result<bool, ConfigurationError> {
+        let pinned = settings::load_in(self.data_dir, self.project)
+            .map_err(storage)?
+            .pinned_default();
+        Ok(pinned.is_some_and(|pin| pin.model().is_some()))
     }
 
     fn restricted(&self) -> bool {
@@ -603,13 +611,23 @@ fn apply_fields(
     model: Option<String>,
     context_tokens: Option<u32>,
 ) -> Result<(), ConfigurationError> {
+    let before = served_model(configuration);
     apply_name(configuration, name);
     apply_base_url(configuration, base_url)?;
     apply_model(configuration, model)?;
-    if context_tokens.is_some() {
-        configuration.context_tokens = context_tokens;
-    }
+    let stored_window = configuration
+        .context_tokens
+        .filter(|_| served_model(configuration) == before);
+    configuration.context_tokens = context_tokens.or(stored_window);
     Ok(())
+}
+
+fn served_model(configuration: &Configuration) -> (Option<String>, Option<String>) {
+    let address = configuration
+        .base_url
+        .as_deref()
+        .map(crate::compose::canonicalize_local_base_url);
+    (address, configuration.model.clone())
 }
 
 fn apply_name(configuration: &mut Configuration, name: Option<String>) {
@@ -650,7 +668,6 @@ fn apply_model(
         ));
     }
     configuration.model = Some(model.trim().to_string()).filter(|m| !m.is_empty());
-    configuration.context_tokens = None;
     Ok(())
 }
 
@@ -846,13 +863,87 @@ mod tests {
         secret_exists_in(dir, &name.unwrap())
     }
 
-    fn default_pair_id(dir: &Path) -> Option<String> {
+    fn default_pair(dir: &Path) -> Option<DefaultPair> {
         let loaded = settings::load_in(dir, "acme").unwrap().settings;
         loaded
             .llm
             .as_ref()
             .and_then(LlmSettings::default_pair)
-            .map(|pair| pair.configuration_id.clone())
+            .cloned()
+    }
+
+    fn default_pair_id(dir: &Path) -> Option<String> {
+        default_pair(dir).map(|pair| pair.configuration_id)
+    }
+
+    fn with_a_window(dir: &Path) {
+        project(dir);
+        let new = NewConfiguration {
+            context_tokens: Some(32_768),
+            ..local()
+        };
+        scope(dir).add(new).unwrap();
+    }
+
+    #[test]
+    fn the_default_pair_moves_to_the_new_model_of_its_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        with_a_window(dir.path());
+        assert_eq!(
+            default_pair(dir.path()).unwrap().model.as_deref(),
+            Some("llama")
+        );
+
+        let edit = ConfigurationEdit {
+            model: Some("qwen3".into()),
+            ..edit_nothing()
+        };
+        scope(dir.path()).edit("local", edit).unwrap();
+
+        assert_eq!(
+            default_pair(dir.path()).unwrap().model.as_deref(),
+            Some("qwen3")
+        );
+    }
+
+    #[test]
+    fn a_save_that_leaves_the_model_and_the_address_keeps_the_stored_window() {
+        let dir = tempfile::tempdir().unwrap();
+        with_a_window(dir.path());
+        let same = |name: &str| ConfigurationEdit {
+            name: Some(name.into()),
+            base_url: Some("http://host.docker.internal:9000".into()),
+            model: Some("llama".into()),
+            ..edit_nothing()
+        };
+
+        let renamed = scope(dir.path()).edit("local", same("Lab")).unwrap();
+
+        assert_eq!(renamed.name, "Lab");
+        assert_eq!(renamed.context_tokens, Some(32_768));
+    }
+
+    #[test]
+    fn a_new_model_or_a_new_address_drops_the_stored_window_unless_the_save_gives_one() {
+        for (model, base_url, given, expected) in [
+            (Some("qwen3"), None, None, None),
+            (None, Some("http://host.docker.internal:9001"), None, None),
+            (Some("qwen3"), None, Some(8_192), Some(8_192)),
+            (None, None, Some(8_192), Some(8_192)),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            with_a_window(dir.path());
+            let edit = ConfigurationEdit {
+                model: model.map(Into::into),
+                base_url: base_url.map(Into::into),
+                context_tokens: given,
+                ..edit_nothing()
+            };
+
+            let edited = scope(dir.path()).edit("local", edit).unwrap();
+
+            assert_eq!(edited.context_tokens, expected, "{model:?} {base_url:?}");
+        }
     }
 
     fn secret_text(dir: &Path, name: anyhow::Result<SecretName>) -> Option<String> {
