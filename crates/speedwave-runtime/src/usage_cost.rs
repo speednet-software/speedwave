@@ -1,4 +1,5 @@
 use crate::config::LlmProviderKind;
+use crate::openai_models;
 use crate::usage::UsageRecord;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -105,7 +106,11 @@ pub(crate) fn compute_cost_with(r: &UsageRecord, fetch_gen_cost: &GenCostFetcher
                 None => (None, CostSource::Unknown),
             }
         }
-        "anthropic_oauth" => (None, CostSource::Subscription),
+        "anthropic_oauth" | openai_models::CHATGPT_KIND => (None, CostSource::Subscription),
+        openai_models::API_KEY_KIND => match openai_models::cost(r) {
+            Some(c) => (Some(c), CostSource::Catalog),
+            None => (None, CostSource::Unknown),
+        },
         "local" => (None, CostSource::Free),
         "openrouter" => match r.gen_id.as_deref().filter(|g| !g.is_empty()) {
             Some(gen) => match fetch_gen_cost(gen) {
@@ -459,6 +464,76 @@ mod tests {
         );
         assert!(e.cost_usd.is_none());
         assert_eq!(e.cost_source, CostSource::Subscription);
+    }
+
+    #[test]
+    fn chatgpt_subscription_cost_is_null_subscription() {
+        let e = compute_cost_with(
+            &record("openai_chatgpt", "gpt-5.5", 100, 100, 0, 0),
+            &|_| None,
+        );
+        assert!(e.cost_usd.is_none());
+        assert_eq!(e.cost_source, CostSource::Subscription);
+    }
+
+    #[test]
+    fn openai_api_key_cost_comes_from_the_catalog() {
+        let e = compute_cost_with(
+            &record("openai_api_key", "gpt-5.5", 600, 50, 400, 0),
+            &|_| None,
+        );
+        let expected = (600.0 * 5.0 + 400.0 * 0.5 + 50.0 * 30.0) / 1_000_000.0;
+        assert!(
+            (e.cost_usd.unwrap() - expected).abs() < 1e-9,
+            "got {:?}",
+            e.cost_usd
+        );
+        assert_eq!(e.cost_source, CostSource::Catalog);
+    }
+
+    #[test]
+    fn openai_long_prompt_rates_apply_above_272k_input_tokens_to_the_whole_request() {
+        let e = compute_cost_with(
+            &record("openai_api_key", "gpt-5.4", 200_000, 1_000, 72_001, 0),
+            &|_| None,
+        );
+        let expected = (200_000.0 * 5.0 + 72_001.0 * 0.5 + 1_000.0 * 22.5) / 1_000_000.0;
+        assert!(
+            (e.cost_usd.unwrap() - expected).abs() < 1e-9,
+            "got {:?}",
+            e.cost_usd
+        );
+    }
+
+    #[test]
+    fn openai_models_without_a_long_rate_keep_one_rate_at_any_size() {
+        let e = compute_cost_with(
+            &record("openai_api_key", "gpt-5.4-mini", 300_000, 0, 0, 0),
+            &|_| None,
+        );
+        assert!((e.cost_usd.unwrap() - 300_000.0 * 0.75 / 1_000_000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn openai_model_outside_the_catalog_or_with_unpriced_cache_writes_is_unknown() {
+        for (model, cache_write) in [("gpt-9-unreleased", 0), ("gpt-5.5", 10)] {
+            let e = compute_cost_with(
+                &record("openai_api_key", model, 100, 100, 0, cache_write),
+                &|_| None,
+            );
+            assert!(e.cost_usd.is_none(), "{model}");
+            assert_eq!(e.cost_source, CostSource::Unknown, "{model}");
+        }
+    }
+
+    #[test]
+    fn a_failed_openai_request_is_failed_not_priced() {
+        let mut r = record("openai_api_key", "gpt-5.5", 100, 100, 0, 0);
+        r.status = "failure".to_string();
+        assert_eq!(
+            compute_cost_with(&r, &|_| None).cost_source,
+            CostSource::Failed
+        );
     }
 
     #[test]
