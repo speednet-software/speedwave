@@ -42,7 +42,7 @@ describe('DiscoveredModelsService', () => {
     expect(service.cached('openrouter', '')).toBeNull();
   });
 
-  it("probes with the provider arguments and the picker's project, and keeps what it discovered", async () => {
+  it('probes with the provider arguments and the project, and keeps what it discovered', async () => {
     expect(await service.refresh(PROJECT, 'openrouter', '')).toEqual({
       models: OPENROUTER_MODELS,
       fresh: true,

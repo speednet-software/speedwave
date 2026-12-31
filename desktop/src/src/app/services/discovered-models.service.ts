@@ -37,19 +37,19 @@ export class DiscoveredModelsService {
 
   /**
    * Re-probes the provider, keeping the last known models when the probe fails.
-   * @param projectId - Project whose stored provider key the probe sends.
+   * @param project - Project id.
    * @param provider - Discovery provider name, `openrouter` or `local`.
    * @param baseUrl - Base URL to probe, empty for OpenRouter.
    * @returns The models held afterwards, or `null` when the probe failed with none held.
    */
   async refresh(
-    projectId: string,
+    project: string,
     provider: string,
     baseUrl: string
   ): Promise<DiscoveryRefresh | null> {
     try {
       const res = await discoverLlmModels<DiscoverResult>(this.tauri, {
-        args: { provider, baseUrl, apiKey: undefined, project: projectId },
+        args: { provider, baseUrl, apiKey: undefined, project },
       });
       const models = res?.models ?? [];
       const next = new Map(this.held());

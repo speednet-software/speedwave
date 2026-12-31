@@ -514,6 +514,11 @@ export class ModelSelectorComponent {
   async fetchOptions(force = false): Promise<void> {
     const summary = this.summary();
     if (!summary) return;
+    if (this.summaryProjectId !== this.projectId()) {
+      this.discoveredOptions.set([]);
+      this.error.set(LOAD_FAILED);
+      return;
+    }
     const generation = ++this.fetchGeneration;
     const latest = (): boolean => generation === this.fetchGeneration;
     this.loading.set(true);
