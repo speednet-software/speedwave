@@ -896,8 +896,9 @@ mod tests {
 
     #[test]
     fn discovery_err_contract_matches_ts() {
-        let src =
-            include_str!("../../../src/src/app/settings/llm-provider/llm-provider.component.ts");
+        let src = include_str!(
+            "../../../src/src/app/settings/llm-configurations/llm-configuration-form.component.ts"
+        );
         assert_eq!(
             ts_string_after(src, "const HTTP_STATUS_ERR_PREFIX"),
             ERR_HTTP_STATUS_PREFIX,
