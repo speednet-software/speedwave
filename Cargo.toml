@@ -5,6 +5,7 @@ members = [
     "crates/speedwave-version",
     "crates/speedwave-migrations",
     "crates/access-policy",
+    "crates/secure-channel",
     "crates/browser-protocol",
     "crates/browser-policy",
     "crates/browser-journal",

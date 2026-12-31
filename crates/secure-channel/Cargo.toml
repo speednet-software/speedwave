@@ -1,0 +1,28 @@
+[package]
+name = "speedwave-secure-channel"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Cryptographic primitives and envelope elements shared by the Speedwave channel protocols"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+base64 = "0.23"
+hkdf = "0.13"
+hmac = "0.13"
+p256 = { version = "0.14", default-features = false, features = ["ecdh"] }
+schemars = "1"
+serde = { workspace = true }
+sha2 = "0.11"
+subtle = "2.6"
+zeroize = "1"
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
