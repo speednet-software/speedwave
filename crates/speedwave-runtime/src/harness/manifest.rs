@@ -26,6 +26,10 @@ const ENV_VALUE_MAX_BYTES: usize = 512;
 
 const VERSION_ARG_MAX_BYTES: usize = 64;
 
+const CALLBACK_PORT_MIN: u16 = 1024;
+
+const CALLBACK_PATH_MAX_BYTES: usize = 128;
+
 const CONTAINER_PROGRAM_DIR: &str = "/usr/local/bin/";
 
 const CONTAINER_SCRIPT_DIR: &str = "/usr/local/lib/speedwave-harness/";
@@ -118,6 +122,16 @@ pub(crate) struct HarnessCredentials {
 #[serde(deny_unknown_fields)]
 pub(crate) struct HarnessLogin {
     pub(crate) command: Vec<String>,
+    pub(crate) source: String,
+    #[serde(default)]
+    pub(crate) callback: Option<LoginCallback>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoginCallback {
+    pub(crate) port: u16,
+    pub(crate) path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -168,6 +182,7 @@ impl HarnessManifest {
         validate_relative_path("config_dir", &self.config_dir)?;
         self.validate_credentials()?;
         validate_argv("login.command", &self.login.command)?;
+        self.validate_login()?;
         validate_argv("auth_probe.command", &self.auth_probe.command)?;
         validate_probe_env(&self.auth_probe.env)?;
         Ok(())
@@ -190,6 +205,15 @@ impl HarnessManifest {
         Ok(())
     }
 
+    fn validate_login(&self) -> anyhow::Result<()> {
+        speedwave_fs::validate_slug(&self.login.source)
+            .map_err(|e| anyhow::anyhow!("login.source: {e}"))?;
+        if let Some(callback) = &self.login.callback {
+            validate_callback(callback)?;
+        }
+        Ok(())
+    }
+
     fn validate_credentials(&self) -> anyhow::Result<()> {
         let credentials = &self.credentials;
         validate_relative_path("credentials.login_proof", &credentials.login_proof)?;
@@ -202,6 +226,20 @@ impl HarnessManifest {
         }
         Ok(())
     }
+}
+
+fn validate_callback(callback: &LoginCallback) -> anyhow::Result<()> {
+    if callback.port < CALLBACK_PORT_MIN {
+        anyhow::bail!("login.callback.port must be {CALLBACK_PORT_MIN} to 65535");
+    }
+    let path = &callback.path;
+    let Some(relative) = path.strip_prefix('/') else {
+        anyhow::bail!("login.callback.path must start with '/'");
+    };
+    if path.len() > CALLBACK_PATH_MAX_BYTES {
+        anyhow::bail!("login.callback.path exceeds {CALLBACK_PATH_MAX_BYTES} bytes");
+    }
+    validate_relative_path("login.callback.path", relative)
 }
 
 fn validate_name(name: &str) -> anyhow::Result<()> {
@@ -319,6 +357,8 @@ mod tests {
 
     const CLAUDE_CODE_MANIFEST: &str = include_str!("../../harnesses/claude-code/plugin.json");
 
+    const CODEX_MANIFEST: &str = include_str!("../../harnesses/codex/plugin.json");
+
     fn bundled() -> Value {
         serde_json::from_str(CLAUDE_CODE_MANIFEST).unwrap()
     }
@@ -366,6 +406,7 @@ mod tests {
             ("credentials", "login_proof"),
             ("credentials", "logout_files"),
             ("login", "command"),
+            ("login", "source"),
             ("auth_probe", "command"),
         ] {
             let mut value = bundled();
@@ -409,6 +450,7 @@ mod tests {
             ("/credentials/login_proof", json!("")),
             ("/credentials/logout_files", json!([])),
             ("/login/command", json!([])),
+            ("/login/source", json!("")),
             ("/auth_probe/command", json!([])),
         ] {
             let mut value = bundled();
@@ -775,6 +817,142 @@ mod tests {
         value["auth_probe"].as_object_mut().unwrap().remove("env");
 
         assert!(parse(&value).unwrap().auth_probe.env.is_empty());
+    }
+
+    fn codex() -> Value {
+        serde_json::from_str(CODEX_MANIFEST).unwrap()
+    }
+
+    fn callback_error_of(callback: Value) -> String {
+        let mut value = codex();
+        value["login"]["callback"] = callback;
+        format!("{:#}", parse(&value).unwrap_err())
+    }
+
+    #[test]
+    fn the_login_source_goes_through_the_slug_gate() {
+        let too_long = "a".repeat(65);
+
+        for source in ["Anthropic", "1a", "a b", "a/b", "a_b", too_long.as_str()] {
+            assert!(
+                error_of(|v| v["login"]["source"] = json!(source)).contains("login.source"),
+                "{source}"
+            );
+        }
+        assert!(parse(&{
+            let mut v = bundled();
+            v["login"]["source"] = json!("a-b1");
+            v
+        })
+        .is_ok());
+    }
+
+    #[test]
+    fn the_login_callback_is_optional_and_read_from_the_codex_manifest() {
+        let claude = parse(&bundled()).unwrap();
+        let codex = parse(&codex()).unwrap();
+
+        assert_eq!(claude.login.source, "anthropic");
+        assert_eq!(claude.login.callback, None);
+        assert_eq!(codex.login.source, "chatgpt");
+        assert_eq!(
+            codex.login.callback,
+            Some(LoginCallback {
+                port: 1455,
+                path: "/auth/callback".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn a_login_callback_misses_neither_port_nor_path() {
+        for key in ["port", "path"] {
+            let mut callback = codex()["login"]["callback"].clone();
+            callback.as_object_mut().unwrap().remove(key);
+
+            assert!(callback_error_of(callback).contains(key), "{key}");
+        }
+        assert!(callback_error_of(json!({})).contains("missing field"));
+        assert!(
+            callback_error_of(json!({ "port": 1455, "path": "/a", "host": "x" }))
+                .contains("unknown field")
+        );
+    }
+
+    #[test]
+    fn a_login_callback_port_is_an_unprivileged_port_number() {
+        for port in [json!(0), json!(80), json!(1023)] {
+            let error = callback_error_of(json!({ "port": port, "path": "/a" }));
+            assert!(error.contains("login.callback.port"), "{port}: {error}");
+        }
+        for port in [
+            json!(65536),
+            json!(-1),
+            json!(1455.5),
+            json!("1455"),
+            json!(null),
+            json!([1455]),
+        ] {
+            assert!(
+                parse(&{
+                    let mut v = codex();
+                    v["login"]["callback"]["port"] = port.clone();
+                    v
+                })
+                .is_err(),
+                "{port}"
+            );
+        }
+        for port in [1024, 65535] {
+            let mut value = codex();
+            value["login"]["callback"]["port"] = json!(port);
+            assert!(parse(&value).is_ok(), "{port}");
+        }
+    }
+
+    #[test]
+    fn a_login_callback_path_is_an_absolute_path_of_plain_segments() {
+        for path in [
+            "",
+            "/",
+            "auth/callback",
+            "//a",
+            "/a//b",
+            "/a/",
+            "/a/./b",
+            "/a/../b",
+            "/a?x=1",
+            "/a#f",
+            "/a b",
+            "/a\\b",
+            "/a\nb",
+            "/a\0b",
+            "/\u{105}",
+            "http://x/a",
+        ] {
+            let error = callback_error_of(json!({ "port": 1455, "path": path }));
+            assert!(error.contains("login.callback.path"), "{path:?}: {error}");
+        }
+        for path in [json!(null), json!(1), json!(["/a"])] {
+            assert!(parse(&{
+                let mut v = codex();
+                v["login"]["callback"]["path"] = path;
+                v
+            })
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn a_login_callback_path_is_capped() {
+        let at_limit = format!("/{}", "a".repeat(CALLBACK_PATH_MAX_BYTES - 1));
+        let mut value = codex();
+        value["login"]["callback"]["path"] = json!(at_limit);
+        assert!(parse(&value).is_ok());
+
+        let over = format!("/{}", "a".repeat(CALLBACK_PATH_MAX_BYTES));
+        let error = callback_error_of(json!({ "port": 1455, "path": over }));
+        assert!(error.contains("exceeds"), "{error}");
     }
 
     #[test]

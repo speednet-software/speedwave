@@ -44,7 +44,8 @@
     "logout_files": [".claude/.credentials.json", ".claude.json"]
   },
   "login": {
-    "command": ["/usr/local/bin/claude", "auth", "login", "--claudeai"]
+    "command": ["/usr/local/bin/claude", "auth", "login", "--claudeai"],
+    "source": "anthropic"
   },
   "auth_probe": {
     "command": ["/usr/local/bin/claude", "auth", "status"],

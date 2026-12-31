@@ -2,7 +2,7 @@ use super::claude_code_rules;
 
 use super::codex_rules;
 
-use super::manifest::{parse_harness_manifest, HarnessManifest};
+use super::manifest::{parse_harness_manifest, HarnessManifest, LoginCallback};
 
 use super::trust;
 
@@ -65,6 +65,15 @@ impl HarnessPlugin {
         &self.manifest
     }
 
+    /// The name a person gives `speedwave login` to sign in through this harness.
+    pub fn login_source(&self) -> &str {
+        &self.manifest.login.source
+    }
+
+    pub(crate) fn login_callback(&self) -> Option<&LoginCallback> {
+        self.manifest.login.callback.as_ref()
+    }
+
     pub(crate) fn image_name(&self) -> &str {
         &self.image_name
     }
@@ -107,6 +116,14 @@ pub fn codex() -> &'static HarnessPlugin {
 /// Every harness plugin that ships with Speedwave, Claude Code first.
 pub fn registered_plugins() -> &'static [&'static HarnessPlugin] {
     REGISTERED.as_slice()
+}
+
+/// The registered plugin that signs in under `source`.
+pub fn plugin_for_login_source(source: &str) -> Option<&'static HarnessPlugin> {
+    registered_plugins()
+        .iter()
+        .copied()
+        .find(|plugin| plugin.login_source() == source)
 }
 
 #[cfg(test)]
@@ -179,6 +196,22 @@ mod tests {
 
         assert_eq!(impostor.manifest().slug, "codex");
         assert!(!impostor.grants_subscription_route());
+    }
+
+    #[test]
+    fn every_registered_plugin_has_its_own_login_source() {
+        let sources: Vec<&str> = registered_plugins()
+            .iter()
+            .map(|plugin| plugin.login_source())
+            .collect();
+
+        assert_eq!(sources, ["anthropic", "chatgpt"]);
+        for plugin in registered_plugins() {
+            let found = plugin_for_login_source(plugin.login_source()).unwrap();
+            assert_eq!(found.manifest().slug, plugin.manifest().slug);
+        }
+        assert!(plugin_for_login_source("openai").is_none());
+        assert!(plugin_for_login_source("").is_none());
     }
 
     #[test]

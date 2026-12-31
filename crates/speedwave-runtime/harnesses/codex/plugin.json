@@ -50,7 +50,12 @@
     "logout_files": [".codex/auth.json"]
   },
   "login": {
-    "command": ["/usr/local/bin/codex", "login"]
+    "command": ["/usr/local/bin/codex", "login"],
+    "source": "chatgpt",
+    "callback": {
+      "port": 1455,
+      "path": "/auth/callback"
+    }
   },
   "auth_probe": {
     "command": ["/usr/local/bin/codex", "login", "status"]
