@@ -59,10 +59,7 @@ export async function leaveLlmSettings(): Promise<void> {
 }
 
 export async function storedProviderModel(providerId: string): Promise<string | null> {
-  const config = await invokeOr<{ providers?: { id: string; model?: string | null }[] } | null>(
-    null,
-    'get_llm_config'
-  );
+  const config = await defaultProjectLlmConfig();
   return config?.providers?.find((p) => p.id === providerId)?.model ?? null;
 }
 
@@ -148,14 +145,24 @@ export async function removeAnthropicApiKey(): Promise<void> {
 }
 
 async function storedAnthropic(): Promise<{ kind: string | null; active: boolean }> {
-  const config = await invokeOr<{
-    providers?: { id: string; kind: string }[];
-    active?: { provider_id: string } | null;
-  } | null>(null, 'get_llm_config');
+  const config = await defaultProjectLlmConfig();
   return {
     kind: config?.providers?.find((p) => p.id === 'anthropic')?.kind ?? null,
     active: config?.active?.provider_id === 'anthropic',
   };
+}
+
+async function defaultProjectLlmConfig(): Promise<{
+  providers?: { id: string; kind: string; model?: string | null }[];
+  active?: { provider_id: string } | null;
+} | null> {
+  const project = await defaultProjectSlug();
+  if (project === null) {
+    throw new Error(
+      'list_projects has no default_project, so get_llm_config has no project to read'
+    );
+  }
+  return invokeOr(null, 'get_llm_config', { project });
 }
 
 async function restartAfterKeyChange(keyChanged: boolean): Promise<void> {
