@@ -7,7 +7,6 @@ import {
   configureLocalProvider,
   configureOpenRouter,
   removeConfiguration,
-  pickComposerModel,
   sendMessageAndWait,
   lastAssistantText,
   conversationText,
@@ -17,8 +16,8 @@ import {
   requireLocalLlm,
   requireOpenrouterKey,
   requireOpenrouterModel,
-  useCheapOpenRouterModel,
-  storedProviderModel,
+  waitForComposerModel,
+  configurationOfKind,
   staysUnpriced,
   modelRowsUnpriced,
 } from '../helpers/llm';
@@ -43,17 +42,19 @@ describe('Local Provider + Resume', function () {
     this.timeout(RESTART_WAIT_MS + 60_000);
     const local = requireLocalLlm();
     await openLlmSettings();
-    await configureLocalProvider(local.baseUrl, local.apiKey);
+    await configureLocalProvider(local);
     await applyPendingChangesAndWait();
     await openChat();
-    await pickComposerModel(local.model);
+    await startNewConversation();
+    await waitForComposerModel(local.model);
   });
 
-  it('recalls the fact by continuing the open window (a)', async function () {
+  it('recalls the fact in a conversation of the earlier provider opened from history (a)', async function () {
     this.timeout(240_000);
     await openChat();
     await resumeNewestConversation();
     await waitForConversationLoaded(2);
+    await waitForComposerModel(requireLocalLlm().model);
     expect(await conversationText()).toContain(MEMORY_ANSWER);
 
     await sendMessageAndWait(MEMORY_RECALL_PROMPT);
@@ -105,11 +106,12 @@ describe('Local Provider + Resume', function () {
     this.timeout(2 * RESTART_WAIT_MS + 60_000);
     await openLlmSettings();
     await configureOpenRouter(requireOpenrouterKey());
-    expect(await storedProviderModel('openrouter')).toBe(requireOpenrouterModel());
+    expect((await configurationOfKind('open_router'))?.model).toBe(requireOpenrouterModel());
     expect(await removeConfiguration('local')).toBe(true);
     await applyPendingChangesAndWait();
     await openChat();
-    await useCheapOpenRouterModel();
+    await startNewConversation();
+    await waitForComposerModel(requireOpenrouterModel());
     await sendMessageAndWait('Reply with the single word: ok.');
     expect((await lastAssistantText()).toLowerCase()).toContain('ok');
   });

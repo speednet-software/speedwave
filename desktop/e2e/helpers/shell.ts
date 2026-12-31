@@ -118,19 +118,6 @@ export async function servicesWaitingForRestart(): Promise<string[]> {
   return pending.plan.services.filter((s) => s.restart_needed !== null).map((s) => s.service);
 }
 
-export async function waitForChatApply(timeoutMs = RESTART_WAIT_MS): Promise<void> {
-  await browser
-    .waitUntil(async () => (await servicesWaitingForRestart()).length > 0, {
-      timeout: 15_000,
-      timeoutMsg: 'the pick never left containers waiting for a restart',
-    })
-    .catch(() => undefined);
-  await browser.waitUntil(async () => (await servicesWaitingForRestart()).length === 0, {
-    timeout: timeoutMs,
-    timeoutMsg: `containers still waiting for a restart after ${timeoutMs}ms: the apply never finished`,
-  });
-}
-
 export async function requestBackendRestart(timeoutMs = RESTART_WAIT_MS): Promise<void> {
   const project = await defaultProjectName();
   await browser.execute((name) => {

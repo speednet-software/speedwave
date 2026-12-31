@@ -4,7 +4,8 @@ import {
   openChat,
   configureOpenRouter,
   requireOpenrouterKey,
-  useCheapOpenRouterModel,
+  requireOpenrouterModel,
+  waitForComposerModel,
 } from '../helpers/llm';
 import { applyPendingChangesAndWait, waitForShellReady, RESTART_WAIT_MS } from '../helpers/shell';
 import { invokeOr } from '../helpers/tauri-invoke';
@@ -188,6 +189,6 @@ describe('Setup Wizard — Full Flow', function () {
     await applyPendingChangesAndWait();
     await waitForShellReady(150_000);
     await openChat();
-    await useCheapOpenRouterModel();
+    await waitForComposerModel(requireOpenrouterModel());
   });
 });

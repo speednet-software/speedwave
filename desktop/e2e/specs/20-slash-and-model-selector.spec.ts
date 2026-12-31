@@ -1,4 +1,4 @@
-import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug, openTabIn } from '../helpers/projects';
 import {
   applyPendingChangesAndWait,
   FLAKY_STEP_RETRIES,
@@ -38,7 +38,7 @@ import {
   requireLocalLlm,
   requireOpenrouterKey,
   requireOpenrouterModel,
-  useCheapOpenRouterModel,
+  waitForComposerModel,
   lastAssistantText,
   queueMessageViaEnter,
   waitForTurnStart,
@@ -47,6 +47,7 @@ import {
   openHistory,
 } from '../helpers/llm';
 import { localLlmUnreachable } from '../helpers/preflight';
+import { invokeOr } from '../helpers/tauri-invoke';
 
 const E2E_PROJECT_NAME = 'e2e-test';
 const ANTHROPIC_PROJECT = 'e2e-second';
@@ -169,6 +170,13 @@ async function listedModelIds(): Promise<string[]> {
     ids.push(testid.replace('model-selector-option-', ''));
   }
   return ids;
+}
+
+async function defaultModel(): Promise<string | null> {
+  const pair = await invokeOr<{ model: string | null } | null>(null, 'get_default_llm_pair', {
+    project: await defaultProjectSlug(),
+  });
+  return pair?.model ?? null;
 }
 
 function modelPinIs(id: string): boolean {
@@ -317,6 +325,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
     await pickModelOption(targetId);
 
     expect(await servicesWaitingForRestart()).toEqual([]);
+    expect(await defaultModel()).toBe(requireOpenrouterModel());
     await waitForHealthy(E2E_PROJECT_NAME);
 
     await $('[data-testid="control-chip"][data-command="model"]').waitForExist({
@@ -338,18 +347,34 @@ describe('Slash Popover + Model/Effort Selector', function () {
     expect(await $('[data-testid="control-chip"][data-command="model"]').isExisting()).toBe(true);
   });
 
-  it('write-through: local provider soft-imposes the chosen model on the next session', async function () {
-    this.timeout(RESTART_WAIT_MS + 120_000);
+  it('a routed model picked in an empty tab starts that tab on it and leaves the default pair alone', async function () {
+    this.timeout(180_000);
+    await startNewConversation();
+    const mark = await waitForReadySession();
+    await openModelSelector();
+    const id = (await listedModelIds()).find((listed) => listed !== requireOpenrouterModel());
+    if (!id) throw new Error('the model selector listed no second OpenRouter model');
+    await pickModelOption(id);
+
+    await waitForReadySession(mark);
+    await waitForComposerModel(id);
+    expect(await defaultModel()).toBe(requireOpenrouterModel());
+    expect(await servicesWaitingForRestart()).toEqual([]);
+
+    await pickComposerModel(requireOpenrouterModel());
+    await waitForComposerModel(requireOpenrouterModel());
+  });
+
+  it('a new chat follows the default pair to a local server and back', async function () {
+    this.timeout(2 * RESTART_WAIT_MS + 120_000);
     if (localLlmUnreachable()) this.skip();
     const local = requireLocalLlm();
     await openLlmSettings();
-    await configureLocalProvider(local.baseUrl, local.apiKey);
+    await configureLocalProvider(local);
     await applyPendingChangesAndWait();
     await openChat();
-
-    await pickComposerModel(local.model);
-    const badgeText = await composerModelLabel();
-    expect(badgeText.trim()).toBe(local.model);
+    await openTabIn(E2E_PROJECT_NAME);
+    await waitForComposerModel(local.model);
 
     await openLlmSettings();
     await configureOpenRouter(requireOpenrouterKey());
@@ -372,9 +397,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
     await openChat();
     await startNewConversation();
 
-    const badgeText = await composerModelLabel();
-    expect(badgeText.trim().length).toBeGreaterThan(0);
-    await useCheapOpenRouterModel();
+    await waitForComposerModel(requireOpenrouterModel());
   });
 
   it('OpenRouter: an effort pick reaches the live session, which keeps answering', async function () {

@@ -24,7 +24,7 @@ interface TabPair {
   harness: string;
   model: string | null;
   configuration_id: string;
-  pinned: boolean;
+  of_session: boolean;
 }
 
 async function tabPair(): Promise<TabPair | null> {
@@ -83,7 +83,7 @@ describe('LLM configurations', function () {
     this.timeout(120_000);
     const local = requireLocalLlm();
     await openLlmSettings();
-    await configureLocalProvider(local.baseUrl, local.apiKey);
+    await configureLocalProvider(local);
 
     const row = await $('[data-kind="local"]');
     await row.waitForExist({ timeout: 15_000 });
@@ -125,7 +125,7 @@ describe('LLM configurations', function () {
     await browser.waitUntil(
       async () => {
         const pair = await tabPair();
-        return pair?.pinned === true && pair.configuration_id === openRouter.id;
+        return pair?.of_session === true && pair.configuration_id === openRouter.id;
       },
       {
         timeout: RESTART_WAIT_MS,

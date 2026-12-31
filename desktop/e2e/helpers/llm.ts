@@ -1,4 +1,4 @@
-import { applyPendingChangesAndWait, requestBackendRestart, waitForChatApply } from './shell';
+import { applyPendingChangesAndWait, requestBackendRestart } from './shell';
 import { activeTabId, chatSpawn, waitForReadySession } from './spawn-args';
 import { defaultProjectSlug, openProjects } from './projects';
 import { invokeOr } from './tauri-invoke';
@@ -62,14 +62,6 @@ export async function leaveLlmSettings(): Promise<void> {
   });
 }
 
-export async function storedProviderModel(providerId: string): Promise<string | null> {
-  const config = await invokeOr<{ providers?: { id: string; model?: string | null }[] } | null>(
-    null,
-    'get_llm_config'
-  );
-  return config?.providers?.find((p) => p.id === providerId)?.model ?? null;
-}
-
 export async function openAddConfigurationForm(kind: string): Promise<void> {
   await clickUntil('[data-testid="llm-add-configuration"]', `[data-testid="llm-add-${kind}"]`, {
     timeout: 20_000,
@@ -84,7 +76,7 @@ export async function openAddConfigurationForm(kind: string): Promise<void> {
 
 export async function configureOpenRouter(apiKey: string): Promise<void> {
   if (await $(configurationRow('open_router')).isExisting()) {
-    await openReplaceKeyForm('open_router');
+    await openRowForm('open_router', 'llm-action-edit');
   } else {
     await openAddConfigurationForm('open_router');
     await typeInto('llm-config-name', OPENROUTER_NAME);
@@ -93,6 +85,7 @@ export async function configureOpenRouter(apiKey: string): Promise<void> {
   await (await $('[data-testid="llm-config-test"]')).click();
   const failure = await waitForConnectionTestOutcome('OpenRouter');
   if (failure) throw new Error(`OpenRouter connection test failed: ${failure}`);
+  await chooseConfigurationModel(requireOpenrouterModel());
   await saveConfigurationForm();
   await makeDefaultPair(OPENROUTER_NAME);
 }
@@ -100,7 +93,7 @@ export async function configureOpenRouter(apiKey: string): Promise<void> {
 export async function configureAnthropicApiKey(apiKey: string): Promise<void> {
   await openLlmSettings();
   if (await $(configurationRow('anthropic_api_key')).isExisting()) {
-    await openReplaceKeyForm('anthropic_api_key');
+    await openRowForm('anthropic_api_key', 'llm-action-replace-key');
   } else {
     await openAddConfigurationForm('anthropic_api_key');
     await typeInto('llm-config-name', ANTHROPIC_KEY_NAME);
@@ -211,28 +204,53 @@ async function waitForConnectionTestOutcome(
   return (await error.isExisting()) ? await error.getText() : null;
 }
 
-export async function configureLocalProvider(baseUrl: string, apiKey: string): Promise<void> {
+export async function configureLocalProvider(local: {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}): Promise<void> {
   await openAddConfigurationForm('local');
   await typeInto('llm-config-name', LOCAL_NAME);
-  await typeInto('llm-config-base-url', baseUrl);
-  if (apiKey) await typeInto('llm-config-api-key', apiKey);
+  await typeInto('llm-config-base-url', local.baseUrl);
+  if (local.apiKey) await typeInto('llm-config-api-key', local.apiKey);
   await (await $('[data-testid="llm-config-test"]')).click();
   const failure = await waitForLocalConnectionTestOutcome();
   if (failure) throw new Error(`local connection test failed: ${failure}`);
+  await chooseConfigurationModel(local.model);
   await saveConfigurationForm();
   await makeDefaultPair(LOCAL_NAME);
+}
+
+async function chooseConfigurationModel(model: string): Promise<void> {
+  await browser.waitUntil(
+    async () =>
+      await browser.execute((wanted: string) => {
+        const select = document.querySelector(
+          '[data-testid="llm-config-model"]'
+        ) as HTMLSelectElement | null;
+        if (!select || !Array.from(select.options).some((o) => o.value === wanted)) return false;
+        select.value = wanted;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return select.value === wanted;
+      }, model),
+    {
+      timeout: 20_000,
+      interval: 500,
+      timeoutMsg: `the configuration form never offered the model ${model}`,
+    }
+  );
 }
 
 function configurationRow(kind: string): string {
   return `[data-kind="${kind}"]`;
 }
 
-async function openReplaceKeyForm(kind: string): Promise<void> {
+async function openRowForm(kind: string, action: string): Promise<void> {
   const row = await $(configurationRow(kind));
-  await (await row.$('[data-testid="llm-action-replace-key"]')).click();
+  await (await row.$(`[data-testid="${action}"]`)).click();
   await $('[data-testid="llm-configuration-form"]').waitForExist({
     timeout: 15_000,
-    timeoutMsg: `the replace key form of ${kind} never opened`,
+    timeoutMsg: `the form of ${kind} never opened after ${action}`,
   });
 }
 
@@ -349,10 +367,7 @@ export async function pickComposerPair(configurationId: string, model: string): 
   await (await $(pair)).click();
 }
 
-export async function useCheapOpenRouterModel(): Promise<void> {
-  const model = requireOpenrouterModel();
-  await pickComposerModel(model);
-  await waitForChatApply();
+export async function waitForComposerModel(model: string): Promise<void> {
   await browser.waitUntil(async () => (await composerModelLabel()) === model, {
     timeout: 30_000,
     timeoutMsg: `composer-model-badge never settled on ${model}`,
