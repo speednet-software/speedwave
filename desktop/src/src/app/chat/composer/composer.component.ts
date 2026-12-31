@@ -32,6 +32,8 @@ import {
   ModelSelectorComponent,
   type ModelSelection,
 } from './model-selector/model-selector.component';
+import { HarnessSelectorComponent } from './harness-selector/harness-selector.component';
+import type { ModelChoice } from '../../models/llm-configuration';
 import {
   ImagePreprocessorService,
   isSupportedImageType,
@@ -69,6 +71,7 @@ const PLAN_MODE_PREFIX =
     FileDropDirective,
     ResizeHandleDirective,
     ModelSelectorComponent,
+    HarnessSelectorComponent,
     AttachMenuComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -233,6 +236,12 @@ const PLAN_MODE_PREFIX =
           >
         }
         <div class="ml-auto flex flex-shrink-0 items-center gap-3">
+          <app-harness-selector
+            [projectId]="projectId()"
+            [harness]="harness()"
+            [streaming]="streaming()"
+            (harnessSelected)="harnessSelected.emit($event)"
+          />
           <app-model-selector
             [projectId]="projectId()"
             [streaming]="streaming()"
@@ -241,7 +250,10 @@ const PLAN_MODE_PREFIX =
             [pickedModel]="pickedModel()"
             [launchModel]="launchModel()"
             [sessionAwaited]="sessionAwaited()"
+            [configurationName]="configurationName()"
+            [otherChoices]="otherChoices()"
             (modelSelected)="modelSelected.emit($event)"
+            (pairSelected)="pairSelected.emit($event)"
             (effortSelected)="effortSelected.emit($event)"
           />
           @if (streaming()) {
@@ -373,6 +385,16 @@ export class ComposerComponent implements AfterViewInit {
   readonly stopRequested = output<void>();
 
   readonly modelSelected = output<ModelSelection>();
+
+  readonly harnessSelected = output<string>();
+
+  readonly pairSelected = output<ModelChoice>();
+
+  readonly harness = input('');
+
+  readonly configurationName = input('');
+
+  readonly otherChoices = input<ModelChoice[]>([]);
 
   readonly effortSelected = output<string>();
 

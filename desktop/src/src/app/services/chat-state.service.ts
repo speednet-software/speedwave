@@ -44,6 +44,7 @@ import {
 import { CHAT_SESSION_EVENT, type ChatSessionEvent } from '../models/notifications';
 import type { ConversationStateTree } from '../models/state-tree';
 import type { OpenCard, OpenCards } from '../models/chat-cards';
+import type { ChatPair, ChatSelection } from '../models/llm-configuration';
 import {
   type ChatInput,
   type ChatMessage,
@@ -465,6 +466,22 @@ export class ChatStateService {
 
   /** Catalog id of the active tab's last composer pick (optimistic badge source). */
   readonly pickedModel: Signal<string> = computed(() => this.activeStore().pickedModel());
+
+  /** Harness, model and configuration the active tab runs; null before its first start. */
+  readonly chatPair: Signal<ChatPair | null> = computed(() => this.activeStore().chatPair());
+
+  /**
+   * Pins the pair the active tab starts its next conversation with.
+   * @param selection - harness, model and configuration chosen for the tab.
+   */
+  chooseSelection(selection: ChatSelection): void {
+    this.activeStore().chooseSelection(selection);
+  }
+
+  /** Re-reads the pair the active tab runs, e.g. after a sign-out. */
+  refreshChatPair(): Promise<void> {
+    return this.activeStore().refreshChatPair();
+  }
 
   /** Model the active tab's process launched with (override or project pin); null for neither. */
   readonly launchModel: Signal<string | null> = computed(() => this.activeStore().launchModel());

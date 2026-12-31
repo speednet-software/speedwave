@@ -106,6 +106,7 @@ function pairValue(configurationId: string, model: string | null | undefined): s
           <div
             class="rounded border border-[var(--line)] bg-[var(--bg-1)] px-3.5 py-3"
             [attr.data-testid]="'llm-config-' + config.id"
+            [attr.data-kind]="config.kind"
           >
             <div class="flex flex-wrap items-center gap-2.5">
               <span

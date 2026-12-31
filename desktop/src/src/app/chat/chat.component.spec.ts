@@ -12,6 +12,7 @@ import { ChatStateService } from '../services/chat-state.service';
 import { ChatSessionStore } from '../services/chat-session-store';
 import { ProjectStateService } from '../services/project-state.service';
 import { UiStateService } from '../services/ui-state.service';
+import { LlmPairsService } from '../services/llm-pairs.service';
 import { LoggerService } from '../services/logger.service';
 import { TranscriptionService } from '../services/transcription.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
@@ -2705,6 +2706,182 @@ describe('ChatComponent', () => {
       await fixture.whenStable();
 
       expect(resetSpy).toHaveBeenCalled();
+    });
+  });
+
+  describe('changing the harness or the configuration of a tab', () => {
+    const anthropic = {
+      id: 'anthropic',
+      kind: 'anthropic_oauth',
+      group: 'subscription',
+      name: 'Anthropic subscription',
+      base_url: null,
+      model: null,
+      context_tokens: null,
+      has_api_key: false,
+      has_custom_headers: false,
+      status: 'signed_in',
+      works_with: [{ slug: 'claude-code', name: 'Claude Code' }],
+      can_sign_in: true,
+    };
+    const choices = [
+      {
+        slug: 'claude-code',
+        name: 'Claude Code',
+        experimental: false,
+        models: [
+          {
+            model: 'opus',
+            configuration_id: 'anthropic',
+            configuration_name: 'Anthropic subscription',
+          },
+          { model: 'qwen', configuration_id: 'local', configuration_name: 'Local server' },
+        ],
+        unavailable: null,
+      },
+      {
+        slug: 'codex',
+        name: 'Codex',
+        experimental: true,
+        models: [{ model: 'gpt-5', configuration_id: 'chatgpt', configuration_name: 'ChatGPT' }],
+        unavailable: null,
+      },
+    ];
+    let pair: Record<string, unknown>;
+    let calls: Array<{ cmd: string; args?: Record<string, unknown> }>;
+
+    async function ready(): Promise<void> {
+      setProject('test');
+      projectState.setStatus('test', 'ready');
+      await component.ngOnInit();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await TestBed.inject(LlmPairsService).load('test');
+      await chatState.refreshChatPair();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+
+    function withConversation(): void {
+      chatState._setState({
+        messages: [{ role: 'user', blocks: [{ type: 'text', content: 'earlier' }], timestamp: 1 }],
+        currentBlocks: [],
+      });
+    }
+
+    beforeEach(() => {
+      pair = {
+        harness: 'claude-code',
+        model: 'opus',
+        configuration_id: 'anthropic',
+        pinned: true,
+        configuration: anthropic,
+      };
+      calls = [];
+      const base = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        switch (cmd) {
+          case 'list_llm_pairs':
+            return choices;
+          case 'get_chat_pair':
+            return pair;
+          case 'set_default_llm_pair':
+            return undefined;
+          default:
+            return base(cmd, args);
+        }
+      };
+    });
+
+    it('asks before starting a new chat when the harness changes in a tab with messages', async () => {
+      await ready();
+      withConversation();
+      const choose = vi.spyOn(chatState, 'chooseSelection');
+
+      composerOf(fixture).harnessSelected.emit('codex');
+      await fixture.whenStable();
+
+      expect(component.pairChangeOpen()).toBe(true);
+      expect(component.pairChangeTitle()).toContain('Codex');
+      expect(choose).not.toHaveBeenCalled();
+      expect(chatState.messages).toHaveLength(1);
+    });
+
+    it('starts the new chat on the chosen pair after the confirmation', async () => {
+      await ready();
+      withConversation();
+      const choose = vi.spyOn(chatState, 'chooseSelection');
+      composerOf(fixture).harnessSelected.emit('codex');
+
+      await component.onPairChangeConfirm();
+
+      expect(component.pairChangeOpen()).toBe(false);
+      expect(choose).toHaveBeenCalledWith({
+        harness: 'codex',
+        model: 'gpt-5',
+        configuration_id: 'chatgpt',
+      });
+      expect(chatState.messages).toEqual([]);
+    });
+
+    it('keeps the conversation when the confirmation is cancelled', async () => {
+      await ready();
+      withConversation();
+      const choose = vi.spyOn(chatState, 'chooseSelection');
+      composerOf(fixture).harnessSelected.emit('codex');
+
+      component.onPairChangeCancel();
+
+      expect(component.pairChangeOpen()).toBe(false);
+      expect(choose).not.toHaveBeenCalled();
+      expect(chatState.messages).toHaveLength(1);
+    });
+
+    it('switches an empty tab to the chosen harness without a question', async () => {
+      await ready();
+      const choose = vi.spyOn(chatState, 'chooseSelection');
+
+      composerOf(fixture).harnessSelected.emit('codex');
+      await fixture.whenStable();
+
+      expect(component.pairChangeOpen()).toBe(false);
+      expect(choose).toHaveBeenCalledWith({
+        harness: 'codex',
+        model: 'gpt-5',
+        configuration_id: 'chatgpt',
+      });
+    });
+
+    it('applies another configuration of the same harness as the project default before the new chat', async () => {
+      await ready();
+      composerOf(fixture).pairSelected.emit(choices[0].models[1]);
+      await fixture.whenStable();
+
+      const set = calls.find((c) => c.cmd === 'set_default_llm_pair');
+      expect(set?.args).toEqual({
+        project: 'test',
+        pair: { harness: 'claude-code', model: 'qwen', configuration_id: 'local' },
+      });
+    });
+
+    it('shows the sign-in dialog and keeps the messages when the configuration is signed out', async () => {
+      pair = { ...pair, configuration: { ...anthropic, status: 'not_signed_in' } };
+      withConversation();
+      await ready();
+      withConversation();
+      fixture.detectChanges();
+
+      expect(document.querySelector('[data-testid="sign-in-overlay"]')).toBeTruthy();
+      expect(document.body.textContent).toContain('Signed out of Anthropic subscription');
+      expect(chatState.messages).toHaveLength(1);
+    });
+
+    it('shows no sign-in dialog while the configuration is signed in', async () => {
+      await ready();
+
+      expect(document.querySelector('[data-testid="sign-in-overlay"]')).toBeNull();
     });
   });
 

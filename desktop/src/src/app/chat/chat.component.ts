@@ -22,6 +22,7 @@ import {
   getProjectMemory,
   listConversations,
   openUrl,
+  setDefaultLlmPair,
 } from '../services/tauri-commands.generated';
 import { ChatStateService } from '../services/chat-state.service';
 import { PlanUsageService } from '../services/plan-usage.service';
@@ -32,6 +33,10 @@ import {
   type ProjectStatus,
 } from '../services/project-state.service';
 import { UiStateService } from '../services/ui-state.service';
+import { FeatureFlagsService } from '../services/feature-flags.service';
+import { LlmPairsService } from '../services/llm-pairs.service';
+import type { ChatSelection, ModelChoice } from '../models/llm-configuration';
+import { WindowFocusService } from '../services/window-focus.service';
 import { LoggerService } from '../services/logger.service';
 import type { ConversationSummary, ChatAttachment, StagedTranscript } from '../models/chat';
 import { formatContextLabel } from '../models/llm';
@@ -150,6 +155,34 @@ export class ChatComponent implements OnInit, OnDestroy {
   readonly restartConfirmOpen = signal(false);
   readonly restartConfirmBody = signal('');
 
+  readonly pairChangeOpen = signal(false);
+  readonly pairChangeTitle = signal('');
+  readonly pairChangeBody = signal('');
+  protected readonly pairChangeError = signal('');
+  private pendingSelection: ChatSelection | null = null;
+
+  protected readonly chatPair = computed(() => this.chat.chatPair());
+  protected readonly configurationName = computed(() => this.chatPair()?.configuration?.name ?? '');
+  protected readonly otherChoices = computed<ModelChoice[]>(() => {
+    const pair = this.chatPair();
+    const project = this.chat.activeTabProject();
+    let others: ModelChoice[] = [];
+    if (pair && project && this.flags.enabled('experimental_harnesses')) {
+      others = (
+        this.pairs.choices(project).find((h) => h.slug === pair.harness)?.models ?? []
+      ).filter((m) => m.configuration_id !== pair.configuration_id);
+    }
+    return others;
+  });
+
+  private readonly signInDismissedFor = signal<string | null>(null);
+  protected readonly signedOutName = computed(() => {
+    const configuration = this.chatPair()?.configuration;
+    const signedOut =
+      configuration?.status === 'not_signed_in' && this.signInDismissedFor() !== configuration.id;
+    return signedOut ? configuration.name : '';
+  });
+
   @ViewChild('composer') private composer?: ComposerComponent;
   @ViewChild(ChatMessageListComponent) private messageList?: ChatMessageListComponent;
 
@@ -165,6 +198,9 @@ export class ChatComponent implements OnInit, OnDestroy {
   private router = inject(Router);
   private log = inject(LoggerService);
   private readonly injector = inject(Injector);
+  private readonly flags = inject(FeatureFlagsService);
+  private readonly pairs = inject(LlmPairsService);
+  private readonly windowFocus = inject(WindowFocusService);
   private unsubProjectReady: (() => void) | null = null;
   private unsubAuthWatch: (() => void) | null = null;
 
@@ -193,6 +229,10 @@ export class ChatComponent implements OnInit, OnDestroy {
       }
       wasStreaming = streaming;
       this.cdr.markForCheck();
+    });
+
+    effect(() => {
+      if (this.windowFocus.focused()) void this.chat.refreshChatPair();
     });
 
     effect(() => {
@@ -585,6 +625,33 @@ export class ChatComponent implements OnInit, OnDestroy {
     await this.resetConversation();
   }
 
+  /**
+   * User confirmed a harness or configuration change: closes the dialog and starts the new chat.
+   */
+  async onPairChangeConfirm(): Promise<void> {
+    this.pairChangeOpen.set(false);
+    await this.applyPairChange();
+  }
+
+  /** User dismissed the harness change dialog: the conversation stays as it is. */
+  onPairChangeCancel(): void {
+    this.pairChangeOpen.set(false);
+    this.pendingSelection = null;
+    this.cdr.markForCheck();
+  }
+
+  /** User chose to sign in again: opens the configurations of the project. */
+  async onSignInConfirm(): Promise<void> {
+    const project = this.chat.activeTabProject();
+    this.signInDismissedFor.set(this.chatPair()?.configuration?.id ?? null);
+    if (project) await this.router.navigateByUrl(projectSectionPath(project, 'llm'));
+  }
+
+  /** User left the sign-in dialog for later: the messages stay and the dialog stays closed. */
+  onSignInDismiss(): void {
+    this.signInDismissedFor.set(this.chatPair()?.configuration?.id ?? null);
+  }
+
   /** User confirmed the restart: closes the dialog and performs the reset. */
   async onRestartConfirm(): Promise<void> {
     this.restartConfirmOpen.set(false);
@@ -595,6 +662,62 @@ export class ChatComponent implements OnInit, OnDestroy {
   onRestartCancel(): void {
     this.restartConfirmOpen.set(false);
     this.cdr.markForCheck();
+  }
+
+  protected onHarnessSelected(slug: string): void {
+    const project = this.chat.activeTabProject();
+    const harness = project ? this.pairs.choices(project).find((h) => h.slug === slug) : undefined;
+    const first = harness?.models[0];
+    if (harness && first) {
+      this.requestPairChange(
+        { harness: slug, model: first.model, configuration_id: first.configuration_id },
+        harness.name,
+        `A chat keeps its harness, so ${harness.name} starts a new chat in this tab.`
+      );
+    }
+  }
+
+  protected onPairSelected(choice: ModelChoice): void {
+    const pair = this.chatPair();
+    if (pair) {
+      this.requestPairChange(
+        { harness: pair.harness, model: choice.model, configuration_id: choice.configuration_id },
+        choice.configuration_name,
+        `A chat keeps its configuration, so ${choice.configuration_name} starts a new chat in this tab.`
+      );
+    }
+  }
+
+  private requestPairChange(selection: ChatSelection, targetName: string, reason: string): void {
+    this.pendingSelection = selection;
+    this.pairChangeError.set('');
+    if (this.chat.hasConversation()) {
+      this.pairChangeTitle.set(`Start a new chat with ${targetName}?`);
+      this.pairChangeBody.set(`${reason} This conversation stays in the history.`);
+      this.pairChangeOpen.set(true);
+      this.cdr.markForCheck();
+    } else {
+      void this.applyPairChange();
+    }
+  }
+
+  private async applyPairChange(): Promise<void> {
+    const selection = this.pendingSelection;
+    const project = this.chat.activeTabProject();
+    this.pendingSelection = null;
+    if (!selection || !project) return;
+    try {
+      if (this.chatPair()?.configuration_id !== selection.configuration_id) {
+        await setDefaultLlmPair(this.tauri, { project, pair: selection });
+        await this.projectState.applyChanges(project, null, true);
+      }
+      this.chat.chooseSelection(selection);
+      await this.resetConversation();
+    } catch (err) {
+      this.log.error(`[chat] pair change failed: ${err instanceof Error ? err.name : 'error'}`);
+      this.pairChangeError.set(err instanceof Error ? err.message : String(err));
+      this.cdr.markForCheck();
+    }
   }
 
   /** Clears all chat + drawer state and re-runs the chat session bootstrap. */

@@ -26,6 +26,7 @@ import { LoggerService } from '../../../services/logger.service';
 import type { ActiveProviderSummary, AnthropicModel, DiscoveredModel } from '../../../models/llm';
 import { isAnthropicKind } from '../../../models/llm';
 import type { ModelPicker, ModelPickerRow } from '../../../models/model-picker';
+import type { ModelChoice } from '../../../models/llm-configuration';
 import { normalizeObserved, wireModelId } from './wire-model-id';
 import { EffortSliderComponent, capitalizeLevel } from './effort-slider.component';
 import { SpinIconComponent } from '../../../shared/spin-icon.component';
@@ -75,6 +76,11 @@ export interface ModelSelection {
         (click)="openCombobox()"
       >
         {{ displayModelLabel() }}
+        @if (configurationName()) {
+          <span class="text-[var(--ink-mute)]" data-testid="composer-model-configuration">
+            · {{ configurationName() }}</span
+          >
+        }
       </button>
       @if (showEffortSegment()) {
         <button
@@ -215,6 +221,30 @@ export interface ModelSelection {
                   }
                 </button>
               }
+              @if (otherChoices().length > 0) {
+                <div
+                  data-testid="model-selector-other"
+                  class="mono border-t border-[var(--line)] px-3 pb-1 pt-2 text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+                >
+                  Other configurations
+                </div>
+                @for (
+                  choice of otherChoices();
+                  track choice.configuration_id + '|' + choice.model
+                ) {
+                  <button
+                    type="button"
+                    [attr.data-testid]="
+                      'model-selector-pair-' + choice.configuration_id + '-' + (choice.model ?? '')
+                    "
+                    class="mono hover-bg flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-[11px] text-[var(--ink)]"
+                    (click)="selectPair(choice)"
+                  >
+                    <span>{{ choice.model ?? 'account default' }}</span>
+                    <span class="text-[var(--ink-mute)]">{{ choice.configuration_name }}</span>
+                  </button>
+                }
+              }
             }
           </div>
         </div>
@@ -266,7 +296,13 @@ export class ModelSelectorComponent {
 
   readonly sessionAwaited = input(false);
 
+  readonly configurationName = input('');
+
+  readonly otherChoices = input<ModelChoice[]>([]);
+
   readonly modelSelected = output<ModelSelection>();
+
+  readonly pairSelected = output<ModelChoice>();
 
   readonly effortSelected = output<string>();
 
@@ -594,6 +630,11 @@ export class ModelSelectorComponent {
       });
       this.open.set(false);
     }
+  }
+
+  protected selectPair(choice: ModelChoice): void {
+    this.pairSelected.emit(choice);
+    this.open.set(false);
   }
 
   private async loadSummary(projectId: string): Promise<void> {

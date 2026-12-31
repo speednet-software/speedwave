@@ -9,6 +9,7 @@ import {
   closeChatTab,
   getConversation,
   getConversationCost,
+  getChatPair,
   getEffortPin,
   getLlmConfig,
   getModelPin,
@@ -36,6 +37,7 @@ import { DEFAULT_ALIAS } from './model-picker.service';
 import type { ClaudeContextUsage, ModelSwitchOutcome } from '../models/claude-control';
 import type { ChatSessionEventKind } from '../models/notifications';
 import type { CardState } from '../models/chat-cards';
+import type { ChatPair, ChatSelection } from '../models/llm-configuration';
 import {
   isBlankOrSlashOnly,
   isControlShaped,
@@ -654,6 +656,40 @@ export class ChatSessionStore {
    * null before the first spawn. Badge source until the session reports its model.
    */
   readonly launchModel: Signal<string | null> = this._launchModel.asReadonly();
+
+  private readonly _selection = signal<ChatSelection | null>(null);
+  private readonly _chatPair = signal<ChatPair | null>(null);
+
+  /** Harness, model and configuration this tab runs, as the backend reports them. */
+  readonly chatPair: Signal<ChatPair | null> = this._chatPair.asReadonly();
+
+  /**
+   * Pins the pair the next start or resume of this tab launches with.
+   * @param selection - harness, model and configuration chosen in this tab.
+   */
+  chooseSelection(selection: ChatSelection): void {
+    this._selection.set(selection);
+  }
+
+  private selectionArg(): { selection?: ChatSelection } {
+    const selection = this._selection();
+    return selection ? { selection } : {};
+  }
+
+  /** Reads the pair this tab runs from the backend. */
+  async refreshChatPair(): Promise<void> {
+    const project = this.project;
+    if (!project) return;
+    try {
+      this._chatPair.set(
+        await getChatPair<ChatPair | null>(this.deps.tauri, { project, tabId: this.tabId })
+      );
+    } catch (err) {
+      this.deps.log.warn(
+        `[chat-state] getChatPair failed: ${err instanceof Error ? err.name : 'error'}`
+      );
+    }
+  }
 
   /**
    * Takes a composer model pick for this tab only (ADR-092): `set_model` on a live session, queued
@@ -1421,8 +1457,10 @@ export class ChatSessionStore {
           project,
           tabId: this.tabId,
           model: await this.resolveLaunchModel(),
+          ...this.selectionArg(),
         });
         this.deps.log.debug('[chat-state] startChatSession: success');
+        void this.refreshChatPair();
         outcome = current(gen) && !this._disposed ? 'started' : 'skipped';
       } catch (err) {
         if (!current(gen) || this._disposed) {
@@ -1575,6 +1613,7 @@ export class ChatSessionStore {
               project,
               tabId: this.tabId,
               model: await this.resolveLaunchModel(),
+              ...this.selectionArg(),
             });
           } finally {
             if (generation === this._sessionGeneration) this.startingSession = false;
@@ -2487,6 +2526,7 @@ export class ChatSessionStore {
         sessionId,
         tabId: this.tabId,
         model: await this.resolveLaunchModel(),
+        ...this.selectionArg(),
       });
       if (gen !== this._sessionGeneration) return false;
       const transcript = await getConversation<ConversationTranscript>(this.deps.tauri, {
@@ -2519,6 +2559,7 @@ export class ChatSessionStore {
       }
       this.seedSessionId(sessionId);
       this.seedContextFromTranscript();
+      void this.refreshChatPair();
     } catch (err) {
       this._optimisticSessionId = null;
       if (gen !== this._sessionGeneration || this._disposed) {

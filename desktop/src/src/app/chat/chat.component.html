@@ -32,6 +32,40 @@
     (closed)="onRestartCancel()"
   />
 }
+@if (pairChangeOpen()) {
+  <app-modal-overlay
+    [open]="pairChangeOpen()"
+    kicker="new chat"
+    kickerColor="amber"
+    [modalTitle]="pairChangeTitle()"
+    [body]="pairChangeBody()"
+    primaryLabel="Start new chat"
+    secondaryLabel="Cancel"
+    testId="pair-change-overlay"
+    primaryTestId="pair-change-confirm"
+    secondaryTestId="pair-change-cancel"
+    (primary)="onPairChangeConfirm()"
+    (secondary)="onPairChangeCancel()"
+    (closed)="onPairChangeCancel()"
+  />
+}
+@if (signedOutName()) {
+  <app-modal-overlay
+    [open]="true"
+    kicker="signed out"
+    kickerColor="amber"
+    [modalTitle]="'Signed out of ' + signedOutName()"
+    body="Sign in again to continue this chat. Your messages are kept."
+    primaryLabel="Sign in"
+    secondaryLabel="Not now"
+    testId="sign-in-overlay"
+    primaryTestId="sign-in-confirm"
+    secondaryTestId="sign-in-dismiss"
+    (primary)="onSignInConfirm()"
+    (secondary)="onSignInDismiss()"
+    (closed)="onSignInDismiss()"
+  />
+}
 @if (chat.activeTabStatus() === 'ready' || chat.sessionAuthFailed()) {
   <section
     class="relative flex h-full overflow-hidden bg-[var(--bg)]"
@@ -157,7 +191,10 @@
             [pickedModel]="chat.pickedModel()"
             [launchModel]="chat.launchModel()"
             [projectId]="chat.activeTabProject() ?? ''"
-            [modelError]="chat.modelSelectionError()"
+            [modelError]="pairChangeError() || chat.modelSelectionError()"
+            [harness]="chatPair()?.harness ?? ''"
+            [configurationName]="configurationName()"
+            [otherChoices]="otherChoices()"
             [contextLabel]="composerContextLabel()"
             [transcriptName]="chat.activeStore().stagedTranscript()?.name ?? ''"
             [draftText]="chat.activeStore().composerPromptDraft()"
@@ -171,6 +208,8 @@
             (returnedTextHandled)="chat.activeStore().settleReturnedStartSlot()"
             (stopRequested)="onStopClicked()"
             (modelSelected)="chat.applyModelSelection($event)"
+            (harnessSelected)="onHarnessSelected($event)"
+            (pairSelected)="onPairSelected($event)"
             (effortSelected)="chat.applyEffortSelection($event)"
           />
           <app-session-stats
