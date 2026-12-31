@@ -528,10 +528,9 @@ export class ModelSelectorComponent {
     this.stale.set(false);
     try {
       if (isAnthropicKind(summary.kind)) {
-        const projectId = this.projectId();
-        if (force) await this.control.refreshSessionInfo(projectId);
+        if (force) await this.control.refreshSessionInfo(project);
         await this.anthropicModels.list();
-        const picker = await this.picker.refresh(projectId);
+        const picker = await this.picker.refresh(project);
         if (!latest()) return;
         if (!picker) {
           this.error.set(MODEL_LIST_UNAVAILABLE);
