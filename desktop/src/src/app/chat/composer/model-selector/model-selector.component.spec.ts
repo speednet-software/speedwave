@@ -922,7 +922,9 @@ describe('ModelSelectorComponent', () => {
     await fixture.componentInstance.openCombobox();
     await fixture.whenStable();
     const call = tauriInvoke.mock.calls.find(([cmd]) => cmd === 'discover_llm_models');
-    expect(call?.[1]).toMatchObject({ args: { baseUrl: 'http://host.docker.internal:11434' } });
+    expect(call?.[1]).toMatchObject({
+      args: { baseUrl: 'http://host.docker.internal:11434', project: 'proj-local' },
+    });
   });
 
   it('shows a discovery error when the local summary carries no base_url', async () => {
@@ -946,7 +948,7 @@ describe('ModelSelectorComponent', () => {
     expect(fixture.debugElement.query(By.css('[data-testid="model-selector-error"]'))).toBeTruthy();
   });
 
-  it("never probes another project's base url with the current project's key when its summary fails to load", async () => {
+  it("never probes another project's base url with the current project's key when its summary fails to load, Retry included", async () => {
     const localSummaryA: ActiveProviderSummary = {
       provider_id: 'litellm-a',
       kind: 'local',
@@ -981,6 +983,49 @@ describe('ModelSelectorComponent', () => {
       fixture.debugElement.query(By.css('[data-testid="model-selector-error"]')).nativeElement
         .textContent
     ).toContain('Failed to load models.');
+  });
+
+  it("keeps a discovery still in flight for the previous project out of the current project's picker", async () => {
+    const localSummaryA: ActiveProviderSummary = {
+      provider_id: 'litellm-a',
+      kind: 'local',
+      model: 'litellm-a/llama3.3',
+      base_url: 'http://litellm-a.internal:4000',
+      effort_levels: EFFORT_LEVELS,
+    };
+    let resolveDiscoveryA: (value: { models: { id: string }[] }) => void = () => undefined;
+    const discoveryA = new Promise<{ models: { id: string }[] }>((resolve) => {
+      resolveDiscoveryA = resolve;
+    });
+    tauriInvoke.mockImplementation((cmd: string, args?: { project?: string }) => {
+      if (cmd === 'get_active_provider_summary') {
+        return args?.project === 'proj-a'
+          ? Promise.resolve(localSummaryA)
+          : Promise.reject(new Error('summary unavailable'));
+      }
+      if (cmd === 'discover_llm_models') return discoveryA;
+      return Promise.reject(new Error(`unexpected: ${cmd}`));
+    });
+    fixture.componentRef.setInput('projectId', 'proj-a');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await fixture.componentInstance.openCombobox();
+    expect(fixture.componentInstance.loading()).toBe(true);
+
+    fixture.componentRef.setInput('projectId', 'proj-b');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await fixture.componentInstance.fetchOptions(true);
+
+    expect(fixture.componentInstance.loading()).toBe(false);
+
+    resolveDiscoveryA({ models: [{ id: 'llama3.3' }] });
+    await fixture.componentInstance.whenOptionsSettled();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.filteredOptions()).toEqual([]);
+    expect(fixture.componentInstance.error()).toBe('Failed to load models.');
+    expect(fixture.componentInstance.loading()).toBe(false);
   });
 
   it('open_router and local branches produce identically-shaped options from the same discover result', async () => {

@@ -514,12 +514,14 @@ export class ModelSelectorComponent {
   async fetchOptions(force = false): Promise<void> {
     const summary = this.summary();
     if (!summary) return;
-    if (this.summaryProjectId !== this.projectId()) {
+    const project = this.projectId();
+    const generation = ++this.fetchGeneration;
+    if (this.summaryProjectId !== project) {
       this.discoveredOptions.set([]);
       this.error.set(LOAD_FAILED);
+      this.loading.set(false);
       return;
     }
-    const generation = ++this.fetchGeneration;
     const latest = (): boolean => generation === this.fetchGeneration;
     this.loading.set(true);
     this.error.set('');
@@ -547,7 +549,7 @@ export class ModelSelectorComponent {
         if (!force && this.probedKey === key && held) {
           this.discoveredOptions.set(this.discoveredOptionsFrom(held));
         } else {
-          const res = await this.discovered.refresh(this.projectId(), provider, baseUrl);
+          const res = await this.discovered.refresh(project, provider, baseUrl);
           if (!latest()) return;
           if (!res) {
             this.discoveredOptions.set([]);
