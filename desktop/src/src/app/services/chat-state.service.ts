@@ -22,6 +22,7 @@ import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
 import { PlanUsageService } from './plan-usage.service';
 import { LoggerService } from './logger.service';
+import { ChatEventCursor } from './chat-event-cursor.service';
 import { SlashService } from '../chat/slash/slash.service';
 import { WindowFocusService } from './window-focus.service';
 import {
@@ -117,6 +118,7 @@ export class ChatStateService {
   private log = inject(LoggerService);
   private windowFocus = inject(WindowFocusService);
   private slash = inject(SlashService);
+  private cursor = inject(ChatEventCursor);
 
   private readonly deps: ChatStoreDeps;
 
@@ -202,6 +204,7 @@ export class ChatStateService {
       clipboard: this.clipboard,
       log: this.log,
       slash: this.slash,
+      cursor: this.cursor,
       ensureListeners: () => this.ensureListeners(),
     };
     this.noTab = new ChatSessionStore('', '', this.deps);
@@ -1179,10 +1182,11 @@ export class ChatStateService {
 
   private async setupModelSwitchListener(): Promise<void> {
     try {
-      await this.tauri.listen<ClaudeModelSwitchFailedEvent>(
+      await this.tauri.listen<ClaudeModelSwitchFailedEvent & EventNumber>(
         CLAUDE_MODEL_SWITCH_FAILED_EVENT,
         (event) => {
-          const { tab_id, model, reason } = event.payload;
+          const { tab_id, model, reason, seq } = event.payload;
+          if (this.cursor.isStale(tab_id, seq)) return;
           this._tabs().get(tab_id)?.reportModelSwitchFailed(model, reason);
         }
       );
@@ -1205,11 +1209,15 @@ export class ChatStateService {
 
   private async setupTitleChangedListener(): Promise<void> {
     try {
-      await this.tauri.listen<ChatTitleChangedEvent>(CHAT_TITLE_CHANGED_EVENT, (event) => {
-        const change = event.payload;
-        this._tabs().get(change.tab_id)?.applyTitle(change.session_id, change.title);
-        this._lastTitleChange.set(change);
-      });
+      await this.tauri.listen<ChatTitleChangedEvent & EventNumber>(
+        CHAT_TITLE_CHANGED_EVENT,
+        (event) => {
+          const change = event.payload;
+          if (this.cursor.isStale(change.tab_id, change.seq)) return;
+          this._tabs().get(change.tab_id)?.applyTitle(change.session_id, change.title);
+          this._lastTitleChange.set(change);
+        }
+      );
     } catch (err) {
       this.log.warn(`[chat-state] Failed to listen for session title changes: ${String(err)}`);
     }

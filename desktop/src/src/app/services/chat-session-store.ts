@@ -31,6 +31,7 @@ import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
 import { PlanUsageService } from './plan-usage.service';
 import { LoggerService } from './logger.service';
+import type { ChatEventCursor } from './chat-event-cursor.service';
 import { DEFAULT_ALIAS } from './model-picker.service';
 import type { ClaudeContextUsage, ModelSwitchOutcome } from '../models/claude-control';
 import type { ChatSessionEventKind } from '../models/notifications';
@@ -305,6 +306,7 @@ export interface ChatStoreDeps {
   clipboard: Clipboard;
   log: LoggerService;
   slash: SlashService;
+  cursor: ChatEventCursor;
   /** Ensures the (service-owned, single per project) stream listener is set up. */
   ensureListeners: () => Promise<void>;
 }
@@ -1037,7 +1039,6 @@ export class ChatSessionStore {
   }
 
   private _attachBuffer: StreamChunk[] | null = null;
-  private _snapshotSeq = 0;
   private readonly _turnCutOffSession = signal<string | null>(null);
 
   /**
@@ -1790,7 +1791,7 @@ export class ChatSessionStore {
    * @param chunk - The stream chunk addressed to this tab.
    */
   receiveChunk(chunk: StreamChunk & EventNumber): void {
-    if (chunk.seq !== undefined && chunk.seq <= this._snapshotSeq) return;
+    if (this.deps.cursor.isStale(this.tabId, chunk.seq)) return;
     if (this._attachBuffer !== null) {
       this._attachBuffer.push(chunk);
       return;
@@ -2568,7 +2569,7 @@ export class ChatSessionStore {
    */
   async attachRunningTab(tab: TabSnapshot): Promise<void> {
     if (this._disposed) return;
-    this._snapshotSeq = tab.last_seq;
+    this.deps.cursor.seed(this.tabId, tab.last_seq);
     this.holdForAttach();
     this.clearConversationView();
     this.initialized = true;
@@ -2793,6 +2794,7 @@ export class ChatSessionStore {
     this.dropPendingPicks();
     this.setResumeDecider(null);
     this.deps.slash.clearSession(this.tabId);
+    this.deps.cursor.forget(this.tabId);
     this.composerAttachments.dispose();
   }
 }

@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { ClaudeControlService } from './claude-control.service';
 import { TauriService } from './tauri.service';
 import { LoggerService } from './logger.service';
+import { ChatEventCursor } from './chat-event-cursor.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import { makeMockLogger } from '../testing/mock-logger';
 import {
@@ -67,8 +68,18 @@ describe('ClaudeControlService', () => {
     }
   }
 
-  function emit(project: string, status: ClaudeSessionInfoState): void {
-    mockTauri.dispatchEvent(CLAUDE_SESSION_INFO_EVENT, { project, status });
+  function emit(
+    project: string,
+    status: ClaudeSessionInfoState,
+    tab_id = 'tab',
+    seq?: number
+  ): void {
+    mockTauri.dispatchEvent(CLAUDE_SESSION_INFO_EVENT, {
+      project,
+      tab_id,
+      status,
+      ...(seq === undefined ? {} : { seq }),
+    });
   }
 
   beforeEach(() => {
@@ -246,5 +257,65 @@ describe('ClaudeControlService', () => {
 
     expect(service.sessionInfoState('acme')).toEqual({ state: 'unavailable' });
     expect(await service.planUsage('acme')).toEqual(USAGE);
+  });
+
+  describe('events the snapshot of a tab already holds', () => {
+    it('drops a session-info event at or below the snapshot number of its tab', async () => {
+      const service = createService();
+      TestBed.inject(ChatEventCursor).seed('tab', 4);
+      await awaitListener();
+
+      emit('acme', { state: 'ready', info: INFO }, 'tab', 4);
+
+      expect(service.sessionInfoState('acme')).toEqual({ state: 'unavailable' });
+    });
+
+    it('applies a session-info event after the snapshot number', async () => {
+      const service = createService();
+      TestBed.inject(ChatEventCursor).seed('tab', 4);
+      await awaitListener();
+
+      emit('acme', { state: 'ready', info: INFO }, 'tab', 5);
+
+      expect(service.sessionInfoState('acme').state).toBe('ready');
+    });
+
+    it('applies a session-info event without a number', async () => {
+      const service = createService();
+      TestBed.inject(ChatEventCursor).seed('tab', 4);
+      await awaitListener();
+
+      emit('acme', { state: 'ready', info: INFO });
+
+      expect(service.sessionInfoState('acme').state).toBe('ready');
+    });
+
+    it('does not apply the cursor of one tab to an event of another', async () => {
+      const service = createService();
+      TestBed.inject(ChatEventCursor).seed('tab', 4);
+      await awaitListener();
+
+      emit('acme', { state: 'ready', info: INFO }, 'other', 2);
+
+      expect(service.sessionInfoState('acme').state).toBe('ready');
+    });
+
+    it('does not count a dropped event as a push that outdates a pull', async () => {
+      let answer: (status: ClaudeSessionInfoState) => void = () => undefined;
+      mockTauri.invokeHandler = (cmd: string) =>
+        cmd === 'get_chat_session_info'
+          ? new Promise((resolve) => (answer = resolve))
+          : Promise.resolve(undefined);
+      const service = createService();
+      TestBed.inject(ChatEventCursor).seed('tab', 4);
+      await awaitListener();
+
+      const pulling = service.refreshSessionInfo('p');
+      emit('p', { state: 'pending' }, 'tab', 3);
+      answer({ state: 'ready', info: INFO });
+      await pulling;
+
+      expect(service.sessionInfoState('p').state).toBe('ready');
+    });
   });
 });

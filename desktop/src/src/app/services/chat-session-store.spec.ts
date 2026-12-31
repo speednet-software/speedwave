@@ -27,6 +27,7 @@ import { TauriService } from './tauri.service';
 import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
 import { LoggerService } from './logger.service';
+import { ChatEventCursor } from './chat-event-cursor.service';
 import { SlashService } from '../chat/slash/slash.service';
 import type { AttachmentBlock, TabSnapshot } from '../models/chat-cards';
 import { makeStagedImage } from '../testing/attachments';
@@ -54,6 +55,7 @@ const APPLIED = { status: 'applied', applied: ['claude'], note: null };
 
 describe('ChatSessionStore', () => {
   let store: ChatSessionStore;
+  let cursor: ChatEventCursor;
   let mockTauri: MockTauriService;
   let mockLogger: ReturnType<typeof makeMockLogger>;
 
@@ -108,6 +110,7 @@ describe('ChatSessionStore', () => {
       ],
     });
 
+    cursor = TestBed.inject(ChatEventCursor);
     const deps: ChatStoreDeps = {
       tauri: mockTauri,
       projectState: TestBed.inject(ProjectStateService),
@@ -117,6 +120,7 @@ describe('ChatSessionStore', () => {
       clipboard: TestBed.inject(Clipboard),
       log: mockLogger,
       slash: TestBed.inject(SlashService),
+      cursor,
       ensureListeners: () => Promise.resolve(),
     };
     store = new ChatSessionStore('test-tab-id', 'test', deps);
@@ -488,6 +492,13 @@ describe('ChatSessionStore', () => {
       expect(JSON.stringify(store.currentBlocksFromState())).toContain('Check more');
     });
 
+    it('seeds the cursor of its tab with the number of the snapshot', async () => {
+      await store.attachRunningTab(runningTab([started], null, null, 6));
+
+      expect(cursor.isStale('test-tab-id', 6)).toBe(true);
+      expect(cursor.isStale('test-tab-id', 7)).toBe(false);
+    });
+
     it('drops a held chunk the snapshot already holds and keeps the later ones', async () => {
       store.holdForAttach();
       store.receiveChunk({ ...text('dup'), seq: 3 });
@@ -655,6 +666,24 @@ describe('ChatSessionStore', () => {
       store.dispose();
 
       expect((store as unknown as { _resumeDecider: unknown })._resumeDecider).toBeNull();
+    });
+
+    it('forgets the cursor of its tab', async () => {
+      await store.attachRunningTab({
+        tab_id: 'test-tab-id',
+        project: 'test',
+        session_id: null,
+        running: true,
+        history_until: null,
+        session_info: { state: 'pending' },
+        turn: { chunks: [], truncated: false, prompt: null, attachments: [] },
+        last_seq: 7,
+      });
+      expect(cursor.isStale('test-tab-id', 7)).toBe(true);
+
+      store.dispose();
+
+      expect(cursor.isStale('test-tab-id', 7)).toBe(false);
     });
 
     it('revokes a staged attachment preview URL and discards its unsent file', async () => {
@@ -8130,6 +8159,7 @@ describe('ChatSessionStore', () => {
         clipboard: TestBed.inject(Clipboard),
         log: mockLogger,
         slash: TestBed.inject(SlashService),
+        cursor,
         ensureListeners: () => Promise.resolve(),
       });
 

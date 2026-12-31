@@ -2,6 +2,8 @@ import { Injectable, inject, signal } from '@angular/core';
 import { TauriService } from './tauri.service';
 import { getChatSessionInfo, getContextUsage, getPlanUsage } from './tauri-commands.generated';
 import { LoggerService } from './logger.service';
+import { ChatEventCursor } from './chat-event-cursor.service';
+import type { EventNumber } from '../models/chat-cards';
 import {
   CLAUDE_SESSION_INFO_EVENT,
   type ClaudeContextUsage,
@@ -21,6 +23,7 @@ const UNAVAILABLE: ClaudeSessionInfoState = { state: 'unavailable' };
 export class ClaudeControlService {
   private readonly tauri = inject(TauriService);
   private readonly log = inject(LoggerService);
+  private readonly cursor = inject(ChatEventCursor);
   private readonly states = signal<ReadonlyMap<string, ClaudeSessionInfoState>>(new Map());
   private readonly pushes = new Map<string, number>();
 
@@ -31,11 +34,15 @@ export class ClaudeControlService {
 
   private async listen(): Promise<void> {
     try {
-      await this.tauri.listen<ClaudeSessionInfoEvent>(CLAUDE_SESSION_INFO_EVENT, (event) => {
-        const { project, status } = event.payload;
-        this.pushes.set(project, this.pushCount(project) + 1);
-        this.apply(project, status);
-      });
+      await this.tauri.listen<ClaudeSessionInfoEvent & EventNumber>(
+        CLAUDE_SESSION_INFO_EVENT,
+        (event) => {
+          const { project, tab_id, status, seq } = event.payload;
+          if (this.cursor.isStale(tab_id, seq)) return;
+          this.pushes.set(project, this.pushCount(project) + 1);
+          this.apply(project, status);
+        }
+      );
     } catch {}
   }
 

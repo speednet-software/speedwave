@@ -1116,6 +1116,105 @@ describe('ChatStateService', () => {
         await vi.waitFor(() => expect(shownText(CARD_A)).toContain('Checking now'));
       });
 
+      describe('events the snapshot already holds', () => {
+        async function attachedAt(seq: number): Promise<void> {
+          answerWith([card(CARD_A, SESSION_A, true)], CARD_A, [
+            liveTab(CARD_A, SESSION_A, { last_seq: seq }),
+          ]);
+          await startApp();
+        }
+
+        function switchFailed(tabId: string, seq?: number): void {
+          mockTauri.dispatchEvent(CLAUDE_MODEL_SWITCH_FAILED_EVENT, {
+            project: 'test',
+            tab_id: tabId,
+            model: 'm',
+            reason: 'model not found',
+            ...(seq === undefined ? {} : { seq }),
+          });
+        }
+
+        function titled(tabId: string, title: string, seq?: number): void {
+          mockTauri.dispatchEvent(CHAT_TITLE_CHANGED_EVENT, {
+            project: 'test',
+            tab_id: tabId,
+            session_id: SESSION_A,
+            title,
+            ...(seq === undefined ? {} : { seq }),
+          });
+        }
+
+        it('drops a model switch failure at or below the snapshot number', async () => {
+          await attachedAt(8);
+
+          switchFailed(CARD_A, 8);
+
+          expect(service.tabs().get(CARD_A)?.modelSelectionError()).toBe('');
+        });
+
+        it('shows a model switch failure after the snapshot number', async () => {
+          await attachedAt(8);
+
+          switchFailed(CARD_A, 9);
+
+          expect(service.tabs().get(CARD_A)?.modelSelectionError()).toBe(
+            modelSwitchRefused('model not found')
+          );
+        });
+
+        it('shows a model switch failure without a number', async () => {
+          await attachedAt(8);
+
+          switchFailed(CARD_A);
+
+          expect(service.tabs().get(CARD_A)?.modelSelectionError()).toBe(
+            modelSwitchRefused('model not found')
+          );
+        });
+
+        it('drops a title change at or below the snapshot number', async () => {
+          await attachedAt(8);
+
+          titled(CARD_A, 'Old title', 7);
+          TestBed.tick();
+
+          expect(service.tabs().get(CARD_A)?.title()).toBeNull();
+          expect(service.lastTitleChange()).toBeNull();
+        });
+
+        it('applies a title change after the snapshot number', async () => {
+          await attachedAt(8);
+
+          titled(CARD_A, 'New title', 9);
+          TestBed.tick();
+
+          expect(service.tabs().get(CARD_A)?.title()).toBe('New title');
+          expect(service.lastTitleChange()?.title).toBe('New title');
+        });
+
+        it('applies a title change without a number', async () => {
+          await attachedAt(8);
+
+          titled(CARD_A, 'Plain title');
+          TestBed.tick();
+
+          expect(service.tabs().get(CARD_A)?.title()).toBe('Plain title');
+        });
+
+        it('does not apply the cursor of one tab to the events of another', async () => {
+          answerWith([card(CARD_A, SESSION_A, true), card(CARD_B, SESSION_B, false)], CARD_A, [
+            liveTab(CARD_A, SESSION_A, { last_seq: 8 }),
+          ]);
+          await startApp();
+
+          switchFailed(CARD_B, 3);
+
+          expect(service.tabs().get(CARD_B)?.modelSelectionError()).toBe(
+            modelSwitchRefused('model not found')
+          );
+        });
+      });
+
       it('drops a chunk the snapshot holds when its event arrives after the attach', async () => {
         answerWith([card(CARD_A, SESSION_A, true)], CARD_A, [
           liveTab(CARD_A, SESSION_A, { last_seq: 8 }),
