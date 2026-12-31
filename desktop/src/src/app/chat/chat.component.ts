@@ -22,7 +22,6 @@ import {
   getProjectMemory,
   listConversations,
   openUrl,
-  setDefaultLlmPair,
 } from '../services/tauri-commands.generated';
 import { ChatStateService } from '../services/chat-state.service';
 import { PlanUsageService } from '../services/plan-usage.service';
@@ -157,7 +156,7 @@ export class ChatComponent implements OnInit, OnDestroy {
   protected readonly pairChangeOpen = signal(false);
   protected readonly pairChangeTitle = signal('');
   protected readonly pairChangeBody = signal('');
-  protected readonly pairChangeError = signal('');
+  protected readonly pairChangeConfirmLabel = signal('');
   private pendingSelection: ChatSelection | null = null;
 
   protected readonly chatPair = computed(() => this.chat.chatPair());
@@ -663,13 +662,15 @@ export class ChatComponent implements OnInit, OnDestroy {
 
   protected onHarnessSelected(slug: string): void {
     const project = this.chat.activeTabProject();
-    const harness = project ? this.pairs.choices(project).find((h) => h.slug === slug) : undefined;
+    const harnesses = project ? this.pairs.choices(project) : [];
+    const harness = harnesses.find((h) => h.slug === slug);
     const first = harness?.models[0];
     if (harness && first) {
+      const current = harnesses.find((h) => h.slug === this.chatPair()?.harness)?.name ?? '';
       this.requestPairChange(
         { harness: slug, model: first.model, configuration_id: first.configuration_id },
         harness.name,
-        `A chat keeps its harness, so ${harness.name} starts a new chat in this tab.`
+        `${runsOn(current)}A chat keeps its harness, so ${harness.name} starts a new chat in this tab.`
       );
     }
   }
@@ -680,17 +681,17 @@ export class ChatComponent implements OnInit, OnDestroy {
       this.requestPairChange(
         { harness: pair.harness, model: choice.model, configuration_id: choice.configuration_id },
         choice.configuration_name,
-        `A chat keeps its configuration, so ${choice.configuration_name} starts a new chat in this tab.`
+        `${runsOn(this.configurationName())}A chat keeps its configuration, so ${choice.configuration_name} starts a new chat in this tab.`
       );
     }
   }
 
   private requestPairChange(selection: ChatSelection, targetName: string, reason: string): void {
     this.pendingSelection = selection;
-    this.pairChangeError.set('');
     if (this.chat.hasConversation()) {
       this.pairChangeTitle.set(`Start a new chat with ${targetName}?`);
       this.pairChangeBody.set(`${reason} This conversation stays in the history.`);
+      this.pairChangeConfirmLabel.set(`New chat with ${targetName}`);
       this.pairChangeOpen.set(true);
       this.cdr.markForCheck();
     } else {
@@ -700,20 +701,10 @@ export class ChatComponent implements OnInit, OnDestroy {
 
   private async applyPairChange(): Promise<void> {
     const selection = this.pendingSelection;
-    const project = this.chat.activeTabProject();
     this.pendingSelection = null;
-    if (!selection || !project) return;
-    try {
-      if (this.chatPair()?.configuration_id !== selection.configuration_id) {
-        await setDefaultLlmPair(this.tauri, { project, pair: selection });
-        await this.projectState.applyChanges(project, null, true);
-      }
+    if (selection) {
       this.chat.chooseSelection(selection);
       await this.resetConversation();
-    } catch (err) {
-      this.log.error(`[chat] pair change failed: ${err instanceof Error ? err.name : 'error'}`);
-      this.pairChangeError.set(err instanceof Error ? err.message : String(err));
-      this.cdr.markForCheck();
     }
   }
 
@@ -833,4 +824,8 @@ export class ChatComponent implements OnInit, OnDestroy {
 
 function withStagedTranscript(text: string, staged: StagedTranscript | null): string {
   return staged ? `${text}\n\n${staged.markdown}` : text;
+}
+
+function runsOn(name: string): string {
+  return name ? `This chat runs on ${name}. ` : '';
 }

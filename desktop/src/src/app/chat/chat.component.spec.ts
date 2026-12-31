@@ -2748,6 +2748,7 @@ describe('ChatComponent', () => {
     ];
     let pair: Record<string, unknown>;
     let calls: Array<{ cmd: string; args?: Record<string, unknown> }>;
+    let refuseStart: (args?: Record<string, unknown>) => string | null;
 
     async function ready(): Promise<void> {
       setProject('test');
@@ -2785,6 +2786,7 @@ describe('ChatComponent', () => {
         configuration: anthropic,
       };
       calls = [];
+      refuseStart = () => null;
       const base = mockTauri.invokeHandler;
       mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
         calls.push({ cmd, args });
@@ -2793,8 +2795,11 @@ describe('ChatComponent', () => {
             return choices;
           case 'get_chat_pair':
             return pair;
-          case 'set_default_llm_pair':
-            return undefined;
+          case 'start_chat': {
+            const refusal = refuseStart(args);
+            if (refusal) throw refusal;
+            return base(cmd, args);
+          }
           default:
             return base(cmd, args);
         }
@@ -2812,8 +2817,27 @@ describe('ChatComponent', () => {
       fixture.detectChanges();
 
       expect(overlayText()).toContain('Start a new chat with Codex?');
+      expect(overlayText()).toContain(
+        'This chat runs on Claude Code. A chat keeps its harness, so Codex starts a new chat in this tab. This conversation stays in the history.'
+      );
+      expect(overlayButton('pair-change-confirm').textContent?.trim()).toBe('New chat with Codex');
       expect(choose).not.toHaveBeenCalled();
       expect(chatState.messages).toHaveLength(1);
+    });
+
+    it('names the configuration the chat runs on when another configuration is picked', async () => {
+      await ready();
+      withConversation();
+
+      composerOf(fixture).pairSelected.emit(choices[0].models[1]);
+      fixture.detectChanges();
+
+      expect(overlayText()).toContain(
+        'This chat runs on Anthropic subscription. A chat keeps its configuration, so Local server starts a new chat in this tab.'
+      );
+      expect(overlayButton('pair-change-confirm').textContent?.trim()).toBe(
+        'New chat with Local server'
+      );
     });
 
     it('starts the new chat on the chosen pair after the confirmation', async () => {
@@ -2867,16 +2891,52 @@ describe('ChatComponent', () => {
       });
     });
 
-    it('applies another configuration of the same harness as the project default before the new chat', async () => {
+    it('starts the tab on another configuration of the same harness and leaves the project default and the stack alone', async () => {
       await ready();
+      const local = { harness: 'claude-code', model: 'qwen', configuration_id: 'local' };
+
       composerOf(fixture).pairSelected.emit(choices[0].models[1]);
       await fixture.whenStable();
 
-      const set = calls.find((c) => c.cmd === 'set_default_llm_pair');
-      expect(set?.args).toEqual({
-        project: 'test',
-        pair: { harness: 'claude-code', model: 'qwen', configuration_id: 'local' },
-      });
+      const started = calls.filter((c) => c.cmd === 'start_chat').at(-1);
+      expect(started?.args).toMatchObject({ project: 'test', model: 'qwen', selection: local });
+      expect(calls.map((c) => c.cmd)).not.toContain('set_default_llm_pair');
+      expect(calls.map((c) => c.cmd)).not.toContain('apply_pending_changes');
+    });
+
+    it('shows a refused pick only in the tab that made it', async () => {
+      await ready();
+      const refusal = "the configuration 'local' sends custom headers and bypasses the LLM proxy";
+      refuseStart = (args) =>
+        (args?.['selection'] as { configuration_id: string } | undefined)?.configuration_id ===
+        'local'
+          ? refusal
+          : null;
+      const first = chatState.activeTabId();
+      await chatState.openTabInCurrentProject();
+      const second = chatState.activeTabId();
+      chatState.activateTab(first);
+      fixture.detectChanges();
+
+      composerOf(fixture).pairSelected.emit(choices[0].models[1]);
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(composerOf(fixture).modelError()).toContain(refusal);
+      const restarted = calls.filter((c) => c.cmd === 'start_chat').at(-1);
+      expect(restarted?.args).not.toHaveProperty('selection');
+
+      chatState.activateTab(second);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(composerOf(fixture).modelError()).toBe('');
+
+      chatState.activateTab(first);
+      fixture.detectChanges();
+
+      expect(composerOf(fixture).modelError()).toContain(refusal);
     });
 
     it('offers the models of the other Claude Code configurations while the experimental harnesses flag is off', async () => {

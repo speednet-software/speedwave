@@ -468,6 +468,7 @@ export class ChatStateService {
   readonly pickedModel: Signal<string> = computed(() => this.activeStore().pickedModel());
 
   readonly chatPair: Signal<ChatPair | null> = computed(() => this.activeStore().chatPair());
+  readonly pairError: Signal<string> = computed(() => this.activeStore().pairError());
 
   /**
    * Pins the pair of the next start of the active tab.

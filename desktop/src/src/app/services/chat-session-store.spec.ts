@@ -503,7 +503,7 @@ describe('ChatSessionStore', () => {
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
 
-      expect(projectState.statusOf('test')).toBe('error');
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('error');
       expect(projectState.error).toContain('chat backend crashed');
       expect(mockLogger.error).toHaveBeenCalledWith(
         expect.stringContaining('Failed to start chat session: Error: chat backend crashed')
@@ -530,7 +530,7 @@ describe('ChatSessionStore', () => {
       pendingStart.reject(new Error('chat backend crashed'));
       await new Promise((r) => setTimeout(r, 0));
 
-      expect(projectState.statusOf('test')).not.toBe('error');
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).not.toBe('error');
       expect(mockLogger.error).not.toHaveBeenCalledWith(
         expect.stringContaining('Failed to start chat session')
       );
@@ -552,7 +552,7 @@ describe('ChatSessionStore', () => {
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
 
-      expect(projectState.statusOf('test')).toBe('auth_required');
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('auth_required');
       expect(mockLogger.error).not.toHaveBeenCalled();
     });
 
@@ -672,6 +672,108 @@ describe('ChatSessionStore', () => {
         model: 'qwen',
         selection,
       });
+    });
+
+    it('goes back to the earlier pair and says why when the start on a picked pair is refused', async () => {
+      const refusal =
+        "an Anthropic subscription and an Anthropic API key share one proxy route, so a session starts on 'key' only while it is the default configuration";
+      const starts: Array<Record<string, unknown> | undefined> = [];
+      const base = handlerWithPin(() => null);
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd !== 'start_chat') return base(cmd);
+        starts.push(args);
+        if (args?.['selection']) throw refusal;
+        return undefined;
+      };
+      setTabModel('claude-haiku-5');
+
+      store.chooseSelection({ harness: 'claude-code', model: null, configuration_id: 'key' });
+      await store.init();
+      await settle();
+
+      expect(store.pairError()).toContain(refusal);
+      expect(starts).toHaveLength(2);
+      expect(starts[1]).toEqual({ project: 'test', tabId: 'test-tab-id', model: 'claude-haiku-5' });
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
+    });
+
+    it('clears the refusal with the next pick', async () => {
+      const base = handlerWithPin(() => null);
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'start_chat' && args?.['selection']) throw 'refused';
+        return base(cmd);
+      };
+      store.chooseSelection({ harness: 'claude-code', model: null, configuration_id: 'key' });
+      await store.init();
+      await settle();
+
+      store.chooseSelection({ harness: 'claude-code', model: 'qwen', configuration_id: 'local' });
+
+      expect(store.pairError()).toBe('');
+    });
+
+    it('returns a tab to the default pair with a message when its configuration was removed', async () => {
+      const selection = { harness: 'claude-code', model: 'qwen', configuration_id: 'local' };
+      const starts: Array<Record<string, unknown> | undefined> = [];
+      let removed = false;
+      const base = handlerWithPin(() => null, 'claude-sonnet-5');
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'list_llm_pairs') {
+          return [{ slug: 'claude-code', name: 'Claude Code', models: [], unavailable: null }];
+        }
+        if (cmd !== 'start_chat') return base(cmd);
+        starts.push(args);
+        if (removed && args?.['selection']) {
+          throw 'this harness, model and configuration cannot be started in the project';
+        }
+        return undefined;
+      };
+      store.chooseSelection(selection);
+      await store.init();
+      await settle();
+      removed = true;
+
+      store.resetForNewConversation();
+      await store.init();
+      await settle();
+
+      expect(store.pairError()).toContain('no longer among the LLM configurations');
+      expect(starts.at(-1)).toEqual({
+        project: 'test',
+        tabId: 'test-tab-id',
+        model: 'claude-sonnet-5',
+      });
+    });
+
+    it('fails the start as before when the pinned pair is still listed', async () => {
+      const selection = { harness: 'claude-code', model: 'qwen', configuration_id: 'local' };
+      let down = false;
+      const base = handlerWithPin(() => null);
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'list_llm_pairs') {
+          return [
+            {
+              slug: 'claude-code',
+              name: 'Claude Code',
+              models: [{ model: 'qwen', configuration_id: 'local', configuration_name: 'Local' }],
+              unavailable: null,
+            },
+          ];
+        }
+        if (cmd === 'start_chat' && down) throw 'container is not running';
+        return base(cmd);
+      };
+      store.chooseSelection(selection);
+      await store.init();
+      await settle();
+      down = true;
+
+      store.resetForNewConversation();
+      await store.init();
+      await settle();
+
+      expect(store.pairError()).toBe('');
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('error');
     });
 
     it('starts on the account default when the picked pair names no model', async () => {
@@ -1331,7 +1433,7 @@ describe('ChatSessionStore', () => {
       );
       await sending;
 
-      expect(projectState.statusOf('test')).toBe('auth_required');
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('auth_required');
       expect(calls.filter((c) => c === 'send_message')).toHaveLength(1);
       expect(store.isStreaming).toBe(false);
     });
@@ -6067,7 +6169,7 @@ describe('ChatSessionStore', () => {
 
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
-      expect(projectState.statusOf('test')).toBe('auth_required');
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('auth_required');
     });
 
     it('routes auth error in sendMessage retry to auth_required', async () => {
@@ -6093,7 +6195,7 @@ describe('ChatSessionStore', () => {
         expect(store.sessionStartInFlightFromState()).toBe(false);
       });
       await store.sendMessage('hello');
-      expect(projectState.statusOf('test')).toBe('auth_required');
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('auth_required');
     });
   });
 
@@ -7795,7 +7897,7 @@ describe('ChatSessionStore', () => {
       await vi.waitFor(() => expect(lastErrorBlock()?.kind).toBe('auth_required'));
 
       expect(invoked).toContain('get_auth_status');
-      expect(projectState.statusOf('test')).toBe('auth_required');
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('auth_required');
       expect(lastErrorBlock()?.content).toBe(
         'Your claude.ai session expired. Sign in again in Settings.'
       );
@@ -7891,7 +7993,7 @@ describe('ChatSessionStore', () => {
       await vi.waitFor(() => expect(invoked).toContain('get_auth_status'));
       await vi.waitFor(() => expect(store.authFailed()).toBe(false));
 
-      expect(projectState.statusOf('test')).toBe('ready');
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
       expect(lastErrorBlock()).toStrictEqual({
         type: 'error',
         content: 'Failed to authenticate: OAuth session expired and could not be refreshed',
@@ -8366,7 +8468,7 @@ describe('ChatSessionStore', () => {
       expect(errorTexts()).toEqual([
         `Could not start a new conversation: ${NEW_CONVERSATION_AUTH}`,
       ]);
-      expect(projectState.statusOf('test')).toBe('auth_required');
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('auth_required');
     });
   });
 

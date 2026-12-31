@@ -15,6 +15,7 @@ import {
   getLlmConfig,
   getModelPin,
   getUsageForResponse,
+  listLlmPairs,
   queueMessage,
   restoreModelPin,
   resumeConversation,
@@ -38,7 +39,12 @@ import { DEFAULT_ALIAS } from './model-picker.service';
 import type { ClaudeContextUsage, ModelSwitchOutcome } from '../models/claude-control';
 import type { ChatSessionEventKind } from '../models/notifications';
 import type { CardState } from '../models/chat-cards';
-import type { ChatPair, ChatSelection, DefaultPair } from '../models/llm-configuration';
+import type {
+  ChatPair,
+  ChatSelection,
+  DefaultPair,
+  HarnessChoice,
+} from '../models/llm-configuration';
 import {
   isBlankOrSlashOnly,
   isControlShaped,
@@ -209,6 +215,13 @@ export const MODEL_SWITCH_UNCONFIRMED =
  */
 export function modelSwitchRefused(harness: string, reason: string): string {
   return `${harness} did not switch the model, so this session keeps its model: ${reason}`;
+}
+
+const PAIR_NO_LONGER_AVAILABLE =
+  'The model this tab was set to is no longer among the LLM configurations of the project, so the tab is back on the default for new chats.';
+
+function pairNotSwitched(reason: string): string {
+  return `The chat was not switched and keeps its earlier model: ${reason}`;
 }
 
 /**
@@ -659,15 +672,21 @@ export class ChatSessionStore {
   readonly launchModel: Signal<string | null> = this._launchModel.asReadonly();
 
   private readonly _selection = signal<ChatSelection | null>(null);
+  private unconfirmedPick: { selection: ChatSelection | null; tabModel: string | null } | null =
+    null;
   private readonly _chatPair = signal<ChatPair | null>(null);
+  private readonly _pairError = signal('');
 
   readonly chatPair: Signal<ChatPair | null> = this._chatPair.asReadonly();
+  readonly pairError: Signal<string> = this._pairError.asReadonly();
 
   /**
    * Pins the pair of the next start of this tab.
    * @param selection - the pair.
    */
   chooseSelection(selection: ChatSelection): void {
+    this.unconfirmedPick ??= { selection: this._selection(), tabModel: this._tabModel() };
+    this._pairError.set('');
     this._selection.set(selection);
     this._tabModel.set(selection.model ?? DEFAULT_ALIAS);
     this._pickedModel.set('');
@@ -696,6 +715,7 @@ export class ChatSessionStore {
    */
   async applyModelSelection(sel: ModelSelectionInput): Promise<void> {
     this._modelSelectionError.set('');
+    this._pairError.set('');
     const project = this.project;
     const isAnthropic = sel.kind === 'anthropic_oauth' || sel.kind === 'anthropic_api_key';
     const clearsPin = isAnthropic && sel.isDefault;
@@ -1444,6 +1464,7 @@ export class ChatSessionStore {
       const gen = this._sessionGeneration;
       this.deps.log.debug(`[chat-state] startChatSession: project=${project}`);
       let outcome: StartOutcome = 'failed';
+      let selectionGivenUp = false;
       try {
         if (this._modelWork.size > 0) await this.modelPicksSettled();
         await startChat(this.deps.tauri, {
@@ -1453,6 +1474,7 @@ export class ChatSessionStore {
           ...this.selectionArg(),
         });
         this.deps.log.debug('[chat-state] startChatSession: success');
+        this.unconfirmedPick = null;
         void this.refreshChatPair();
         outcome = current(gen) && !this._disposed ? 'started' : 'skipped';
       } catch (err) {
@@ -1467,6 +1489,9 @@ export class ChatSessionStore {
             this.deps.projectState.setStatus(project, 'auth_required');
             this.notifyChange();
             outcome = 'auth';
+          } else if (await this.givesUpSelection(project, msg)) {
+            selectionGivenUp = current(gen) && !this._disposed;
+            outcome = 'skipped';
           } else {
             this.deps.log.error(`[chat-state] Failed to start chat session: ${msg}`);
             this.deps.projectState.failStart(
@@ -1481,7 +1506,8 @@ export class ChatSessionStore {
           this.startingSession = false;
         }
       }
-      if (outcome === 'started') this.releaseForReadySession();
+      if (selectionGivenUp) outcome = await this.startChatSession();
+      else if (outcome === 'started') this.releaseForReadySession();
       else if (outcome !== 'skipped') {
         this.dropPendingPicks();
         this.returnStartSlot();
@@ -1494,6 +1520,47 @@ export class ChatSessionStore {
   private selectionArg(): { selection?: ChatSelection } {
     const selection = this._selection();
     return selection ? { selection } : {};
+  }
+
+  private async givesUpSelection(project: string, refusal: string): Promise<boolean> {
+    const selection = this._selection();
+    const pick = this.unconfirmedPick;
+    let givenUp = false;
+    if (pick) {
+      this.unconfirmedPick = null;
+      this._selection.set(pick.selection);
+      this._tabModel.set(pick.tabModel);
+      this._pairError.set(pairNotSwitched(withoutSessionKeptMarker(refusal)));
+      givenUp = true;
+    } else if (selection && !(await this.canStillStart(project, selection))) {
+      this._selection.set(null);
+      this._tabModel.set(null);
+      this._pairError.set(PAIR_NO_LONGER_AVAILABLE);
+      givenUp = true;
+    }
+    if (givenUp) this._pickedModel.set('');
+    return givenUp;
+  }
+
+  private async canStillStart(project: string, selection: ChatSelection): Promise<boolean> {
+    let listed = true;
+    try {
+      const harnesses = await listLlmPairs<HarnessChoice[]>(this.deps.tauri, { project });
+      listed = harnesses.some(
+        (harness) =>
+          harness.slug === selection.harness &&
+          harness.models.some(
+            (choice) =>
+              choice.configuration_id === selection.configuration_id &&
+              (selection.model === null || choice.model === selection.model)
+          )
+      );
+    } catch (err) {
+      this.deps.log.warn(
+        `[chat-state] listLlmPairs failed: ${err instanceof Error ? err.name : 'error'}`
+      );
+    }
+    return listed;
   }
 
   private async replaceConversation(): Promise<void> {
@@ -2575,6 +2642,7 @@ export class ChatSessionStore {
         await this.deps.projectState.retryAuth(this.project);
       } else {
         outcome = 'failed';
+        if (project) await this.givesUpSelection(project, msg);
         if (wasEnded && !sessionKept) this._sessionEnded.set(true);
         this.reportError(`Failed to resume session: ${withoutSessionKeptMarker(msg)}`);
       }
