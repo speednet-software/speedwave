@@ -1,6 +1,9 @@
+use crate::compose::SessionSwitch;
+use crate::config::LlmConfig;
 use crate::defaults::ANTHROPIC_MODELS;
 use crate::feature_flags::Feature;
-use crate::harness::HarnessPlugin;
+use crate::harness::{HarnessPlugin, Interactive};
+use crate::runtime::LockedRuntime;
 use crate::settings::{self, LlmSettings, ProjectSettings};
 use speedwave_llm_config::{
     Configuration, DefaultPair, EnabledHarnesses, HarnessChoice, Pair, Pairs, ResolveError,
@@ -23,10 +26,14 @@ pub enum SelectionError {
     NotAvailable,
     /// The request needs a default pair and the project has none.
     NoDefault,
-    /// The project does not run on the configuration.
-    NotApplied {
+    /// The harness is known and cannot start a session.
+    HarnessCannotStart(String),
+    /// The running project cannot serve a session on the configuration.
+    NotServed {
         /// Id of the configuration asked for.
         configuration: String,
+        /// Why the project cannot serve it.
+        reason: String,
     },
     /// The settings cannot be read or written.
     Settings(String),
@@ -37,13 +44,11 @@ impl std::fmt::Display for SelectionError {
         match self {
             Self::Resolve(error) => write!(f, "{error}"),
             Self::NotAvailable => f.write_str(NOT_AVAILABLE),
-            Self::NoDefault => {
-                f.write_str("the project has no default pair that can be started")
+            Self::NoDefault => f.write_str("the project has no default pair that can be started"),
+            Self::HarnessCannotStart(harness) => {
+                f.write_str(&crate::harness::cannot_start_sessions(harness))
             }
-            Self::NotApplied { configuration } => write!(
-                f,
-                "the configuration '{configuration}' is not the one the project runs on; a session starts only on the configuration of the default pair"
-            ),
+            Self::NotServed { reason, .. } => f.write_str(reason),
             Self::Settings(message) => f.write_str(message),
         }
     }
@@ -57,6 +62,37 @@ pub struct InteractiveLaunch {
     pub plugin: &'static HarnessPlugin,
     /// Flags that select the model.
     pub flags: Vec<String>,
+    switch: Option<SessionSwitch>,
+}
+
+impl InteractiveLaunch {
+    /// The session in the harness terminal: `project_flags` of the default configuration, or the flags and environment of the configuration asked for once, then `extra`.
+    pub fn interactive(&self, project_flags: &[String], extra: &[String]) -> Interactive {
+        let base = self
+            .switch
+            .as_ref()
+            .map_or(project_flags, |switch| switch.flags.as_slice());
+        let flags: Vec<String> = base
+            .iter()
+            .chain(&self.flags)
+            .chain(extra)
+            .cloned()
+            .collect();
+        match &self.switch {
+            Some(switch) => Interactive::session_on(self.plugin, &switch.env, &flags),
+            None => Interactive::session(self.plugin, &flags),
+        }
+    }
+
+    /// True when the configuration of the session needs no harness login, or the harness is signed in.
+    pub fn check_signed_in(&self, runtime: &LockedRuntime, project: &str) -> anyhow::Result<bool> {
+        match &self.switch {
+            None => crate::harness::check_signed_in(self.plugin, runtime, project, |_, _| Ok(())),
+            Some(switch) => {
+                crate::harness::check_signed_in_on(self.plugin, runtime, project, switch)
+            }
+        }
+    }
 }
 
 /// Every pair the project can start.
@@ -177,8 +213,20 @@ fn interactive_launch_in(
             model,
         )?),
     };
-    let configurations = configurations_of(&restricted_settings_in(data_dir, project)?);
-    launch_of(selection, default.as_ref(), &configurations)
+    match selection {
+        None => Ok(InteractiveLaunch {
+            plugin: crate::harness::claude_code(),
+            flags: Vec::new(),
+            switch: None,
+        }),
+        Some(selection) => {
+            let applied = crate::config::resolve_project_config_in(data_dir, project)
+                .map_err(|e| SelectionError::Settings(format!("{e:#}")))?
+                .0
+                .llm;
+            launch_of(&selection, default.as_ref(), &applied)
+        }
+    }
 }
 
 /// The listed pair the default names.
@@ -249,40 +297,46 @@ fn requested_selection_in(
 }
 
 fn refusal_of(error: ResolveError, experimental: bool) -> SelectionError {
-    SelectionError::Resolve(
-        error.naming_the_flag(&crate::harness::registered_descriptions(), experimental),
-    )
+    match error.naming_the_flag(&crate::harness::registered_descriptions(), experimental) {
+        ResolveError::HarnessUnavailable(harness) => SelectionError::HarnessCannotStart(harness),
+        named => SelectionError::Resolve(named),
+    }
 }
 
 fn launch_of(
-    selection: Option<DefaultPair>,
+    selection: &DefaultPair,
     default: Option<&DefaultPair>,
-    configurations: &[Configuration],
+    applied: &LlmConfig,
 ) -> Result<InteractiveLaunch, SelectionError> {
-    match selection {
-        None => Ok(InteractiveLaunch {
-            plugin: crate::harness::claude_code(),
-            flags: Vec::new(),
-        }),
-        Some(selection) => {
-            let applied = default
-                .filter(|pair| pair.configuration_id == selection.configuration_id)
-                .ok_or_else(|| SelectionError::NotApplied {
-                    configuration: selection.configuration_id.clone(),
-                })?;
-            let plugin = crate::harness::registered_plugin(&selection.harness)
-                .ok_or(SelectionError::NotAvailable)?;
-            let kind = configurations
-                .iter()
-                .find(|c| c.id == selection.configuration_id)
-                .map(|c| c.kind)
-                .ok_or(SelectionError::NotAvailable)?;
-            Ok(InteractiveLaunch {
-                plugin,
-                flags: model_flags(selection.model_to_pass(kind, applied)),
-            })
-        }
-    }
+    let plugin = crate::harness::registered_plugin(&selection.harness)
+        .ok_or_else(|| SelectionError::HarnessCannotStart(selection.harness.clone()))?;
+    let switch = crate::compose::session_switch(
+        applied,
+        &selection.configuration_id,
+        selection.model.as_deref(),
+    )
+    .map_err(|refusal| SelectionError::NotServed {
+        configuration: selection.configuration_id.clone(),
+        reason: refusal.to_string(),
+    })?;
+    let anthropic = match &switch {
+        Some(switch) => switch.entry.kind.is_anthropic(),
+        None => applied
+            .active_provider()
+            .is_some_and(|entry| entry.kind.is_anthropic()),
+    };
+    let rendered = default
+        .filter(|pair| switch.is_none() && pair.configuration_id == selection.configuration_id)
+        .and_then(|pair| pair.model.as_deref());
+    let model = selection
+        .model
+        .as_deref()
+        .filter(|model| anthropic || (switch.is_none() && rendered != Some(model)));
+    Ok(InteractiveLaunch {
+        plugin,
+        flags: model_flags(model),
+        switch,
+    })
 }
 
 fn model_flags(model: Option<&str>) -> Vec<String> {
@@ -454,10 +508,10 @@ mod tests {
 
         let error = resolve_selection_in(dir.path(), "acme", "codex", "gpt-5.5").unwrap_err();
 
-        assert!(matches!(
-            error,
-            SelectionError::Resolve(ResolveError::HarnessUnavailable(_))
-        ));
+        assert_eq!(
+            error.to_string(),
+            "the harness 'codex' cannot start sessions yet; only Claude Code does"
+        );
     }
 
     #[test]
@@ -705,22 +759,116 @@ mod tests {
         assert!(started(dir.path(), None, Some("vendor/x")).flags.is_empty());
     }
 
+    fn exec_argv(launch: &InteractiveLaunch, project_flags: &[String]) -> Vec<String> {
+        let (runtime, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
+        launch
+            .interactive(project_flags, &["--resume-flag".to_string()])
+            .run(&runtime, "acme_claude")
+            .unwrap();
+        let calls = handles.exec_calls.lock().unwrap();
+        calls[0].argv.clone()
+    }
+
     #[test]
-    fn a_configuration_other_than_the_one_the_project_runs_on_is_refused() {
+    fn a_model_of_another_configuration_starts_once_on_it_and_leaves_the_default_pair() {
         let dir = tempfile::tempdir().unwrap();
         migrated_project(dir.path());
+        let before = default_pair_in(dir.path(), "acme").unwrap();
+        let project_flags = vec!["--project-only".to_string()];
 
-        let error = interactive_launch_in(dir.path(), "acme", None, Some("vendor/x"))
+        let launch = started(dir.path(), None, Some("vendor/x@openrouter"));
+        let argv = exec_argv(&launch, &project_flags);
+
+        let command = argv
+            .iter()
+            .position(|arg| arg == "/usr/local/bin/claude")
+            .unwrap();
+        let env = &argv[2..command];
+        for set in [
+            "ANTHROPIC_BASE_URL=http://proxy:4000",
+            "ANTHROPIC_MODEL=openrouter/vendor/x",
+            "ANTHROPIC_AUTH_TOKEN=sk-no-key-required",
+        ] {
+            assert!(env.iter().any(|arg| arg == set), "{set} missing: {env:?}");
+        }
+        let cleared = env.iter().position(|arg| arg == "env").unwrap();
+        assert!(env[cleared..].contains(&"ANTHROPIC_API_KEY".to_string()));
+        let mut flags: Vec<String> = crate::defaults::DEFAULT_FLAGS
+            .iter()
+            .map(|flag| flag.to_string())
+            .collect();
+        flags.push("--resume-flag".to_string());
+        assert_eq!(argv[command + 1..], flags);
+        assert!(launch.flags.is_empty());
+        assert_eq!(default_pair_in(dir.path(), "acme").unwrap(), before);
+    }
+
+    #[test]
+    fn the_subscription_starts_once_from_a_routed_default_with_its_model_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        set_default_selection_in(dir.path(), "acme", "claude-code", "vendor/x").unwrap();
+        let first = first_anthropic_model();
+
+        let launch = started(dir.path(), None, Some(&format!("{first}@anthropic")));
+        let argv = exec_argv(&launch, &[]);
+
+        assert_eq!(launch.flags, ["--model".to_string(), first.to_string()]);
+        let cleared = argv.iter().position(|arg| arg == "env").unwrap();
+        for key in ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL"] {
+            assert!(argv[cleared..].contains(&key.to_string()), "{argv:?}");
+        }
+        assert!(argv[..cleared]
+            .iter()
+            .all(|arg| !arg.starts_with("ANTHROPIC_AUTH_TOKEN=")));
+        assert_eq!(
+            default_pair_in(dir.path(), "acme")
+                .unwrap()
+                .unwrap()
+                .configuration_id,
+            "openrouter"
+        );
+    }
+
+    #[test]
+    fn a_start_on_the_default_configuration_keeps_the_project_flags_and_sets_no_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        let project_flags = vec!["--project-only".to_string()];
+
+        let argv = exec_argv(&started(dir.path(), None, None), &project_flags);
+
+        assert_eq!(
+            argv[2..],
+            ["/usr/local/bin/claude", "--project-only", "--resume-flag"]
+        );
+    }
+
+    #[test]
+    fn an_anthropic_api_key_does_not_start_once_beside_a_subscription_default() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        settings::update_in(dir.path(), "acme", |s| {
+            let mut view = s.llm_view().unwrap();
+            view.providers.push(entry(
+                "anthropic-key",
+                LlmProviderKind::AnthropicApiKey,
+                None,
+            ));
+            s.set_llm_view(&view);
+        })
+        .unwrap();
+        let model = format!("{}@anthropic-key", first_anthropic_model());
+
+        let error = interactive_launch_in(dir.path(), "acme", None, Some(&model))
             .map(|_| ())
             .unwrap_err();
 
         assert!(
-            matches!(&error, SelectionError::NotApplied { configuration } if configuration == "openrouter"),
+            matches!(&error, SelectionError::NotServed { configuration, .. } if configuration == "anthropic-key"),
             "{error:?}"
         );
-        assert!(error
-            .to_string()
-            .contains("only on the configuration of the default pair"));
+        assert!(error.to_string().contains("share one proxy route"));
     }
 
     #[test]
@@ -767,7 +915,7 @@ mod tests {
         ));
         assert!(matches!(
             harness,
-            Err(SelectionError::Resolve(ResolveError::HarnessUnavailable(_)))
+            Err(SelectionError::HarnessCannotStart(slug)) if slug == "codex"
         ));
     }
 

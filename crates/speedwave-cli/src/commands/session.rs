@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
-use speedwave_runtime::api::harness::{self, HarnessPlugin, Interactive};
+use speedwave_runtime::api::harness::Interactive;
 use speedwave_runtime::api::llm_selection;
 use speedwave_runtime::api::oauth_refresh::{self, RefreshOutcome};
 use speedwave_runtime::api::resources;
@@ -132,12 +132,13 @@ pub(super) fn run(
         }
     });
 
-    require_sign_in(launch.plugin, &project.name, &runtime)?;
+    sign_in_verdict(
+        launch.check_signed_in(&runtime, &project.name),
+        &launch.plugin.manifest().name,
+        &project.name,
+    )?;
 
-    let mut flags = started.flags.clone();
-    flags.extend(launch.flags);
-    flags.extend(resume_argv(request.resume));
-    let interactive = Interactive::session(launch.plugin, &flags);
+    let interactive = launch.interactive(&started.flags, &resume_argv(request.resume));
     reconnect_warnings.hold();
     let terminal = cli_logger::hand_over_terminal();
     let exit_result = run_exec(
@@ -219,15 +220,6 @@ fn resume_hint(cli: &str, project: &str, session_id: Option<&str>) -> String {
             format!("Run `{cli} --project {project}` and type /resume to continue a conversation")
         }
     }
-}
-
-fn require_sign_in(
-    plugin: &HarnessPlugin,
-    project: &str,
-    runtime: &LockedRuntime,
-) -> anyhow::Result<()> {
-    let probed = harness::check_signed_in(plugin, runtime, project, |_, _| Ok(()));
-    sign_in_verdict(probed, &plugin.manifest().name, project)
 }
 
 fn sign_in_verdict(
@@ -394,6 +386,7 @@ fn reconnect_warning(project: &str, service: &str) -> String {
 )]
 mod tests {
     use super::*;
+    use speedwave_runtime::api::harness;
 
     #[test]
     fn a_signed_in_harness_starts_the_session() {

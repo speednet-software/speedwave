@@ -41,10 +41,12 @@ pub(super) fn refused(error: SelectionError, project: &str) -> anyhow::Error {
         SelectionError::NoDefault => Some(
             "Set one with: speedwave default set <harness> <model>".to_string(),
         ),
-        SelectionError::NotApplied { configuration } => Some(format!(
+        SelectionError::NotServed { configuration, .. } => Some(format!(
             "Make a pair of it the default with: speedwave default set <harness> <model>@{configuration}, then run: speedwave apply --project {project}"
         )),
-        SelectionError::Resolve(_) | SelectionError::NotAvailable => {
+        SelectionError::Resolve(_)
+        | SelectionError::NotAvailable
+        | SelectionError::HarnessCannotStart(_) => {
             Some(format!("List the pairs with: {LIST_COMMAND}"))
         }
     };
@@ -198,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_request_is_a_usage_error_that_says_what_to_do_next() {
+    fn a_refused_request_says_what_to_do_next() {
         let cases = [
             (
                 SelectionError::Resolve(ResolveError::HarnessBehindFlag("codex".into())),
@@ -206,8 +208,9 @@ mod tests {
             ),
             (SelectionError::NoDefault, "speedwave default set <harness> <model>"),
             (
-                SelectionError::NotApplied {
+                SelectionError::NotServed {
                     configuration: "openrouter".into(),
+                    reason: "the project serves only the default configuration".into(),
                 },
                 "speedwave default set <harness> <model>@openrouter, then run: speedwave apply --project acme",
             ),
@@ -220,7 +223,6 @@ mod tests {
             let text = refusal.to_string();
             assert!(text.starts_with(&shown), "{text}");
             assert!(text.contains(hint), "{text}");
-            assert_eq!(exit_code(&refusal), 2, "{text}");
         }
     }
 

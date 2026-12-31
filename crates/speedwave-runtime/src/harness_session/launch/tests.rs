@@ -28,6 +28,7 @@ fn inputs() -> LaunchInputs {
         model_picker: None,
         effort_pin: Some("high".to_string()),
         rendered_model: None,
+        session_env: None,
     }
 }
 
@@ -201,24 +202,94 @@ fn a_selected_model_launches_the_session_unless_the_tab_chose_another() {
 
 #[test]
 fn a_selection_of_another_harness_is_refused() {
-    let mut selecting = request();
-    selecting.selection = Some(selection("codex", None, "chatgpt"));
+    let applied = crate::compose::session_env_test_support::project("anthropic");
+    let pinned = selection("codex", None, "chatgpt");
 
-    let Err(error) = assemble(&selecting, inputs()) else {
+    let Err(error) = served_by(&applied, Vec::new(), Some(&pinned)) else {
         panic!("refused");
     };
 
-    assert!(error.to_string().contains("cannot start sessions yet"));
+    assert_eq!(
+        error,
+        "the harness 'codex' cannot start sessions yet; only Claude Code does"
+    );
 }
 
 #[test]
-fn a_selection_of_a_configuration_the_project_has_not_applied_is_refused() {
-    let mut selecting = request();
-    selecting.selection = Some(selection("claude-code", None, "openrouter"));
+fn a_tab_pinned_to_another_configuration_starts_on_it_without_the_project_flags() {
+    let applied = crate::compose::session_env_test_support::project("anthropic");
+    let pinned = selection("claude-code", Some("qwen3"), "local");
+    let project_flags = vec!["--project-only".to_string()];
 
-    let Err(error) = assemble(&selecting, inputs()) else {
+    let served = served_by(&applied, project_flags, Some(&pinned)).expect("served");
+
+    assert_eq!(served.provider.kind, LlmProviderKind::Local);
+    assert_eq!(served.provider.entry_id, "local");
+    assert_eq!(served.provider.entry_model.as_deref(), Some("qwen3"));
+    assert_eq!(
+        served.flags,
+        crate::config::session_flags(Some(LlmProviderKind::Local))
+    );
+    let env = served.session_env.expect("an environment").exec_argv();
+    assert!(
+        env.contains(&"ANTHROPIC_MODEL=local/qwen3".to_string()),
+        "{env:?}"
+    );
+    assert!(
+        env.contains(&"ANTHROPIC_BASE_URL=http://proxy:4000".to_string()),
+        "{env:?}"
+    );
+}
+
+#[test]
+fn a_tab_pinned_to_a_routed_configuration_launches_without_a_model_argument_or_impose() {
+    let applied = crate::compose::session_env_test_support::project("anthropic");
+    let mut selecting = request();
+    selecting.selection = Some(selection("claude-code", Some("vendor/x"), "openrouter"));
+    let served = served_by(&applied, Vec::new(), selecting.selection.as_ref()).expect("served");
+    let mut pinned = inputs();
+    pinned.provider = served.provider;
+    pinned.flags = served.flags;
+    pinned.session_env = served.session_env;
+
+    let plan = assemble(&selecting, pinned).expect("a plan");
+
+    assert!(plan.session_env.is_some());
+    assert!(plan.spawn_impose.is_none());
+    assert_eq!(plan.provider.kind, LlmProviderKind::OpenRouter);
+    let start = start_of(plan);
+    assert_eq!(start["model"], serde_json::Value::Null);
+    assert_eq!(start.get("launch_args"), None);
+}
+
+#[test]
+fn a_tab_on_the_default_configuration_keeps_the_project_flags_and_the_container_environment() {
+    let applied = crate::compose::session_env_test_support::project("anthropic");
+    let pinned = selection("claude-code", Some("opus"), "anthropic");
+    let project_flags = vec!["--project-only".to_string()];
+
+    let chosen = served_by(&applied, project_flags.clone(), Some(&pinned)).expect("served");
+    let unpinned = served_by(&applied, project_flags.clone(), None).expect("served");
+
+    for served in [chosen, unpinned] {
+        assert!(served.session_env.is_none());
+        assert_eq!(served.flags, project_flags);
+        assert_eq!(served.provider.entry_id, "anthropic");
+    }
+}
+
+#[test]
+fn a_tab_pinned_to_a_configuration_the_stack_cannot_serve_is_refused_with_the_reason() {
+    let mut applied = crate::compose::session_env_test_support::project("anthropic");
+    applied.proxy_enabled = Some(false);
+    let pinned = selection("claude-code", Some("vendor/x"), "openrouter");
+
+    let Err(error) = served_by(&applied, Vec::new(), Some(&pinned)) else {
         panic!("refused");
     };
 
-    assert!(error.to_string().contains("apply"));
+    assert!(
+        error.contains("only on the default configuration"),
+        "{error}"
+    );
 }

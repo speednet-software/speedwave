@@ -2,6 +2,8 @@ use speedwave_llm_config::AccessClass;
 
 use super::HarnessPlugin;
 
+use crate::compose::SessionSwitch;
+
 use crate::config::{self, LlmProviderKind};
 
 use crate::runtime::LockedRuntime;
@@ -26,14 +28,39 @@ pub fn check_signed_in(
     Ok(signed_in)
 }
 
+pub(crate) fn check_signed_in_on(
+    plugin: &HarnessPlugin,
+    runtime: &LockedRuntime,
+    project: &str,
+    switch: &SessionSwitch,
+) -> anyhow::Result<bool> {
+    let mut signed_in = true;
+    if signs_in_to(plugin) && switch.entry.kind == LlmProviderKind::AnthropicOauth {
+        let container = crate::runtime::project_claude_container_name(project);
+        signed_in = probe(plugin, runtime, &container, &switch.env.exec_argv())?;
+    } else {
+        log::info!("the configuration needs no harness login, skipping the sign-in probe");
+    }
+    Ok(signed_in)
+}
+
 /// Asks the harness in `container` whether it is signed in.
 pub fn probe_signed_in(
     plugin: &HarnessPlugin,
     runtime: &LockedRuntime,
     container: &str,
 ) -> anyhow::Result<bool> {
+    probe(plugin, runtime, container, &[])
+}
+
+fn probe(
+    plugin: &HarnessPlugin,
+    runtime: &LockedRuntime,
+    container: &str,
+    session_env: &[String],
+) -> anyhow::Result<bool> {
     log::info!("checking the harness sign-in in container {container}");
-    let argv = probe_argv(plugin);
+    let argv = probe_argv(plugin, session_env);
     let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
     let mut cmd = runtime.container_exec_piped(container, &argv_refs)?;
     let output = crate::binary::run_with_timeout_capture(
@@ -56,14 +83,17 @@ fn project_needs_login(plugin: &HarnessPlugin, project: &str) -> anyhow::Result<
 
 /// True when the active provider of the project is signed in to inside `plugin`'s harness.
 pub fn needs_login(plugin: &HarnessPlugin, settings: &ProjectSettings) -> bool {
+    signs_in_to(plugin) && active_provider_is_subscription(settings)
+}
+
+fn signs_in_to(plugin: &HarnessPlugin) -> bool {
     plugin
         .manifest()
         .model_access
         .contains(&AccessClass::ProducerSubscription)
-        && active_provider_is_subscription(settings)
 }
 
-fn probe_argv(plugin: &HarnessPlugin) -> Vec<String> {
+fn probe_argv(plugin: &HarnessPlugin, session_env: &[String]) -> Vec<String> {
     let probe = &plugin.manifest().auth_probe;
     let offline = crate::consts::CLAUDE_OFFLINE_HTTPS_PROXY;
     let mut argv = vec![crate::consts::SPEEDWAVE_EXEC_WRAPPER.to_string()];
@@ -79,6 +109,7 @@ fn probe_argv(plugin: &HarnessPlugin) -> Vec<String> {
         "no_proxy=".to_string(),
         "NO_PROXY=".to_string(),
     ]);
+    argv.extend(session_env.iter().cloned());
     argv.extend(probe.command.iter().cloned());
     argv
 }

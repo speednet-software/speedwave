@@ -1,4 +1,5 @@
 use super::HarnessPlugin;
+use crate::compose::SessionEnv;
 use crate::runtime::LockedRuntime;
 use std::process::ExitStatus;
 
@@ -14,6 +15,13 @@ impl Interactive {
     /// The interactive session of `plugin`, started from the manifest command with `flags`.
     pub fn session(plugin: &HarnessPlugin, flags: &[String]) -> Self {
         let mut command = plugin.manifest().interactive.command.clone();
+        command.extend(flags.iter().cloned());
+        Self::stamped(plugin, command)
+    }
+
+    pub(crate) fn session_on(plugin: &HarnessPlugin, env: &SessionEnv, flags: &[String]) -> Self {
+        let mut command = env.exec_argv();
+        command.extend(plugin.manifest().interactive.command.iter().cloned());
         command.extend(flags.iter().cloned());
         Self::stamped(plugin, command)
     }
@@ -116,6 +124,27 @@ mod tests {
                 "value".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn a_session_on_another_configuration_sets_its_environment_before_the_command() {
+        let applied = crate::compose::session_env_test_support::project("anthropic");
+        let switch = crate::compose::session_switch(&applied, "openrouter", None)
+            .unwrap()
+            .unwrap();
+        let interactive =
+            Interactive::session_on(claude_code(), &switch.env, &["--flag".to_string()]);
+
+        let argv = executed(&interactive);
+
+        let env = switch.env.exec_argv();
+        assert_eq!(
+            argv[1],
+            format!("{SESSION_INSTANCE_ENV}={}", interactive.instance_id)
+        );
+        assert_eq!(argv[2..2 + env.len()], env);
+        assert_eq!(argv[2 + env.len()..], ["/usr/local/bin/claude", "--flag"]);
+        assert!(argv.contains(&"ANTHROPIC_MODEL=openrouter/vendor/x".to_string()));
     }
 
     #[test]

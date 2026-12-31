@@ -1851,18 +1851,7 @@ fn resolve_from(
         llm.restrict_to_anthropic();
     }
 
-    let mut flags: Vec<String> = defaults::DEFAULT_FLAGS
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    if llm
-        .active_provider()
-        .is_some_and(|e| e.kind == LlmProviderKind::Local)
-    {
-        flags.push("--exclude-dynamic-system-prompt-sections".to_string());
-        flags.push("--append-system-prompt".to_string());
-        flags.push(crate::prompts::local_llm_skills_nudge().to_string());
-    }
+    let flags = session_flags(llm.active_provider().map(|entry| entry.kind));
 
     let telemetry = resolved_tel.unwrap_or_else(|_| ResolvedTelemetry::disabled());
 
@@ -1922,6 +1911,19 @@ fn resolve_from(
         responses_configurations,
     };
     Ok((claude, integrations))
+}
+
+pub(crate) fn session_flags(kind: Option<LlmProviderKind>) -> Vec<String> {
+    let mut flags: Vec<String> = defaults::DEFAULT_FLAGS
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if kind == Some(LlmProviderKind::Local) {
+        flags.push("--exclude-dynamic-system-prompt-sections".to_string());
+        flags.push("--append-system-prompt".to_string());
+        flags.push(crate::prompts::local_llm_skills_nudge().to_string());
+    }
+    flags
 }
 
 fn organization_telemetry_fault(

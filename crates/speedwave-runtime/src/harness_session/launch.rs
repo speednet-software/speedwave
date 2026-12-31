@@ -1,6 +1,7 @@
 use super::session::{Resume, SessionRequest};
 use super::OpenError;
-use crate::config::{self, LlmProviderKind};
+use crate::compose::SessionEnv;
+use crate::config::{self, LlmConfig, LlmProviderKind};
 use crate::defaults::{DEFAULT_FLAGS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS};
 use crate::harness::claude_code;
 use speedwave_claude_code_adapter::CONTAINER_PROJECT_DIR;
@@ -10,8 +11,6 @@ use speedwave_llm_config::DefaultPair;
 const MAX_MESSAGE_ID_LEN: usize = 128;
 
 const COMPOSE_MODEL_ENV: &str = "ANTHROPIC_MODEL";
-
-const CLAUDE_CODE_SLUG: &str = "claude-code";
 
 pub(super) struct Provider {
     pub(super) kind: LlmProviderKind,
@@ -26,35 +25,34 @@ pub(super) struct LaunchInputs {
     model_picker: Option<serde_json::Value>,
     effort_pin: Option<String>,
     rendered_model: Option<String>,
+    session_env: Option<SessionEnv>,
 }
 
 pub(super) struct Plan {
     pub(super) start: CoreMessage,
     pub(super) provider: Provider,
     pub(super) spawn_impose: Option<String>,
+    pub(super) session_env: Option<SessionEnv>,
 }
 
-pub(super) fn read_inputs(project: &str) -> Result<LaunchInputs, OpenError> {
+struct Served {
+    provider: Provider,
+    flags: Vec<String>,
+    session_env: Option<SessionEnv>,
+}
+
+pub(super) fn read_inputs(request: &SessionRequest) -> Result<LaunchInputs, OpenError> {
     let refused = |e: &dyn std::fmt::Display| OpenError::Refused(e.to_string());
+    let project = request.project.as_str();
     let data_dir = crate::consts::data_dir();
     let effort_pin = crate::settings::load(project)
         .map_err(|e| refused(&e))?
         .settings
         .effort_pin;
     let resolved = config::resolve_claude_config(project).map_err(|e| refused(&e))?;
-    let provider = match resolved.llm.active_provider() {
-        Some(entry) => Provider {
-            kind: entry.kind,
-            entry_id: entry.id.clone(),
-            entry_model: entry.model.clone(),
-        },
-        None => Provider {
-            kind: LlmProviderKind::AnthropicOauth,
-            entry_id: config::ANTHROPIC_PROVIDER_ID.to_string(),
-            entry_model: None,
-        },
-    };
-    let rendered_model = if provider.kind.is_anthropic() {
+    let served = served_by(&resolved.llm, resolved.flags, request.selection.as_ref())
+        .map_err(|e| refused(&e))?;
+    let rendered_model = if served.session_env.is_some() || served.provider.kind.is_anthropic() {
         None
     } else {
         crate::compose::rendered_service_env_in(
@@ -65,12 +63,13 @@ pub(super) fn read_inputs(project: &str) -> Result<LaunchInputs, OpenError> {
         )
     };
     Ok(LaunchInputs {
-        flags: resolved.flags,
-        provider,
+        flags: served.flags,
+        provider: served.provider,
         model_pin: crate::claude_settings::get_model_pin(data_dir, project),
         model_picker: crate::claude_settings::get_model_picker(data_dir, project),
         effort_pin,
         rendered_model,
+        session_env: served.session_env,
     })
 }
 
@@ -81,9 +80,6 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
         if let Some(message) = &resume.at_message {
             validate_message_id(message).map_err(refused)?;
         }
-    }
-    if let Some(selection) = &request.selection {
-        check_selection(selection, &inputs.provider).map_err(refused)?;
     }
     let model_override = request.model_override.as_deref().or(request
         .selection
@@ -139,23 +135,61 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
         start,
         provider: inputs.provider,
         spawn_impose,
+        session_env: inputs.session_env,
     })
 }
 
-fn check_selection(selection: &DefaultPair, provider: &Provider) -> Result<(), String> {
-    if selection.harness != CLAUDE_CODE_SLUG {
-        return Err(format!(
-            "the harness '{}' cannot start sessions yet",
-            selection.harness
-        ));
+fn served_by(
+    applied: &LlmConfig,
+    project_flags: Vec<String>,
+    selection: Option<&DefaultPair>,
+) -> Result<Served, String> {
+    let claude_code = claude_code().manifest().slug.as_str();
+    if let Some(other) = selection.filter(|selection| selection.harness != claude_code) {
+        return Err(crate::harness::cannot_start_sessions(&other.harness));
     }
-    if selection.configuration_id != provider.entry_id {
-        return Err(format!(
-            "the configuration '{}' is not the one applied to the project; apply the change first",
-            selection.configuration_id
-        ));
+    let switch = selection
+        .map(|selection| {
+            crate::compose::session_switch(
+                applied,
+                &selection.configuration_id,
+                selection.model.as_deref(),
+            )
+        })
+        .transpose()
+        .map_err(|refusal| refusal.to_string())?
+        .flatten();
+    Ok(match switch {
+        Some(switch) => Served {
+            provider: Provider {
+                kind: switch.entry.kind,
+                entry_id: switch.entry.id,
+                entry_model: switch.entry.model,
+            },
+            flags: switch.flags,
+            session_env: Some(switch.env),
+        },
+        None => Served {
+            provider: applied_provider(applied),
+            flags: project_flags,
+            session_env: None,
+        },
+    })
+}
+
+fn applied_provider(applied: &LlmConfig) -> Provider {
+    match applied.active_provider() {
+        Some(entry) => Provider {
+            kind: entry.kind,
+            entry_id: entry.id.clone(),
+            entry_model: entry.model.clone(),
+        },
+        None => Provider {
+            kind: LlmProviderKind::AnthropicOauth,
+            entry_id: config::ANTHROPIC_PROVIDER_ID.to_string(),
+            entry_model: None,
+        },
     }
-    Ok(())
 }
 
 fn without_default_flags(flags: Vec<String>) -> Vec<String> {

@@ -110,6 +110,13 @@ pub(crate) fn subscription_owner<'a>(
         .find(|plugin| plugin.manifest().slug == owner && plugin.grants_subscription_route())
 }
 
+pub(crate) fn cannot_start_sessions(slug: &str) -> String {
+    format!(
+        "the harness '{slug}' cannot start sessions yet; only {} does",
+        claude_code().manifest().name
+    )
+}
+
 pub(crate) fn registered_plugin(slug: &str) -> Option<&'static HarnessPlugin> {
     registered_plugins()
         .into_iter()

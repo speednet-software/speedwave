@@ -17,6 +17,13 @@ pub(super) fn anthropic_provider_active(llm: &LlmConfig) -> bool {
         .is_some_and(|entry| entry.kind.is_anthropic())
 }
 
+pub(super) fn anthropic_route_kind(llm: &LlmConfig) -> LlmProviderKind {
+    match llm.active_provider().map(|entry| entry.kind) {
+        Some(LlmProviderKind::AnthropicApiKey) => LlmProviderKind::AnthropicApiKey,
+        _ => LlmProviderKind::AnthropicOauth,
+    }
+}
+
 pub(super) fn anthropic_api_key_in(
     data_dir: &Path,
     project: &str,
@@ -63,7 +70,7 @@ fn ensure_llm_selected(llm: &LlmConfig) -> anyhow::Result<()> {
     }
 }
 
-enum LlmRoute {
+pub(super) enum LlmRoute {
     NoProvider,
     Proxy,
     Direct,
@@ -71,7 +78,7 @@ enum LlmRoute {
 
 const NO_PROVIDER_MODEL: &str = "none/none";
 
-fn llm_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
+pub(super) fn llm_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
     if llm.is_unconfigured() {
         Ok(LlmRoute::NoProvider)
     } else {
@@ -155,7 +162,7 @@ fn no_provider_llm_env() -> ClaudeLlmEnv {
     }
 }
 
-fn proxy_llm_env(llm: &LlmConfig) -> anyhow::Result<ClaudeLlmEnv> {
+pub(super) fn proxy_llm_env(llm: &LlmConfig) -> anyhow::Result<ClaudeLlmEnv> {
     let entry = llm
         .active_provider()
         .ok_or_else(|| anyhow::anyhow!("proxy path requires an active provider"))?;

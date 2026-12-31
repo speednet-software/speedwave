@@ -6,6 +6,7 @@ use super::control::{
 };
 
 use super::launch::{assemble, read_inputs, validate_session_id, Plan, Provider};
+use crate::compose::SessionEnv;
 
 use super::picker::{parse_session_info, SessionInfo};
 
@@ -203,7 +204,7 @@ pub fn open(
     runtime: &crate::runtime::LockedRuntime,
     request: SessionRequest,
 ) -> Result<(HarnessSession, SessionEvents), OpenError> {
-    let plan = assemble(&request, read_inputs(&request.project)?)?;
+    let plan = assemble(&request, read_inputs(&request)?)?;
     launch(runtime, request, plan, Timeouts::default(), reap_in_engine)
 }
 
@@ -220,7 +221,11 @@ fn launch(
         instance: request.instance.clone(),
         reap,
     };
-    let transport = spawn(runtime, &reaping, false)?;
+    let transport = spawn(
+        runtime,
+        &reaping,
+        &AdapterExec::Session(plan.session_env.as_ref()),
+    )?;
     connect(transport, plan, timeouts, request.log, Some(reaping))
 }
 
@@ -247,7 +252,7 @@ fn list_with(
         instance: InstanceSlot::default(),
         reap,
     };
-    let transport = spawn(runtime, &reaping, true).map_err(|e| unavailable(&e))?;
+    let transport = spawn(runtime, &reaping, &AdapterExec::Listing).map_err(|e| unavailable(&e))?;
     list_over(transport, Timeouts::default(), Some(reaping), refresh)
 }
 
@@ -425,10 +430,37 @@ fn spawn_stderr_drain(stderr: Box<dyn Read + Send>, mut log: Option<SessionLog>)
     })
 }
 
+enum AdapterExec<'a> {
+    Listing,
+    Session(Option<&'a SessionEnv>),
+}
+
+impl AdapterExec<'_> {
+    fn argv(&self, instance_id: &str) -> Vec<String> {
+        let mut argv = match self {
+            Self::Listing => crate::session::listing_env_argv(instance_id),
+            Self::Session(env) => {
+                let mut argv = crate::session::instance_env_argv(instance_id);
+                argv.extend(env.iter().flat_map(|env| env.exec_argv()));
+                argv
+            }
+        };
+        argv.extend(
+            crate::harness::claude_code()
+                .manifest()
+                .adapter
+                .command
+                .iter()
+                .cloned(),
+        );
+        argv
+    }
+}
+
 fn spawn(
     runtime: &crate::runtime::LockedRuntime,
     reaping: &Reaping,
-    listing_only: bool,
+    adapter: &AdapterExec<'_>,
 ) -> Result<Transport, OpenError> {
     let spawn_error = |e: &dyn std::fmt::Display| OpenError::Spawn(e.to_string());
     if let Some(old) = reaping.instance.take() {
@@ -438,19 +470,7 @@ fn spawn(
     }
     crate::session::reap_unconfirmed(runtime, &reaping.container).map_err(|e| spawn_error(&e))?;
     let instance_id = crate::session::new_instance_id();
-    let mut argv = if listing_only {
-        crate::session::listing_env_argv(&instance_id)
-    } else {
-        crate::session::instance_env_argv(&instance_id)
-    };
-    argv.extend(
-        crate::harness::claude_code()
-            .manifest()
-            .adapter
-            .command
-            .iter()
-            .cloned(),
-    );
+    let argv = adapter.argv(&instance_id);
     let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
     let mut command = runtime
         .container_exec_piped(&reaping.container, &argv_refs)

@@ -157,15 +157,6 @@ impl ResolveError {
     }
 }
 
-impl DefaultPair {
-    /// The model a session of this pair names explicitly on `kind`, given the pair `applied` to the project.
-    pub fn model_to_pass(&self, kind: Kind, applied: &DefaultPair) -> Option<&str> {
-        self.model
-            .as_deref()
-            .filter(|model| kind.is_anthropic() || applied.model.as_deref() != Some(model))
-    }
-}
-
 /// Every pair a project can start, for the enabled harnesses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pairs {
@@ -766,50 +757,6 @@ mod tests {
         assert!(ResolveError::HarnessBehindFlag("codex".to_string())
             .to_string()
             .contains("experimental_harnesses"));
-    }
-
-    fn pair_of(model: Option<&str>) -> DefaultPair {
-        DefaultPair {
-            harness: "claude-code".to_string(),
-            model: model.map(str::to_string),
-            configuration_id: "any".to_string(),
-        }
-    }
-
-    #[test]
-    fn an_anthropic_pair_always_passes_its_model_because_the_stack_carries_none() {
-        let applied = pair_of(Some("opus"));
-
-        assert_eq!(
-            pair_of(Some("opus")).model_to_pass(Kind::AnthropicSubscription, &applied),
-            Some("opus")
-        );
-        assert_eq!(
-            pair_of(Some("sonnet")).model_to_pass(Kind::AnthropicApiKey, &applied),
-            Some("sonnet")
-        );
-    }
-
-    #[test]
-    fn a_routed_pair_passes_its_model_only_when_the_stack_runs_another() {
-        let applied = pair_of(Some("vendor/x"));
-
-        assert_eq!(
-            pair_of(Some("vendor/x")).model_to_pass(Kind::OpenRouter, &applied),
-            None
-        );
-        assert_eq!(
-            pair_of(Some("vendor/y")).model_to_pass(Kind::OpenRouter, &applied),
-            Some("vendor/y")
-        );
-    }
-
-    #[test]
-    fn a_pair_without_a_model_passes_none() {
-        assert_eq!(
-            pair_of(None).model_to_pass(Kind::AnthropicSubscription, &pair_of(None)),
-            None
-        );
     }
 
     #[test]

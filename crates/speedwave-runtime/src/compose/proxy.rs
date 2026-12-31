@@ -335,10 +335,7 @@ fn harness_routes(
 ) -> Vec<RenderRoute> {
     let mut routes = Vec::new();
 
-    let anthropic_kind = match llm.active_provider().map(|p| p.kind) {
-        Some(LlmProviderKind::AnthropicApiKey) => LlmProviderKind::AnthropicApiKey.wire_str(),
-        _ => LlmProviderKind::AnthropicOauth.wire_str(),
-    };
+    let anthropic_kind = super::llm::anthropic_route_kind(llm).wire_str();
 
     if harness.grants_subscription_route() {
         routes.push(RenderRoute {

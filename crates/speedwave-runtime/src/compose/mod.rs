@@ -22,6 +22,7 @@ mod quoting;
 pub(crate) mod secret_payload;
 pub(crate) mod secret_slots;
 mod security_check;
+mod session_env;
 mod tokens;
 mod workers;
 
@@ -46,6 +47,9 @@ pub use addressing::{pin_addressing_computer, pin_direct_addressing, pin_mirrore
 pub use browser::{browser_endpoint_bearer, browser_url_state};
 
 pub(crate) use quoting::harden_env_scalar_quoting;
+#[cfg(test)]
+pub(crate) use session_env::test_support as session_env_test_support;
+pub(crate) use session_env::{session_switch, SessionEnv, SessionSwitch};
 
 pub use security_check::{SecurityCheck, SecurityExpectedPaths, SecurityRule, SecurityViolation};
 

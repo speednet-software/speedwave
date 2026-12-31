@@ -81,6 +81,7 @@ fn plan() -> Plan {
         },
         provider: provider(LlmProviderKind::AnthropicOauth),
         spawn_impose: None,
+        session_env: None,
     }
 }
 
@@ -1072,4 +1073,24 @@ fn the_short_lived_adapter_that_lists_commands_is_marked_so_the_session_count_sk
     let call = calls.last().expect("the adapter was started");
     assert!(call.argv[1].starts_with("SPW_SESSION_INSTANCE_ID="));
     assert_eq!(call.argv[2], "SPW_SESSION_DISCOVERY=1");
+}
+
+#[test]
+fn a_tab_on_another_configuration_starts_its_adapter_under_the_environment_of_that_configuration() {
+    let applied = crate::compose::session_env_test_support::project("anthropic");
+    let switch = crate::compose::session_switch(&applied, "openrouter", None)
+        .expect("served")
+        .expect("a switch");
+    let env = switch.env.exec_argv();
+
+    let pinned = AdapterExec::Session(Some(&switch.env)).argv("abc");
+    let default = AdapterExec::Session(None).argv("abc");
+
+    let marker = crate::session::instance_env_argv("abc");
+    let adapter = &crate::harness::claude_code().manifest().adapter.command;
+    assert_eq!(pinned[..marker.len()], marker);
+    assert_eq!(pinned[marker.len()..marker.len() + env.len()], env);
+    assert_eq!(&pinned[marker.len() + env.len()..], adapter.as_slice());
+    assert!(pinned.contains(&"ANTHROPIC_MODEL=openrouter/vendor/x".to_string()));
+    assert_eq!(default, [marker, adapter.clone()].concat());
 }
