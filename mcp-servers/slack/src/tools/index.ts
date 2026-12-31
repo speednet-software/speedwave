@@ -1,6 +1,6 @@
 /** Central registry for all Slack tools (domain-tools pattern). */
 
-import { ToolDefinition, withDeclaredParams } from '@speedwave/mcp-shared';
+import { ToolDefinition, withDeclaredParams, type GetClient } from '@speedwave/mcp-shared';
 import { SlackClients } from '../client.js';
 
 export { withValidation, ToolResult } from './validation.js';
@@ -13,14 +13,14 @@ import { createUserTools } from './user-tools.js';
 
 /**
  * Creates complete tool definitions array for Slack MCP server.
- * @param clients - Slack client instances; `_tokensStatus === 'missing'` means unconfigured.
+ * @param getClient - Returns the Slack client container for one call.
  */
-export function createToolDefinitions(clients: SlackClients): ToolDefinition[] {
+export function createToolDefinitions(getClient: GetClient<SlackClients>): ToolDefinition[] {
   return [
-    ...createChannelTools(clients),
-    ...createDmTools(clients),
-    ...createFileTools(clients),
-    ...createScheduledTools(clients),
-    ...createUserTools(clients),
+    ...createChannelTools(getClient),
+    ...createDmTools(getClient),
+    ...createFileTools(getClient),
+    ...createScheduledTools(getClient),
+    ...createUserTools(getClient),
   ].map(({ tool, handler }) => ({ tool, handler: withDeclaredParams(tool, handler) }));
 }

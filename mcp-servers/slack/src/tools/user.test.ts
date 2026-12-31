@@ -3,6 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 import { withSetupGuidance, RefreshLock } from '@speedwave/mcp-shared';
 import {
   handleGetUsers,
@@ -32,16 +33,6 @@ vi.mock('../user-directory.js', () => ({
 import * as client from '../client.js';
 import { searchUsers } from '../user-directory.js';
 
-/** Helper: clients object representing "tokens missing" — replaces null. */
-function unconfiguredClients(): SlackClients {
-  return {
-    user: {} as any,
-    tokenState: { accessToken: '' },
-    lock: new RefreshLock(),
-    _tokensStatus: 'missing',
-  };
-}
-
 describe('user-tools', () => {
   let mockClients: SlackClients;
 
@@ -51,7 +42,6 @@ describe('user-tools', () => {
       user: {} as any,
       tokenState: { accessToken: '' },
       lock: new RefreshLock(),
-      _tokensStatus: 'present',
     };
   });
 
@@ -255,7 +245,6 @@ describe('user-tools', () => {
         user: {} as never,
         tokenState: { accessToken: 'xoxp-test' },
         lock: new RefreshLock(),
-        _tokensStatus: 'present',
       };
     });
 
@@ -322,12 +311,12 @@ describe('user-tools', () => {
 
 describe('createUserTools (null clients — not configured)', () => {
   it('returns all three tool definitions when clients are null', () => {
-    const tools = createUserTools(unconfiguredClients());
+    const tools = createUserTools(unconfiguredClient);
     expect(tools.map((t) => t.tool.name)).toEqual(['getUsers', 'findUsers', 'getCurrentUser']);
   });
 
   it('findUsers handler returns NOT_CONFIGURED error when clients are null', async () => {
-    const tools = createUserTools(unconfiguredClients());
+    const tools = createUserTools(unconfiguredClient);
     const result = await tools[1].handler({ query: 'pawel' });
 
     expect(result.isError).toBe(true);
@@ -336,7 +325,7 @@ describe('createUserTools (null clients — not configured)', () => {
   });
 
   it('getUsers handler returns NOT_CONFIGURED error when clients are null', async () => {
-    const tools = createUserTools(unconfiguredClients());
+    const tools = createUserTools(unconfiguredClient);
     const getUsersHandler = tools[0].handler;
 
     const result = await getUsersHandler({ email: 'alice@example.com' });
@@ -348,7 +337,7 @@ describe('createUserTools (null clients — not configured)', () => {
   });
 
   it('getCurrentUser handler returns NOT_CONFIGURED error when clients are null', async () => {
-    const tools = createUserTools(unconfiguredClients());
+    const tools = createUserTools(unconfiguredClient);
     const getCurrentUserHandler = tools[2].handler;
 
     const result = await getCurrentUserHandler({});
@@ -368,7 +357,6 @@ describe('createUserTools (with clients — configured path)', () => {
       user: {} as any,
       tokenState: { accessToken: '' },
       lock: new RefreshLock(),
-      _tokensStatus: 'present',
     };
   });
 
@@ -383,7 +371,7 @@ describe('createUserTools (with clients — configured path)', () => {
     };
     vi.mocked(client.getUsers).mockResolvedValue(mockUser);
 
-    const tools = createUserTools(mockClients);
+    const tools = createUserTools(clientOf(mockClients));
     const getUsersHandler = tools[0].handler;
 
     const result = await getUsersHandler({ email: 'alice@example.com' });
@@ -397,7 +385,7 @@ describe('createUserTools (with clients — configured path)', () => {
     const me = { id: 'U1234567890', name: 'alice', team_id: 'T1' };
     vi.mocked(client.getCurrentUser).mockResolvedValue(me);
 
-    const tools = createUserTools(mockClients);
+    const tools = createUserTools(clientOf(mockClients));
     const getCurrentUserHandler = tools[2].handler;
 
     const result = await getCurrentUserHandler({});

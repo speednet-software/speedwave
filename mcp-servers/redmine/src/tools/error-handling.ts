@@ -1,8 +1,28 @@
 /** Shared Redmine tool-handler wrappers: error formatting and target-project resolution. */
 
-import { errorResult, teachingErrorResult, type ToolsCallResult } from '@speedwave/mcp-shared';
+import {
+  errorResult,
+  teachingErrorResult,
+  withClientGetter,
+  type GetClient,
+  type ToolsCallResult,
+} from '@speedwave/mcp-shared';
 import { RedmineClient, type ErrorContext } from '../client.js';
 import { TOOL_NAMES } from '../tool-names.js';
+
+/**
+ * Wrap a Redmine tool handler.
+ * @param getClient - Returns the current Redmine client.
+ * @param handler - Tool handler function.
+ */
+export function withClient<T>(
+  getClient: GetClient<RedmineClient>,
+  handler: (client: RedmineClient, params: T) => Promise<ToolsCallResult>
+): (params: T) => Promise<ToolsCallResult> {
+  return withClientGetter(getClient, handler, {
+    formatError: (error) => RedmineClient.formatError(error),
+  });
+}
 
 /**
  * Run a handler against the target project.

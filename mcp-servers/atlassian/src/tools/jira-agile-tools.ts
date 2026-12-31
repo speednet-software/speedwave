@@ -12,8 +12,9 @@ import {
   META_KEYS,
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
-import { AtlassianClient } from '../client.js';
+import type { AtlassianClient } from '../client.js';
 import { createJiraAgileClient, MOVE_ISSUES_MAX } from '../domains/jira-agile.js';
 import {
   boardConfigurationSchema,
@@ -22,7 +23,7 @@ import {
   sprintSchema,
   sprintsSchema,
 } from './jira-schemas.js';
-import { listResult, unconfiguredDefinitions, withValidation } from './validation.js';
+import { listResult, withDomain } from './validation.js';
 
 const listBoardsTool: Tool = {
   name: 'listBoards',
@@ -206,24 +207,15 @@ const moveIssuesToSprintTool: Tool = {
 
 /**
  * Build the Jira Agile tool definitions.
- * @param client - The Atlassian client (`null` when not configured).
+ * @param getClient - Returns the current Atlassian client.
  */
-export function createJiraAgileTools(client: AtlassianClient | null): ToolDefinition[] {
-  const tools = [
-    listBoardsTool,
-    getBoardTool,
-    getBoardConfigurationTool,
-    listSprintsTool,
-    getSprintTool,
-    moveIssuesToSprintTool,
-  ];
-  if (!client) return unconfiguredDefinitions(tools);
-  const agile = createJiraAgileClient(client);
+export function createJiraAgileTools(getClient: GetClient<AtlassianClient>): ToolDefinition[] {
+  const withAgile = withDomain(getClient, createJiraAgileClient);
 
   const definitions: ToolDefinition[] = [
     {
       tool: listBoardsTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withAgile(async (agile, params) => {
         const { name, project, max_results } = params as {
           name?: string;
           project?: string;
@@ -237,21 +229,21 @@ export function createJiraAgileTools(client: AtlassianClient | null): ToolDefini
     },
     {
       tool: getBoardTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withAgile(async (agile, params) => {
         const { board_id } = params as { board_id: number };
         return jsonResult({ board: await agile.getBoard(board_id) });
       }),
     },
     {
       tool: getBoardConfigurationTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withAgile(async (agile, params) => {
         const { board_id } = params as { board_id: number };
         return jsonResult({ configuration: await agile.getBoardConfiguration(board_id) });
       }),
     },
     {
       tool: listSprintsTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withAgile(async (agile, params) => {
         const { board_id, state, max_results } = params as {
           board_id: number;
           state?: 'active' | 'future' | 'closed';
@@ -265,14 +257,14 @@ export function createJiraAgileTools(client: AtlassianClient | null): ToolDefini
     },
     {
       tool: getSprintTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withAgile(async (agile, params) => {
         const { sprint_id } = params as { sprint_id: number };
         return jsonResult({ sprint: await agile.getSprint(sprint_id) });
       }),
     },
     {
       tool: moveIssuesToSprintTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withAgile(async (agile, params) => {
         const { sprint_id, issues } = params as { sprint_id: number; issues: string[] };
         if (issues.length === 0) {
           return teachingErrorResult({

@@ -1,14 +1,9 @@
-/**
- * Shared tool-handler wrappers, SSOT for the two `withValidation` families duplicated across six
- * workers: Family A ({@link withResultValidation}) and Family B ({@link withClientValidation}).
- */
-
 import type { Tool, ToolHandler, ToolsCallResult } from './types.js';
 import { errorResult } from './server.js';
-import { notConfiguredMessage } from './errors.js';
+import { NotConfiguredError, type GetClient } from './client-getter.js';
 import { missingParamResult, teachingErrorResult } from './teaching-errors.js';
 
-/** Standardized result returned by Family-A tool handlers. */
+/** Result of a tool handler. */
 export interface ToolResult {
   /** Whether the tool execution succeeded. */
   success: boolean;
@@ -103,38 +98,35 @@ export function withResultValidation<T>(
   };
 }
 
-/** Options for {@link withClientValidation}. */
-export interface ClientValidationOptions {
-  /** Display name used in the "not configured" message (e.g. `GitLab`). */
-  serviceName: string;
-  /** Map a thrown error to a user-facing string (e.g. `Client.formatError`). */
+interface ClientGetterErrorOptions {
   formatError: (error: unknown) => string;
-  /** Optional hook for an error that is not a recognised API error; return value ignored. */
   onUnexpectedError?: (error: unknown) => void;
 }
 
 /**
- * Wrap a tool handler that requires a non-null client: short-circuits to a "not configured"
- * {@link errorResult} when absent, and turns a thrown error into a sanitized one via `formatError`.
- * @param client - The client, or `null` when the service is unconfigured.
- * @param handler - Handler invoked only when `client` is non-null.
- * @param opts - Service name, error formatter, optional unexpected-error hook.
+ * Wrap a tool handler that needs a client.
+ * @param getClient - Returns the current client.
+ * @param handler - Tool handler function.
+ * @param opts - Error handling options.
  */
-export function withClientValidation<C, T>(
-  client: C | null,
+export function withClientGetter<C, T>(
+  getClient: GetClient<C>,
   handler: (client: C, params: T) => Promise<ToolsCallResult>,
-  opts: ClientValidationOptions
+  opts: ClientGetterErrorOptions
 ): (params: T) => Promise<ToolsCallResult> {
   return async (params: T) => {
-    if (!client) {
-      return errorResult(notConfiguredMessage(opts.serviceName));
-    }
+    let result: ToolsCallResult;
     try {
-      return await handler(client, params);
+      result = await handler(await getClient(), params);
     } catch (error) {
-      opts.onUnexpectedError?.(error);
-      return errorResult(opts.formatError(error));
+      if (error instanceof NotConfiguredError) {
+        result = errorResult(error.message);
+      } else {
+        opts.onUnexpectedError?.(error);
+        result = errorResult(opts.formatError(error));
+      }
     }
+    return result;
   };
 }
 

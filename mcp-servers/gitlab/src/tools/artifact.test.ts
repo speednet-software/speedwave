@@ -1,8 +1,12 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage } from '@speedwave/mcp-shared';
 import { createArtifactTools } from './artifact-tools.js';
-import { expectNotFoundTeachingError, expectPermissionTeachingError } from './test-helpers.js';
-import type { GitLabClient } from '../client.js';
+import {
+  expectNotFoundTeachingError,
+  expectPermissionTeachingError,
+  clientOf,
+  unconfiguredClient,
+} from './test-helpers.js';
 
 type MockClient = {
   listArtifacts: Mock;
@@ -40,7 +44,7 @@ describe('artifact-tools', () => {
 
       mockClient.listArtifacts.mockResolvedValue({ artifacts: mockArtifacts, truncated: false });
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listArtifacts')?.handler;
 
       const result = await handler!({ project_id: 'my-project', pipeline_id: 456 });
@@ -71,7 +75,7 @@ describe('artifact-tools', () => {
 
       mockClient.listArtifacts.mockResolvedValue({ artifacts: mockArtifacts, truncated: false });
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listArtifacts')?.handler;
 
       const result = await handler!({ project_id: 789, pipeline_id: 101 });
@@ -94,7 +98,7 @@ describe('artifact-tools', () => {
     it('handles empty artifacts list', async () => {
       mockClient.listArtifacts.mockResolvedValue({ artifacts: [], truncated: false });
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listArtifacts')?.handler;
 
       const result = await handler!({ project_id: 'my-project', pipeline_id: 456 });
@@ -112,7 +116,7 @@ describe('artifact-tools', () => {
     it('surfaces truncated: true when the pipeline has more than 100 jobs', async () => {
       mockClient.listArtifacts.mockResolvedValue({ artifacts: [], truncated: true });
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listArtifacts')?.handler;
 
       const result = await handler!({ project_id: 'my-project', pipeline_id: 456 });
@@ -130,7 +134,7 @@ describe('artifact-tools', () => {
     it('handles API errors gracefully', async () => {
       mockClient.listArtifacts.mockRejectedValue(new Error('404 not found'));
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listArtifacts')?.handler;
 
       const result = await handler!({ project_id: 'my-project', pipeline_id: 999 });
@@ -141,7 +145,7 @@ describe('artifact-tools', () => {
     it('handles permission errors', async () => {
       mockClient.listArtifacts.mockRejectedValue(new Error('403 Forbidden'));
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listArtifacts')?.handler;
 
       const result = await handler!({ project_id: 'private-project', pipeline_id: 456 });
@@ -152,7 +156,7 @@ describe('artifact-tools', () => {
     it('accepts a numeric-string pipeline_id', async () => {
       mockClient.listArtifacts.mockResolvedValue({ artifacts: [], truncated: false });
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listArtifacts')?.handler;
 
       await handler!({ project_id: 'my-project', pipeline_id: '456' });
@@ -161,7 +165,7 @@ describe('artifact-tools', () => {
     });
 
     it('returns a teaching error for a non-numeric pipeline_id without calling the client', async () => {
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listArtifacts')?.handler;
 
       const result = await handler!({ project_id: 'my-project', pipeline_id: 'bad' });
@@ -171,7 +175,7 @@ describe('artifact-tools', () => {
     });
 
     it('describes the real per-job-grouped output shape and points at the correct pipeline_id source', () => {
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listArtifacts')?.tool;
 
       expect(tool?.description).toContain('listPipelineIds');
@@ -198,7 +202,7 @@ describe('artifact-tools', () => {
 
       mockClient.downloadArtifact.mockResolvedValue(mockArtifact);
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'downloadArtifact')?.handler;
 
       const result = await handler!({ project_id: 'my-project', job_id: 123 });
@@ -223,7 +227,7 @@ describe('artifact-tools', () => {
 
       mockClient.downloadArtifact.mockResolvedValue(mockArtifact);
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'downloadArtifact')?.handler;
 
       const result = await handler!({ project_id: 789, job_id: 456 });
@@ -246,7 +250,7 @@ describe('artifact-tools', () => {
         filename: 'job-789-log.txt',
       });
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'downloadArtifact')?.handler;
 
       await handler!({ project_id: 'my-project', job_id: 789, tail_lines: 50 });
@@ -263,7 +267,7 @@ describe('artifact-tools', () => {
 
       mockClient.downloadArtifact.mockResolvedValue(mockArtifact);
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'downloadArtifact')?.handler;
 
       const result = await handler!({ project_id: 'my-project', job_id: 789 });
@@ -281,7 +285,7 @@ describe('artifact-tools', () => {
     it('handles download errors gracefully', async () => {
       mockClient.downloadArtifact.mockRejectedValue(new Error('404 not found'));
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'downloadArtifact')?.handler;
 
       const result = await handler!({ project_id: 'my-project', job_id: 999 });
@@ -296,7 +300,7 @@ describe('artifact-tools', () => {
         filename: 'job-42-log.txt',
       });
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'downloadArtifact')?.handler;
 
       await handler!({ project_id: 'my-project', job_id: '#42' });
@@ -305,7 +309,7 @@ describe('artifact-tools', () => {
     });
 
     it('returns a teaching error and skips the client call for an invalid job_id', async () => {
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'downloadArtifact')?.handler;
 
       const result = await handler!({ project_id: 'my-project', job_id: 'abc' });
@@ -315,7 +319,7 @@ describe('artifact-tools', () => {
     });
 
     it('describes accurately that this fetches a job log, not the CI artifact bundle', () => {
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'downloadArtifact')?.tool;
 
       expect(tool?.description).toContain('job');
@@ -332,7 +336,7 @@ describe('artifact-tools', () => {
     it('handles non-existent job', async () => {
       mockClient.downloadArtifact.mockRejectedValue(new Error('404 Job Not Found'));
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'downloadArtifact')?.handler;
 
       const result = await handler!({ project_id: 'my-project', job_id: 9999 });
@@ -345,7 +349,7 @@ describe('artifact-tools', () => {
     it('deletes artifacts successfully', async () => {
       mockClient.deleteArtifacts.mockResolvedValue(undefined);
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteArtifacts')?.handler;
 
       const result = await handler!({ project_id: 'my-project', job_id: 123 });
@@ -364,7 +368,7 @@ describe('artifact-tools', () => {
     it('deletes artifacts with numeric project_id', async () => {
       mockClient.deleteArtifacts.mockResolvedValue(undefined);
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteArtifacts')?.handler;
 
       const result = await handler!({ project_id: 789, job_id: 456 });
@@ -383,7 +387,7 @@ describe('artifact-tools', () => {
     it('handles deletion errors gracefully', async () => {
       mockClient.deleteArtifacts.mockRejectedValue(new Error('Cannot delete artifacts'));
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteArtifacts')?.handler;
 
       const result = await handler!({ project_id: 'my-project', job_id: 123 });
@@ -397,7 +401,7 @@ describe('artifact-tools', () => {
     it('handles permission errors', async () => {
       mockClient.deleteArtifacts.mockRejectedValue(new Error('403 Forbidden'));
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteArtifacts')?.handler;
 
       const result = await handler!({ project_id: 'my-project', job_id: 123 });
@@ -408,7 +412,7 @@ describe('artifact-tools', () => {
     it('handles non-existent job', async () => {
       mockClient.deleteArtifacts.mockRejectedValue(new Error('404 Job Not Found'));
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteArtifacts')?.handler;
 
       const result = await handler!({ project_id: 'my-project', job_id: 9999 });
@@ -419,7 +423,7 @@ describe('artifact-tools', () => {
     it('accepts a numeric-string job_id', async () => {
       mockClient.deleteArtifacts.mockResolvedValue(undefined);
 
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteArtifacts')?.handler;
 
       await handler!({ project_id: 'my-project', job_id: '123' });
@@ -428,7 +432,7 @@ describe('artifact-tools', () => {
     });
 
     it('returns a teaching error for a non-numeric job_id without calling the client', async () => {
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteArtifacts')?.handler;
 
       const result = await handler!({ project_id: 'my-project', job_id: 'oops' });
@@ -438,7 +442,7 @@ describe('artifact-tools', () => {
     });
 
     it('describes that erase removes the job log too, not just artifacts', () => {
-      const tools = createArtifactTools(mockClient as unknown as GitLabClient);
+      const tools = createArtifactTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'deleteArtifacts')?.tool;
 
       expect(tool?.description).toContain('job log');
@@ -447,7 +451,7 @@ describe('artifact-tools', () => {
 
   describe('unconfigured client', () => {
     it('returns error for all tools when client is null', async () => {
-      const tools = createArtifactTools(null);
+      const tools = createArtifactTools(unconfiguredClient);
 
       expect(tools).toHaveLength(3);
 
@@ -466,7 +470,7 @@ describe('artifact-tools', () => {
     });
 
     it('returns error for list_artifacts when client is null', async () => {
-      const tools = createArtifactTools(null);
+      const tools = createArtifactTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'listArtifacts')?.handler;
 
       const result = await handler!({ project_id: 'test', pipeline_id: 1 });
@@ -483,7 +487,7 @@ describe('artifact-tools', () => {
     });
 
     it('returns error for download_artifact when client is null', async () => {
-      const tools = createArtifactTools(null);
+      const tools = createArtifactTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'downloadArtifact')?.handler;
 
       const result = await handler!({ project_id: 'test', job_id: 1 });
@@ -500,7 +504,7 @@ describe('artifact-tools', () => {
     });
 
     it('returns error for delete_artifacts when client is null', async () => {
-      const tools = createArtifactTools(null);
+      const tools = createArtifactTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'deleteArtifacts')?.handler;
 
       const result = await handler!({ project_id: 'test', job_id: 1 });

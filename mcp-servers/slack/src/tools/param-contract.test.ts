@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -82,7 +83,6 @@ function presentClients(api: ReturnType<typeof slackApi>): SlackClients {
     user: { token: 'xoxe.test', ...api } as unknown as WebClient,
     tokenState: { accessToken: 'xoxe.test' },
     lock: new RefreshLock(),
-    _tokensStatus: 'present',
   };
 }
 
@@ -94,7 +94,7 @@ describe('Slack tool parameter contract', () => {
 
   beforeEach(async () => {
     api = slackApi();
-    const definitions = createToolDefinitions(presentClients(api));
+    const definitions = createToolDefinitions(clientOf(presentClients(api)));
     call = (name, params) => definitions.find((d) => d.tool.name === name)!.handler(params);
     base = await fsp.mkdtemp(path.join(os.tmpdir(), 'slack-param-contract-'));
     const root = path.join(base, 'workspace');
@@ -111,9 +111,7 @@ describe('Slack tool parameter contract', () => {
   });
 
   describe.each(
-    createToolDefinitions({ _tokensStatus: 'missing' } as SlackClients).map(
-      (d) => [d.tool.name, d.tool] as const
-    )
+    createToolDefinitions(unconfiguredClient).map((d) => [d.tool.name, d.tool] as const)
   )('declared-parameter guard on %s', (name, tool) => {
     it('rejects an undeclared argument before any Slack call', async () => {
       const result = await call(name, { not_a_declared_param: 1 });

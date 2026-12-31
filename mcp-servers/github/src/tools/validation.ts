@@ -1,7 +1,6 @@
-/** Validation helpers for GitHub tool parameters (via shared {@link withClientValidation}). */
-
 import {
-  withClientValidation,
+  withClientGetter,
+  type GetClient,
   ts,
   teachingErrorResult,
   normalizeNumericIdParams,
@@ -93,19 +92,18 @@ export function withOwnerRepoForgiveness(def: ToolDefinition): ToolDefinition {
 }
 
 /**
- * Wraps a tool handler with client-presence and error handling.
- * @param client - GitHub client instance (null when the service is not configured)
+ * Wraps a GitHub tool handler.
+ * @param getClient - Returns the current GitHub client
  * @param handler - Tool handler function
  */
 export function withValidation<T>(
-  client: GitHubClient | null,
+  getClient: GetClient<GitHubClient>,
   handler: (
     client: GitHubClient,
     params: T
   ) => Promise<ReturnType<typeof jsonResult> | ReturnType<typeof textResult>>
 ): (params: T) => Promise<ToolsCallResult> {
-  return withClientValidation(client, handler, {
-    serviceName: 'GitHub',
+  return withClientGetter(getClient, handler, {
     formatError: (error) => GitHubClient.formatError(error),
     onUnexpectedError: (error) => {
       const hasOctokitStatus = typeof (error as { status?: unknown } | null)?.status === 'number';

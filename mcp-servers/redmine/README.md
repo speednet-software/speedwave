@@ -39,6 +39,8 @@ Container:      /tokens/api_key [RO mount]
 Process:        Read-only, cannot modify tokens
 ```
 
+The worker reads `api_key` and `config.json` on every tool call, so a changed, added or removed file applies to the next call without a restart.
+
 **Configuration**:
 
 ```
@@ -633,18 +635,18 @@ All tools return structured errors:
 ### Token Not Found
 
 ```
-❌ Redmine: Failed to initialize: Token not found: /tokens/api_key
+Redmine not configured.
 ```
 
-**Solution**: Mount token file to `/tokens/api_key` with chmod 600
+**Solution**: Mount token file to `/tokens/api_key` with chmod 600 and set the Redmine URL in `/tokens/config.json` (`host_url`) or the `REDMINE_URL` env var; the next tool call picks them up.
 
 ### Invalid Config
 
 ```
-❌ Redmine: Failed to initialize: Unexpected token
+The Redmine config.json is not valid JSON.
 ```
 
-**Solution**: Check `/project/project.json` is valid JSON
+**Solution**: Check `/tokens/config.json` is valid JSON; the next tool call reads it again
 
 ### Authentication Failed
 

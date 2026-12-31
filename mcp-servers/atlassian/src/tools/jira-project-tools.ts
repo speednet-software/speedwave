@@ -11,8 +11,9 @@ import {
   withDeclaredParams,
   META_KEYS,
   READ_ONLY_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
-import { AtlassianClient } from '../client.js';
+import type { AtlassianClient } from '../client.js';
 import { createJiraProjectsClient } from '../domains/jira-projects.js';
 import {
   componentsSchema,
@@ -20,7 +21,7 @@ import {
   projectSchema,
   projectsSchema,
 } from './jira-schemas.js';
-import { listResult, unconfiguredDefinitions, withValidation } from './validation.js';
+import { listResult, withDomain } from './validation.js';
 
 const listProjectsTool: Tool = {
   name: 'listProjects',
@@ -140,31 +141,29 @@ const listComponentsTool: Tool = {
 
 /**
  * Build the Jira project tool definitions.
- * @param client - The Atlassian client (`null` when not configured).
+ * @param getClient - Returns the current Atlassian client.
  */
-export function createJiraProjectTools(client: AtlassianClient | null): ToolDefinition[] {
-  const tools = [listProjectsTool, getProjectTool, listIssueTypesTool, listComponentsTool];
-  if (!client) return unconfiguredDefinitions(tools);
-  const projects = createJiraProjectsClient(client);
+export function createJiraProjectTools(getClient: GetClient<AtlassianClient>): ToolDefinition[] {
+  const withProjects = withDomain(getClient, createJiraProjectsClient);
 
   const definitions: ToolDefinition[] = [
     {
       tool: listProjectsTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withProjects(async (projects, params) => {
         const { query, max_results } = params as { query?: string; max_results?: number };
         return listResult('projects', await projects.list({ query, maxResults: max_results }));
       }),
     },
     {
       tool: getProjectTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withProjects(async (projects, params) => {
         const { project } = params as { project: string };
         return jsonResult({ project: await projects.get(project) });
       }),
     },
     {
       tool: listIssueTypesTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withProjects(async (projects, params) => {
         const { project, issue } = params as { project?: string; issue?: string };
         if ((project === undefined) === (issue === undefined)) {
           return teachingErrorResult({
@@ -182,7 +181,7 @@ export function createJiraProjectTools(client: AtlassianClient | null): ToolDefi
     },
     {
       tool: listComponentsTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withProjects(async (projects, params) => {
         const { project } = params as { project: string };
         return listResult('components', await projects.listComponents(project));
       }),

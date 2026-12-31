@@ -8,6 +8,7 @@ import {
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { withValidation, withClients, failureResult, ToolResult } from './validation.js';
 import { enrichMessagesWithAuthors } from '../user-directory.js';
@@ -455,10 +456,10 @@ export async function handleListChannelIds(
 
 /**
  * Tool handler function.
- * @param clients - Slack client instances (non-null; null check via _tokensStatus)
+ * @param getClient - Returns the Slack client container for one call
  */
-export function createChannelTools(clients: SlackClients): ToolDefinition[] {
-  const gate = withClients(clients);
+export function createChannelTools(getClient: GetClient<SlackClients>): ToolDefinition[] {
+  const gate = withClients(getClient);
 
   return [
     {

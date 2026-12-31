@@ -5,11 +5,11 @@
 import {
   Tool,
   ToolDefinition,
-  notConfiguredMessage,
   READ_ONLY_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
-import { withValidation, ToolResult } from './validation.js';
+import { withValidation, withClient, ToolResult } from './validation.js';
 import { SharePointClient } from '../client.js';
 
 const getCurrentUserTool: Tool = {
@@ -67,27 +67,15 @@ export async function handleGetCurrentUser(client: SharePointClient): Promise<To
 
 /**
  * Create user-related tool definitions
- * @param client - SharePoint client instance
+ * @param getClient - Returns the SharePoint client for one call
  */
-export function createUserTools(client: SharePointClient | null): ToolDefinition[] {
-  const withClient =
-    (handler: (c: SharePointClient) => Promise<ToolResult>) => async (): Promise<ToolResult> => {
-      if (!client) {
-        return {
-          success: false,
-          error: {
-            code: 'NOT_CONFIGURED',
-            message: notConfiguredMessage('SharePoint'),
-          },
-        };
-      }
-      return handler(client);
-    };
+export function createUserTools(getClient: GetClient<SharePointClient>): ToolDefinition[] {
+  const gate = withClient(getClient);
 
   return [
     {
       tool: getCurrentUserTool,
-      handler: withValidation<Record<string, unknown>>(withClient(handleGetCurrentUser)),
+      handler: withValidation<Record<string, unknown>>(gate(handleGetCurrentUser)),
     },
   ];
 }

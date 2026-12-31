@@ -6,8 +6,7 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage } from '@speedwave/mcp-shared';
 import { createRepositoryTools } from './repository-tools.js';
-import { expectNotFoundTeachingError } from './test-helpers.js';
-import type { GitLabClient } from '../client.js';
+import { expectNotFoundTeachingError, clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   getTree: Mock;
@@ -47,7 +46,7 @@ describe('createRepositoryTools', () => {
 
       mockClient.getTree.mockResolvedValue(mockTree);
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getTree')?.handler;
 
       expect(handler).toBeDefined();
@@ -79,7 +78,7 @@ describe('createRepositoryTools', () => {
 
       mockClient.getTree.mockResolvedValue(mockTree);
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getTree')?.handler;
 
       const result = await handler!({ project_id: 'project-1', path: 'src' });
@@ -103,7 +102,7 @@ describe('createRepositoryTools', () => {
 
       mockClient.getTree.mockResolvedValue(mockTree);
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getTree')?.handler;
 
       const result = await handler!({ project_id: 'project-1', ref: 'develop' });
@@ -141,7 +140,7 @@ describe('createRepositoryTools', () => {
 
       mockClient.getTree.mockResolvedValue(mockTree);
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getTree')?.handler;
 
       const result = await handler!({ project_id: 'project-1', recursive: true });
@@ -163,7 +162,7 @@ describe('createRepositoryTools', () => {
 
       mockClient.getTree.mockResolvedValue(mockTree);
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getTree')?.handler;
 
       const result = await handler!({ project_id: 'project-1', limit: 50 });
@@ -187,7 +186,7 @@ describe('createRepositoryTools', () => {
 
       mockClient.getTree.mockResolvedValue(mockTree);
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getTree')?.handler;
 
       const result = await handler!({
@@ -212,7 +211,7 @@ describe('createRepositoryTools', () => {
     it('should handle errors when getting tree', async () => {
       mockClient.getTree.mockRejectedValue(new Error('Project not found'));
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getTree')?.handler;
 
       const result = await handler!({ project_id: 'nonexistent' });
@@ -233,7 +232,7 @@ describe('createRepositoryTools', () => {
 
       mockClient.getTree.mockResolvedValue(mockTree);
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getTree')?.handler;
 
       const result = await handler!({ project_id: 123 });
@@ -262,7 +261,7 @@ describe('createRepositoryTools', () => {
 
       mockClient.getFile.mockResolvedValue(mockFile);
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getFile')?.handler;
 
       expect(handler).toBeDefined();
@@ -290,7 +289,7 @@ describe('createRepositoryTools', () => {
 
       mockClient.getFile.mockResolvedValue(mockFile);
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getFile')?.handler;
 
       const result = await handler!({
@@ -321,7 +320,7 @@ describe('createRepositoryTools', () => {
 
       mockClient.getFile.mockResolvedValue(mockFile);
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getFile')?.handler;
 
       const result = await handler!({
@@ -339,7 +338,7 @@ describe('createRepositoryTools', () => {
     it('should handle errors when getting file', async () => {
       mockClient.getFile.mockRejectedValue(new Error('File not found'));
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getFile')?.handler;
 
       const result = await handler!({ project_id: 'project-1', file_path: 'nonexistent.txt' });
@@ -363,7 +362,7 @@ describe('createRepositoryTools', () => {
 
       mockClient.getFile.mockResolvedValue(mockFile);
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getFile')?.handler;
 
       const result = await handler!({ project_id: 456, file_path: 'test.js' });
@@ -408,7 +407,7 @@ describe('createRepositoryTools', () => {
 
       mockClient.getBlame.mockResolvedValue(mockBlame);
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getBlame')?.handler;
 
       expect(handler).toBeDefined();
@@ -439,7 +438,7 @@ describe('createRepositoryTools', () => {
 
       mockClient.getBlame.mockResolvedValue(mockBlame);
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getBlame')?.handler;
 
       const result = await handler!({
@@ -477,7 +476,7 @@ describe('createRepositoryTools', () => {
 
       mockClient.getBlame.mockResolvedValue(mockBlame);
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getBlame')?.handler;
 
       const result = await handler!({
@@ -495,7 +494,7 @@ describe('createRepositoryTools', () => {
     it('should handle errors when getting blame', async () => {
       mockClient.getBlame.mockRejectedValue(new Error('File has no commits'));
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getBlame')?.handler;
 
       const result = await handler!({ project_id: 'project-1', file_path: 'empty.txt' });
@@ -525,7 +524,7 @@ describe('createRepositoryTools', () => {
 
       mockClient.getBlame.mockResolvedValue(mockBlame);
 
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getBlame')?.handler;
 
       const result = await handler!({ project_id: 789, file_path: 'test.ts' });
@@ -539,7 +538,7 @@ describe('createRepositoryTools', () => {
 
   describe('unconfigured client', () => {
     it('should return error for get_tree when client is null', async () => {
-      const tools = createRepositoryTools(null);
+      const tools = createRepositoryTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'getTree')?.handler;
 
       expect(handler).toBeDefined();
@@ -557,7 +556,7 @@ describe('createRepositoryTools', () => {
     });
 
     it('should return error for get_file when client is null', async () => {
-      const tools = createRepositoryTools(null);
+      const tools = createRepositoryTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'getFile')?.handler;
 
       expect(handler).toBeDefined();
@@ -575,7 +574,7 @@ describe('createRepositoryTools', () => {
     });
 
     it('should return error for get_blame when client is null', async () => {
-      const tools = createRepositoryTools(null);
+      const tools = createRepositoryTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'getBlame')?.handler;
 
       expect(handler).toBeDefined();
@@ -593,7 +592,7 @@ describe('createRepositoryTools', () => {
     });
 
     it('should return 3 tools when client is null', () => {
-      const tools = createRepositoryTools(null);
+      const tools = createRepositoryTools(unconfiguredClient);
 
       expect(tools).toHaveLength(3);
       expect(tools.map((t) => t.tool.name)).toEqual(['getTree', 'getFile', 'getBlame']);
@@ -602,14 +601,14 @@ describe('createRepositoryTools', () => {
 
   describe('tool definitions', () => {
     it('should return 3 tools when client is configured', () => {
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
 
       expect(tools).toHaveLength(3);
       expect(tools.map((t) => t.tool.name)).toEqual(['getTree', 'getFile', 'getBlame']);
     });
 
     it('should have correct tool definition for get_tree', () => {
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getTree')?.tool;
 
       expect(tool).toBeDefined();
@@ -625,7 +624,7 @@ describe('createRepositoryTools', () => {
     });
 
     it('should have correct tool definition for get_file', () => {
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getFile')?.tool;
 
       expect(tool).toBeDefined();
@@ -639,7 +638,7 @@ describe('createRepositoryTools', () => {
     });
 
     it('should have correct tool definition for get_blame', () => {
-      const tools = createRepositoryTools(mockClient as unknown as GitLabClient);
+      const tools = createRepositoryTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getBlame')?.tool;
 
       expect(tool).toBeDefined();

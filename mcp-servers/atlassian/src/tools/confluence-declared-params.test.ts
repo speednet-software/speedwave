@@ -32,12 +32,13 @@ import { createConfluencePageTools } from './confluence-page-tools.js';
 import { createConfluenceSpaceTools } from './confluence-space-tools.js';
 import { createConfluenceContentTools } from './confluence-content-tools.js';
 import type { AtlassianClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
-const client = {} as AtlassianClient;
+const client = clientOf({});
 const allStubs = [pagesStub, spacesStub, contentStub].flatMap((s) => Object.values(s));
 const textOf = (result: ToolsCallResult): string => (result.content[0] as { text: string }).text;
 
-const confluenceTools = (c: AtlassianClient | null) => [
+const confluenceTools = (c: GetClient<AtlassianClient>) => [
   ...createConfluenceSpaceTools(c),
   ...createConfluencePageTools(c),
   ...createConfluenceContentTools(c),
@@ -69,7 +70,7 @@ describe('Confluence declared-parameter guard', () => {
   );
 
   it('rejects an undeclared argument on an unconfigured worker too', async () => {
-    for (const def of confluenceTools(null)) {
+    for (const def of confluenceTools(unconfiguredClient)) {
       const result = await def.handler({ not_a_declared_param: 1 });
       expect(textOf(result)).toContain(`${def.tool.name} does not accept this parameter`);
     }

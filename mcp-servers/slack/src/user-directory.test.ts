@@ -22,7 +22,6 @@ function clientsWith(usersList: ReturnType<typeof vi.fn>): SlackClients {
     user: { token: 'xoxe.xoxp-test', users: { list: usersList } } as unknown as WebClient,
     tokenState: { accessToken: 'xoxe.xoxp-test' },
     lock: new RefreshLock(),
-    _tokensStatus: 'present',
   };
 }
 

@@ -6,8 +6,6 @@ import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vite
 import { inspect } from 'node:util';
 import type { GitLabConfig, GitLabClient as GitLabClientType } from './client.js';
 
-const mockLoadTokenFile = vi.fn();
-const mockReadFile = vi.fn();
 const mockGitlabConstructor = vi.fn();
 
 vi.mock('@gitbeaker/rest', () => {
@@ -29,16 +27,9 @@ vi.mock('@speedwave/mcp-shared', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@speedwave/mcp-shared')>();
   return {
     ...actual,
-    loadTokenFile: mockLoadTokenFile,
     ts: () => '[00:00:00]',
   };
 });
-
-vi.mock('fs/promises', () => ({
-  default: {
-    readFile: mockReadFile,
-  },
-}));
 
 const { withSetupGuidance } = await import('@speedwave/mcp-shared');
 
@@ -346,25 +337,6 @@ describe('GitLabClient', () => {
       const error = {};
       const message = GitLabClientClass.formatError(error);
       expect(message).toBe('GitLab API error');
-    });
-  });
-
-  describe('testConnection', () => {
-    it('should return success when connection succeeds', async () => {
-      mockGitlabInstance.Users.showCurrentUser.mockResolvedValue({ id: 1 });
-      const result = await client.testConnection();
-      expect(result).toEqual({ success: true });
-      expect(mockGitlabInstance.Users.showCurrentUser).toHaveBeenCalled();
-    });
-
-    it('should return error result when connection fails', async () => {
-      mockGitlabInstance.Users.showCurrentUser.mockRejectedValue(
-        new Error('getaddrinfo ENOTFOUND gitlab.example.com')
-      );
-      const result = await client.testConnection();
-      expect(result.success).toBe(false);
-      expect(result.error).toBeDefined();
-      expect(result.errorType).toBe('network');
     });
   });
 
@@ -3307,228 +3279,6 @@ describe('GitLabClient', () => {
   });
 });
 
-describe('initializeGitLabClient', () => {
-  let originalEnv: NodeJS.ProcessEnv;
-  let initializeGitLabClient: typeof import('./client.js').initializeGitLabClient;
-
-  beforeEach(async () => {
-    originalEnv = { ...process.env };
-    vi.clearAllMocks();
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    const module = await import('./client.js');
-    initializeGitLabClient = module.initializeGitLabClient;
-  });
-
-  afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
-  });
-
-  it('should load host URL from /tokens/host_url', async () => {
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    mockReadFile.mockImplementation(async (path: string) => {
-      if (typeof path === 'string' && path.endsWith('/host_url')) {
-        return 'https://gitlab.custom.com';
-      }
-      throw new Error('File not found');
-    });
-
-    const mockGitlabInstance = {
-      Users: {
-        showCurrentUser: vi.fn().mockResolvedValue({ id: 1 }),
-      },
-    };
-    mockGitlabConstructor.mockImplementation(() => mockGitlabInstance);
-
-    const client = await initializeGitLabClient();
-
-    expect(mockLoadTokenFile).toHaveBeenCalledWith('token');
-    expect(mockReadFile).toHaveBeenCalledWith('/tokens/host_url', 'utf-8');
-    expect(client).not.toBeNull();
-    expect(mockGitlabConstructor).toHaveBeenCalledWith({
-      token: 'test-token',
-      host: 'https://gitlab.custom.com',
-    });
-  });
-
-  it('should use custom TOKENS_DIR for host_url and token paths', async () => {
-    process.env.TOKENS_DIR = '/custom/tokens';
-
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    mockReadFile.mockImplementation(async (path: string) => {
-      if (typeof path === 'string' && path === '/custom/tokens/host_url') {
-        return 'https://gitlab.example.com';
-      }
-      throw new Error('File not found');
-    });
-
-    const mockGitlabInstance = {
-      Users: {
-        showCurrentUser: vi.fn().mockResolvedValue({ id: 1 }),
-      },
-    };
-    mockGitlabConstructor.mockImplementation(() => mockGitlabInstance);
-
-    await initializeGitLabClient();
-
-    expect(mockLoadTokenFile).toHaveBeenCalledWith('token');
-    expect(mockReadFile).toHaveBeenCalledWith('/custom/tokens/host_url', 'utf-8');
-  });
-
-  it('should fall back to GITLAB_URL env var when host_url file missing', async () => {
-    process.env.GITLAB_URL = 'https://gitlab-env.example.com';
-
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    mockReadFile.mockImplementation(async (path: string) => {
-      if (typeof path === 'string' && path.includes('host_url')) {
-        throw new Error('ENOENT');
-      }
-      throw new Error('File not found');
-    });
-
-    const mockGitlabInstance = {
-      Users: {
-        showCurrentUser: vi.fn().mockResolvedValue({ id: 1 }),
-      },
-    };
-    mockGitlabConstructor.mockImplementation(() => mockGitlabInstance);
-
-    await initializeGitLabClient();
-
-    expect(mockGitlabConstructor).toHaveBeenCalledWith({
-      token: 'test-token',
-      host: 'https://gitlab-env.example.com',
-    });
-  });
-
-  it('should fall back to https://gitlab.com when no config', async () => {
-    delete process.env.GITLAB_URL;
-
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    mockReadFile.mockRejectedValue(new Error('ENOENT'));
-
-    const mockGitlabInstance = {
-      Users: {
-        showCurrentUser: vi.fn().mockResolvedValue({ id: 1 }),
-      },
-    };
-    mockGitlabConstructor.mockImplementation(() => mockGitlabInstance);
-
-    await initializeGitLabClient();
-
-    expect(mockGitlabConstructor).toHaveBeenCalledWith({
-      token: 'test-token',
-      host: 'https://gitlab.com',
-    });
-  });
-
-  it('should return null when token is empty', async () => {
-    mockLoadTokenFile.mockResolvedValue('');
-
-    const result = await initializeGitLabClient();
-    expect(result).toBeNull();
-    expect(console.warn).toHaveBeenCalled();
-  });
-
-  it('should return null when token is null', async () => {
-    mockLoadTokenFile.mockResolvedValue(null);
-
-    const result = await initializeGitLabClient();
-    expect(result).toBeNull();
-    expect(console.warn).toHaveBeenCalled();
-  });
-
-  it('returns client + schedules background test when testConnection fails', async () => {
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    mockReadFile.mockRejectedValue(new Error('ENOENT'));
-
-    const mockGitlabInstance = {
-      Users: {
-        showCurrentUser: vi.fn().mockRejectedValue(new Error('Connection failed')),
-      },
-    };
-    mockGitlabConstructor.mockImplementation(() => mockGitlabInstance);
-
-    const result = await initializeGitLabClient();
-    expect(result).not.toBeNull();
-    await vi.waitFor(() => expect(result!.statusTracker.getStatus()).toBe('failed'));
-    expect(result!.statusTracker.getError()).toContain('Connection failed');
-  });
-
-  it('initializeGitLabClient resolves quickly when testConnection hangs', async () => {
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    mockReadFile.mockRejectedValue(new Error('ENOENT'));
-
-    const mockGitlabInstance = {
-      Users: {
-        showCurrentUser: vi.fn().mockImplementation(() => new Promise(() => {})),
-      },
-    };
-    mockGitlabConstructor.mockImplementation(() => mockGitlabInstance);
-
-    const t0 = Date.now();
-    const result = await initializeGitLabClient();
-    const elapsedMs = Date.now() - t0;
-    expect(result).not.toBeNull();
-    expect(elapsedMs).toBeLessThan(100);
-  });
-
-  it('should return null when initialization throws error', async () => {
-    mockLoadTokenFile.mockRejectedValue(new Error('Failed to load token'));
-
-    const result = await initializeGitLabClient();
-    expect(result).toBeNull();
-    expect(console.warn).toHaveBeenCalled();
-  });
-
-  it('status tracker drives makeStandardHealthCheck — bg failure makes hc throw', async () => {
-    const { makeStandardHealthCheck } = await import('@speedwave/mcp-shared');
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    mockReadFile.mockRejectedValue(new Error('ENOENT'));
-    mockGitlabConstructor.mockImplementation(() => ({
-      Users: {
-        showCurrentUser: vi.fn().mockRejectedValue(new Error('Bad credentials')),
-      },
-    }));
-
-    const client = await initializeGitLabClient();
-    expect(client).not.toBeNull();
-    await vi.waitFor(() => expect(client!.statusTracker.getStatus()).toBe('failed'));
-
-    const hc = makeStandardHealthCheck(client!.statusTracker, 'GitLab');
-    await expect(hc()).rejects.toThrow(/GitLab connection failed/);
-  });
-
-  it('status tracker drives makeStandardHealthCheck — unknown during warmup is healthy', async () => {
-    const { makeStandardHealthCheck } = await import('@speedwave/mcp-shared');
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    mockReadFile.mockRejectedValue(new Error('ENOENT'));
-    mockGitlabConstructor.mockImplementation(() => ({
-      Users: {
-        showCurrentUser: vi.fn().mockImplementation(() => new Promise(() => {})),
-      },
-    }));
-
-    const client = await initializeGitLabClient();
-    expect(client).not.toBeNull();
-    expect(client!.statusTracker.getStatus()).toBe('unknown');
-
-    const hc = makeStandardHealthCheck(client!.statusTracker, 'GitLab');
-    await expect(hc()).resolves.toBeUndefined();
-  });
-
-  it('getHealthStatus delegates to the shared statusTracker', async () => {
-    const { GitLabClient } = await import('./client.js');
-    const c = new GitLabClient({ token: 'x', host: 'https://gitlab.com' });
-    expect(c.getHealthStatus()).toEqual({ connection: 'unknown', connectionError: null });
-    c.statusTracker.setFailed(new Error('boom'));
-    expect(c.getHealthStatus()).toEqual({ connection: 'failed', connectionError: 'boom' });
-  });
-});
-
 describe('Response Mappers', () => {
   let GitLabClientClass: typeof GitLabClientType;
   let client: InstanceType<typeof GitLabClientType>;
@@ -3717,42 +3467,6 @@ describe('Response Mappers', () => {
 
       expect(result[0].web_url).toBe('https://gitlab.com/pipeline/1');
     });
-  });
-});
-
-describe('testConnection error logging', () => {
-  let GitLabClientClass: typeof GitLabClientType;
-  let client: InstanceType<typeof GitLabClientType>;
-
-  beforeEach(async () => {
-    const mockGitlabInstance = {
-      Users: {
-        showCurrentUser: vi
-          .fn()
-          .mockRejectedValue(new Error('getaddrinfo ENOTFOUND gitlab.example.com')),
-      },
-    };
-    mockGitlabConstructor.mockImplementation(() => mockGitlabInstance);
-
-    vi.resetModules();
-    const module = await import('./client.js');
-    GitLabClientClass = module.GitLabClient;
-    client = new GitLabClientClass({ token: 'test-token', host: 'https://gitlab.example.com' });
-  });
-
-  it('should log error when connection fails', async () => {
-    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    const result = await client.testConnection();
-
-    expect(result.success).toBe(false);
-    expect(result.errorType).toBe('network');
-    expect(consoleSpy).toHaveBeenCalledWith(
-      expect.stringContaining('GitLab connection test failed'),
-      expect.any(String)
-    );
-
-    consoleSpy.mockRestore();
   });
 });
 
@@ -3963,96 +3677,6 @@ describe('formatError — 5xx server error branches', () => {
   it('should return message for error with no status but with a message', () => {
     const error = { message: 'Something unusual happened' };
     expect(GitLabClientClass.formatError(error)).toBe('Something unusual happened');
-  });
-});
-
-describe('testConnection — error type classification', () => {
-  let GitLabClientClass: typeof GitLabClientType;
-  let makeClient: (error: Error) => InstanceType<typeof GitLabClientType>;
-
-  beforeEach(async () => {
-    vi.resetModules();
-    const module = await import('./client.js');
-    GitLabClientClass = module.GitLabClient;
-    makeClient = (error: Error) => {
-      mockGitlabConstructor.mockImplementation(() => ({
-        Users: { showCurrentUser: vi.fn().mockRejectedValue(error) },
-      }));
-      return new GitLabClientClass({
-        token: 'test-token',
-        host: 'https://gitlab.example.com',
-      });
-    };
-  });
-
-  it('should classify 401 status as "auth" errorType', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const client = makeClient(
-      Object.assign(new Error('401 Unauthorized'), { response: { status: 401 } })
-    );
-    const result = await client.testConnection();
-    expect(result.success).toBe(false);
-    expect(result.errorType).toBe('auth');
-  });
-
-  it('should classify 401 in message as "auth" errorType', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const client = makeClient(new Error('HTTP 401 Authentication required'));
-    const result = await client.testConnection();
-    expect(result.success).toBe(false);
-    expect(result.errorType).toBe('auth');
-  });
-
-  it('should classify 403 status as "permission" errorType', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const client = makeClient(
-      Object.assign(new Error('403 Forbidden'), { response: { status: 403 } })
-    );
-    const result = await client.testConnection();
-    expect(result.success).toBe(false);
-    expect(result.errorType).toBe('permission');
-  });
-
-  it('should classify 403 in message as "permission" errorType', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const client = makeClient(new Error('403 Forbidden'));
-    const result = await client.testConnection();
-    expect(result.success).toBe(false);
-    expect(result.errorType).toBe('permission');
-  });
-
-  it('should classify 404 status as "not_found" errorType', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const client = makeClient(
-      Object.assign(new Error('404 Not Found'), { response: { status: 404 } })
-    );
-    const result = await client.testConnection();
-    expect(result.success).toBe(false);
-    expect(result.errorType).toBe('not_found');
-  });
-
-  it('should classify 404 in message as "not_found" errorType', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const client = makeClient(new Error('404 User not found'));
-    const result = await client.testConnection();
-    expect(result.success).toBe(false);
-    expect(result.errorType).toBe('not_found');
-  });
-
-  it('should classify ECONNREFUSED as "network" errorType', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const client = makeClient(new Error('connect ECONNREFUSED 127.0.0.1:443'));
-    const result = await client.testConnection();
-    expect(result.success).toBe(false);
-    expect(result.errorType).toBe('network');
-  });
-
-  it('should classify unknown errors as "unknown" errorType', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const client = makeClient(new Error('Something completely unexpected'));
-    const result = await client.testConnection();
-    expect(result.success).toBe(false);
-    expect(result.errorType).toBe('unknown');
   });
 });
 
@@ -4591,91 +4215,6 @@ describe('Response mappers — defensive fallbacks (sparse API responses)', () =
   });
 });
 
-describe('initializeGitLabClient — additional branches', () => {
-  let initializeGitLabClient: typeof import('./client.js').initializeGitLabClient;
-  let originalEnv: NodeJS.ProcessEnv;
-
-  beforeEach(async () => {
-    originalEnv = { ...process.env };
-    vi.clearAllMocks();
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    const module = await import('./client.js');
-    initializeGitLabClient = module.initializeGitLabClient;
-  });
-
-  afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
-  });
-
-  it('should log warning and use default when host_url file is empty string', async () => {
-    delete process.env.GITLAB_URL;
-
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    mockReadFile.mockResolvedValue('  \n  ');
-
-    const mockGitlabInstance = {
-      Users: { showCurrentUser: vi.fn().mockResolvedValue({ id: 1 }) },
-    };
-    mockGitlabConstructor.mockImplementation(() => mockGitlabInstance);
-
-    await initializeGitLabClient();
-
-    expect(mockGitlabConstructor).toHaveBeenCalledWith({
-      token: 'test-token',
-      host: 'https://gitlab.com',
-    });
-  });
-
-  it('should warn and use GITLAB_URL when host_url has non-ENOENT error', async () => {
-    process.env.GITLAB_URL = 'https://gitlab-env.example.com';
-
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    const permError = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
-    mockReadFile.mockRejectedValue(permError);
-
-    const mockGitlabInstance = {
-      Users: { showCurrentUser: vi.fn().mockResolvedValue({ id: 1 }) },
-    };
-    mockGitlabConstructor.mockImplementation(() => mockGitlabInstance);
-
-    await initializeGitLabClient();
-
-    expect(console.warn).toHaveBeenCalledWith(
-      expect.stringContaining('Failed to read /tokens/host_url')
-    );
-    expect(mockGitlabConstructor).toHaveBeenCalledWith({
-      token: 'test-token',
-      host: 'https://gitlab-env.example.com',
-    });
-  });
-
-  it('should use TOKENS_DIR when specified with ENOENT fallback to default', async () => {
-    process.env.TOKENS_DIR = '/custom/tokens';
-    delete process.env.GITLAB_URL;
-
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    const enoentError = Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
-    mockReadFile.mockRejectedValue(enoentError);
-
-    const mockGitlabInstance = {
-      Users: { showCurrentUser: vi.fn().mockResolvedValue({ id: 1 }) },
-    };
-    mockGitlabConstructor.mockImplementation(() => mockGitlabInstance);
-
-    await initializeGitLabClient();
-
-    expect(mockLoadTokenFile).toHaveBeenCalledWith('token');
-    expect(mockGitlabConstructor).toHaveBeenCalledWith({
-      token: 'test-token',
-      host: 'https://gitlab.com',
-    });
-  });
-});
-
 describe('Remaining branch coverage — inline mapper fallbacks and edge cases', () => {
   let GitLabClientClass: typeof GitLabClientType;
   let client: InstanceType<typeof GitLabClientType>;
@@ -4755,20 +4294,6 @@ describe('Remaining branch coverage — inline mapper fallbacks and edge cases',
       const result = await client.showMergeRequest(1, 10);
 
       expect(result.state).toBe('');
-    });
-  });
-
-  describe('testConnection — error with no message property', () => {
-    it('should handle error objects without a message property (err.message || "")', async () => {
-      vi.spyOn(console, 'error').mockImplementation(() => {});
-      const errorWithNoMessage = { response: { status: 500 } };
-      mockGitlabInstance.Users.showCurrentUser.mockRejectedValue(errorWithNoMessage);
-
-      const result = await client.testConnection();
-
-      expect(result.success).toBe(false);
-      expect(result.error).toContain('GitLab server error');
-      expect(result.errorType).toBe('unknown');
     });
   });
 

@@ -12,7 +12,8 @@ vi.mock('@speedwave/mcp-shared', async () => {
 });
 
 vi.mock('./client.js', () => ({
-  initializeSharePointClient: vi.fn(),
+  SHAREPOINT_CREDENTIALS: { required: ['access_token', 'site_id'] },
+  createSharePointClient: vi.fn(),
 }));
 
 const flushPromises = async () => {
@@ -37,7 +38,7 @@ describe('MCP SharePoint Server entry', () => {
     vi.restoreAllMocks();
   });
 
-  it('boots with SharePoint fail-fast policy and the auth env', async () => {
+  it('boots with the credential files, the client factory and the auth env', async () => {
     await import('./index.js');
     await flushPromises();
 
@@ -45,7 +46,7 @@ describe('MCP SharePoint Server entry', () => {
     expect(opts.serverName).toBe('mcp-sharepoint');
     expect(opts.displayName).toBe('SharePoint');
     expect(opts.authTokenEnv).toBe('MCP_SHAREPOINT_AUTH_TOKEN');
-    expect(opts.onNotConfigured).toBe('fail');
+    expect(opts.credentials).toEqual({ required: ['access_token', 'site_id'] });
     expect(opts.host).toBe('0.0.0.0');
   });
 
@@ -55,7 +56,7 @@ describe('MCP SharePoint Server entry', () => {
 
     const opts = bootWorkerMock.mock.calls[0][0];
     const client = { getHealthStatus: vi.fn().mockReturnValue({ tokenSaveError: null }) };
-    await expect(opts.makeHealthCheck(client)()).resolves.toBeUndefined();
+    await expect(opts.makeHealthCheck(async () => client)()).resolves.toBeUndefined();
   });
 
   it('health check throws when token refresh has failed', async () => {
@@ -66,7 +67,9 @@ describe('MCP SharePoint Server entry', () => {
     const client = {
       getHealthStatus: vi.fn().mockReturnValue({ tokenSaveError: 'EACCES: permission denied' }),
     };
-    await expect(opts.makeHealthCheck(client)()).rejects.toThrow('Token refresh failed');
+    await expect(opts.makeHealthCheck(async () => client)()).rejects.toThrow(
+      'Token refresh failed'
+    );
   });
 
   it('health check throws when the connection resolve failed', async () => {
@@ -79,9 +82,20 @@ describe('MCP SharePoint Server entry', () => {
         .fn()
         .mockReturnValue({ connection: 'failed', connectionError: 'site not found' }),
     };
-    await expect(opts.makeHealthCheck(client)()).rejects.toThrow(
+    await expect(opts.makeHealthCheck(async () => client)()).rejects.toThrow(
       /SharePoint siteId resolve failed/
     );
+  });
+
+  it('health check reports the not-configured error when a credential file is missing', async () => {
+    await import('./index.js');
+    await flushPromises();
+
+    const opts = bootWorkerMock.mock.calls[0][0];
+    const getClient = async () => {
+      throw new Error('SharePoint is not configured');
+    };
+    await expect(opts.makeHealthCheck(getClient)()).rejects.toThrow('not configured');
   });
 
   it('exits when bootWorker rejects (fatal-error trap)', async () => {

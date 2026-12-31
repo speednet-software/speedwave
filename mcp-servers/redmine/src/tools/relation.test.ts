@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage } from '@speedwave/mcp-shared';
 import { createRelationTools } from './relation-tools.js';
 import { RedmineClient, ProjectScopeError } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   listRelations: Mock;
@@ -32,7 +33,7 @@ describe('Relation Tools', () => {
 
   describe('when client is null', () => {
     it('should return unconfigured error for list_relations', async () => {
-      const tools = createRelationTools(null);
+      const tools = createRelationTools(unconfiguredClient);
       const listRelationsTool = tools.find((t) => t.tool.name === 'listRelations');
       expect(listRelationsTool).toBeDefined();
 
@@ -49,7 +50,7 @@ describe('Relation Tools', () => {
     });
 
     it('should return unconfigured error for create_relation', async () => {
-      const tools = createRelationTools(null);
+      const tools = createRelationTools(unconfiguredClient);
       const createRelationTool = tools.find((t) => t.tool.name === 'createRelation');
       expect(createRelationTool).toBeDefined();
 
@@ -66,7 +67,7 @@ describe('Relation Tools', () => {
     });
 
     it('should return unconfigured error for delete_relation', async () => {
-      const tools = createRelationTools(null);
+      const tools = createRelationTools(unconfiguredClient);
       const deleteRelationTool = tools.find((t) => t.tool.name === 'deleteRelation');
       expect(deleteRelationTool).toBeDefined();
 
@@ -93,7 +94,7 @@ describe('Relation Tools', () => {
       };
       mockClient.listRelations.mockResolvedValue(mockRelations);
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const listRelationsTool = tools.find((t) => t.tool.name === 'listRelations');
 
       const result = await listRelationsTool!.handler({ issue_id: 10 });
@@ -108,7 +109,7 @@ describe('Relation Tools', () => {
       const mockRelations = { relations: [] };
       mockClient.listRelations.mockResolvedValue(mockRelations);
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const listRelationsTool = tools.find((t) => t.tool.name === 'listRelations');
 
       const result = await listRelationsTool!.handler({ issue_id: 99 });
@@ -127,7 +128,7 @@ describe('Relation Tools', () => {
       };
       mockClient.listRelations.mockResolvedValue(mockRelations);
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const listRelationsTool = tools.find((t) => t.tool.name === 'listRelations');
 
       const result = await listRelationsTool!.handler({ issue_id: 10 });
@@ -140,7 +141,7 @@ describe('Relation Tools', () => {
     it('should handle errors', async () => {
       mockClient.listRelations.mockRejectedValue(new Error('Issue not found'));
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const listRelationsTool = tools.find((t) => t.tool.name === 'listRelations');
 
       const result = await listRelationsTool!.handler({ issue_id: 404 });
@@ -154,7 +155,7 @@ describe('Relation Tools', () => {
     it('passes issue_id as formatError context on failure', async () => {
       mockClient.listRelations.mockRejectedValue(new Error('Not found'));
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const listRelationsTool = tools.find((t) => t.tool.name === 'listRelations');
 
       await listRelationsTool!.handler({ issue_id: 404 });
@@ -175,7 +176,7 @@ describe('Relation Tools', () => {
       };
       mockClient.createRelation.mockResolvedValue(mockRelation);
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const createRelationTool = tools.find((t) => t.tool.name === 'createRelation');
 
       const result = await createRelationTool!.handler({ issue_id: 10, issue_to_id: 20 });
@@ -202,7 +203,7 @@ describe('Relation Tools', () => {
       };
       mockClient.createRelation.mockResolvedValue(mockRelation);
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const createRelationTool = tools.find((t) => t.tool.name === 'createRelation');
 
       const result = await createRelationTool!.handler({
@@ -234,7 +235,7 @@ describe('Relation Tools', () => {
       };
       mockClient.createRelation.mockResolvedValue(mockRelation);
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const createRelationTool = tools.find((t) => t.tool.name === 'createRelation');
 
       const result = await createRelationTool!.handler({
@@ -266,7 +267,7 @@ describe('Relation Tools', () => {
       };
       mockClient.createRelation.mockResolvedValue(mockRelation);
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const createRelationTool = tools.find((t) => t.tool.name === 'createRelation');
 
       const result = await createRelationTool!.handler({
@@ -292,7 +293,7 @@ describe('Relation Tools', () => {
       };
       mockClient.createRelation.mockResolvedValue(mockRelation);
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const createRelationTool = tools.find((t) => t.tool.name === 'createRelation');
 
       const result = await createRelationTool!.handler({
@@ -310,7 +311,7 @@ describe('Relation Tools', () => {
     it('should handle errors', async () => {
       mockClient.createRelation.mockRejectedValue(new Error('Invalid relation'));
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const createRelationTool = tools.find((t) => t.tool.name === 'createRelation');
 
       const result = await createRelationTool!.handler({ issue_id: 10, issue_to_id: 20 });
@@ -324,7 +325,7 @@ describe('Relation Tools', () => {
     it('should handle validation errors', async () => {
       mockClient.createRelation.mockRejectedValue(new Error('Issue cannot be related to itself'));
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const createRelationTool = tools.find((t) => t.tool.name === 'createRelation');
 
       const result = await createRelationTool!.handler({ issue_id: 10, issue_to_id: 10 });
@@ -338,7 +339,7 @@ describe('Relation Tools', () => {
     it('passes both issue IDs as formatError context on failure', async () => {
       mockClient.createRelation.mockRejectedValue(new Error('Not found'));
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const createRelationTool = tools.find((t) => t.tool.name === 'createRelation');
 
       await createRelationTool!.handler({ issue_id: 10, issue_to_id: 20 });
@@ -354,7 +355,7 @@ describe('Relation Tools', () => {
     it('should delete a relation', async () => {
       mockClient.deleteRelation.mockResolvedValue(undefined);
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const deleteRelationTool = tools.find((t) => t.tool.name === 'deleteRelation');
 
       const result = await deleteRelationTool!.handler({ relation_id: 1 });
@@ -368,7 +369,7 @@ describe('Relation Tools', () => {
     it('should delete relation with large ID', async () => {
       mockClient.deleteRelation.mockResolvedValue(undefined);
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const deleteRelationTool = tools.find((t) => t.tool.name === 'deleteRelation');
 
       const result = await deleteRelationTool!.handler({ relation_id: 999999 });
@@ -382,7 +383,7 @@ describe('Relation Tools', () => {
     it('should handle errors when relation not found', async () => {
       mockClient.deleteRelation.mockRejectedValue(new Error('Relation not found'));
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const deleteRelationTool = tools.find((t) => t.tool.name === 'deleteRelation');
 
       const result = await deleteRelationTool!.handler({ relation_id: 404 });
@@ -396,7 +397,7 @@ describe('Relation Tools', () => {
     it('should handle permission errors', async () => {
       mockClient.deleteRelation.mockRejectedValue(new Error('Permission denied'));
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const deleteRelationTool = tools.find((t) => t.tool.name === 'deleteRelation');
 
       const result = await deleteRelationTool!.handler({ relation_id: 1 });
@@ -410,7 +411,7 @@ describe('Relation Tools', () => {
     it('passes relation_id as formatError context on failure', async () => {
       mockClient.deleteRelation.mockRejectedValue(new Error('Not found'));
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const deleteRelationTool = tools.find((t) => t.tool.name === 'deleteRelation');
 
       await deleteRelationTool!.handler({ relation_id: 404 });
@@ -426,7 +427,7 @@ describe('Relation Tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.listRelations.mockRejectedValue(scopeError);
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listRelations');
       const result = await tool!.handler({ issue_id: 10 });
 
@@ -445,7 +446,7 @@ describe('Relation Tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.createRelation.mockRejectedValue(scopeError);
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createRelation');
       const result = await tool!.handler({ issue_id: 10, issue_to_id: 20 });
 
@@ -464,7 +465,7 @@ describe('Relation Tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.deleteRelation.mockRejectedValue(scopeError);
 
-      const tools = createRelationTools(mockClient as unknown as RedmineClient);
+      const tools = createRelationTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'deleteRelation');
       const result = await tool!.handler({ relation_id: 1 });
 

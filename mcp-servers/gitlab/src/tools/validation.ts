@@ -1,9 +1,6 @@
-/**
- * Validation helpers for GitLab tool parameters; delegates to {@link withClientValidation}.
- */
-
 import {
-  withClientValidation,
+  withClientGetter,
+  type GetClient,
   describeError,
   ts,
   teachingErrorResult,
@@ -25,16 +22,16 @@ const NUMERIC_ID_PARAMS = [
 const DISCUSSION_ID = /^[0-9A-Za-z]+$/;
 
 /**
- * Wrap a tool handler with client-presence, IID/ID forgiveness, and error handling.
- * @param client - GitLab client instance (null when the service is not configured).
+ * Wrap a GitLab tool handler.
+ * @param getClient - Returns the current GitLab client.
  * @param handler - Tool handler function.
  */
 export function withValidation<T>(
-  client: GitLabClient | null,
+  getClient: GetClient<GitLabClient>,
   handler: (client: GitLabClient, params: T) => Promise<ToolsCallResult>
 ): (params: T) => Promise<ToolsCallResult> {
-  return withClientValidation(
-    client,
+  return withClientGetter(
+    getClient,
     (c, params: T) => {
       const raw = params as Record<string, unknown>;
       if (!raw || typeof raw !== 'object') {
@@ -62,7 +59,6 @@ export function withValidation<T>(
       return handler(c, normalized.value as T);
     },
     {
-      serviceName: 'GitLab',
       formatError: (error) => GitLabClient.formatError(error),
       onUnexpectedError: (error) => {
         const name = error instanceof Error ? error.name : '';

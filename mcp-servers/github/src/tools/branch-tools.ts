@@ -10,6 +10,7 @@ import {
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitHubClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -241,13 +242,13 @@ const compareBranchesTool: Tool = {
 
 /**
  * Builds the branch tool definitions.
- * @param client - GitHub client instance (null when the service is not configured)
+ * @param getClient - Returns the current GitHub client
  */
-export function createBranchTools(client: GitHubClient | null): ToolDefinition[] {
+export function createBranchTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [
     {
       tool: listBranchesTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, ...options } = params as {
           owner: string;
           repo: string;
@@ -266,7 +267,7 @@ export function createBranchTools(client: GitHubClient | null): ToolDefinition[]
     },
     {
       tool: getBranchTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, branch } = params as { owner: string; repo: string; branch: string };
         const result = await c.getBranch(owner, repo, branch);
         return jsonResult({
@@ -278,7 +279,7 @@ export function createBranchTools(client: GitHubClient | null): ToolDefinition[]
     },
     {
       tool: createBranchTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, ...rest } = params as {
           owner: string;
           repo: string;
@@ -296,7 +297,7 @@ export function createBranchTools(client: GitHubClient | null): ToolDefinition[]
     },
     {
       tool: deleteBranchTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, branch } = params as { owner: string; repo: string; branch: string };
         const result = await c.deleteBranch(owner, repo, branch);
         return jsonResult(result);
@@ -304,7 +305,7 @@ export function createBranchTools(client: GitHubClient | null): ToolDefinition[]
     },
     {
       tool: compareBranchesTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, base, head } = params as {
           owner: string;
           repo: string;

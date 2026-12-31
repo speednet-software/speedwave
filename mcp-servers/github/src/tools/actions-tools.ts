@@ -9,6 +9,7 @@ import {
   jsonResult,
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitHubClient } from '../client.js';
 import { GitHubWorkflowRun } from '../types.js';
@@ -416,13 +417,13 @@ const downloadArtifactTool: Tool = {
 
 /**
  * Builds the GitHub Actions tool definitions for the GitHub worker.
- * @param client - GitHub client instance (null when the service is not configured)
+ * @param getClient - Returns the current GitHub client
  */
-export function createActionsTools(client: GitHubClient | null): ToolDefinition[] {
+export function createActionsTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [
     {
       tool: listWorkflowRunsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, ...options } = params as {
           owner: string;
           repo: string;
@@ -436,7 +437,7 @@ export function createActionsTools(client: GitHubClient | null): ToolDefinition[
     },
     {
       tool: getWorkflowRunTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, run_id } = params as { owner: string; repo: string; run_id: number };
         const result = await c.getWorkflowRun(owner, repo, run_id);
         return jsonResult(result);
@@ -444,7 +445,7 @@ export function createActionsTools(client: GitHubClient | null): ToolDefinition[
     },
     {
       tool: getRunLogsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, run_id } = params as { owner: string; repo: string; run_id: number };
         const result = await c.getRunLogs(owner, repo, run_id);
         return jsonResult(result);
@@ -452,7 +453,7 @@ export function createActionsTools(client: GitHubClient | null): ToolDefinition[
     },
     {
       tool: rerunWorkflowTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, run_id } = params as { owner: string; repo: string; run_id: number };
         const result = await c.rerunWorkflow(owner, repo, run_id);
         return jsonResult(result);
@@ -460,7 +461,7 @@ export function createActionsTools(client: GitHubClient | null): ToolDefinition[
     },
     {
       tool: triggerWorkflowTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, ...rest } = params as {
           owner: string;
           repo: string;
@@ -474,7 +475,7 @@ export function createActionsTools(client: GitHubClient | null): ToolDefinition[
     },
     {
       tool: listWorkflowRunArtifactsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, run_id, limit } = params as {
           owner: string;
           repo: string;
@@ -495,7 +496,7 @@ export function createActionsTools(client: GitHubClient | null): ToolDefinition[
     },
     {
       tool: downloadArtifactTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, artifact_id } = params as {
           owner: string;
           repo: string;

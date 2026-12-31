@@ -6,15 +6,14 @@ import {
   Tool,
   ToolDefinition,
   jsonResult,
-  errorResult,
-  notConfiguredMessage,
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { RedmineClient } from '../client.js';
-import { withRedmineErrors } from './error-handling.js';
+import { withRedmineErrors, withClient } from './error-handling.js';
 
 const listRelationsTool: Tool = {
   name: 'listRelations',
@@ -202,32 +201,23 @@ type RelationType =
 
 /**
  * Tool handler function
- * @param client - Redmine client instance
+ * @param getClient - Returns the current Redmine client
  */
-export function createRelationTools(client: RedmineClient | null): ToolDefinition[] {
-  const unconfigured = async () => errorResult(notConfiguredMessage('Redmine'));
-  if (!client) {
-    return [
-      { tool: listRelationsTool, handler: unconfigured },
-      { tool: createRelationTool, handler: unconfigured },
-      { tool: deleteRelationTool, handler: unconfigured },
-    ];
-  }
-
+export function createRelationTools(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [
     {
       tool: listRelationsTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { issue_id } = params as { issue_id: number };
         return withRedmineErrors({ issue_id }, async () => {
           const result = await client.listRelations(issue_id);
           return jsonResult(result);
         });
-      },
+      }),
     },
     {
       tool: createRelationTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { issue_id, issue_to_id, relation_type, delay } = params as {
           issue_id: number;
           issue_to_id: number;
@@ -243,17 +233,17 @@ export function createRelationTools(client: RedmineClient | null): ToolDefinitio
           });
           return jsonResult(result);
         });
-      },
+      }),
     },
     {
       tool: deleteRelationTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { relation_id } = params as { relation_id: number };
         return withRedmineErrors({ relation_id }, async () => {
           await client.deleteRelation(relation_id);
           return jsonResult({ ok: true });
         });
-      },
+      }),
     },
   ];
 }

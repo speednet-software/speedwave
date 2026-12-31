@@ -6,20 +6,12 @@
 import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import axios, { type AxiosInstance, type AxiosRequestConfig } from 'axios';
-import {
-  ts,
-  withSetupGuidance,
-  TIMEOUTS,
-  ConnectionStatusTracker,
-  backgroundConnectionTest,
-} from '@speedwave/mcp-shared';
-import type { ConnectionTestResult, HealthStatus } from '@speedwave/mcp-shared';
-import { readCredentials } from './auth.js';
+import { ts, withSetupGuidance, TIMEOUTS, type Credentials } from '@speedwave/mcp-shared';
+import { atlassianConfig } from './auth.js';
 import type { AtlassianConfig } from './types.js';
 import { ScopeError } from './scope.js';
 
 export type { AtlassianConfig } from './types.js';
-export type { ConnectionTestResult } from '@speedwave/mcp-shared';
 
 /** Max retry attempts (in addition to the initial try). */
 const MAX_RETRIES = 3;
@@ -69,20 +61,20 @@ function backoff(n: number): number {
 }
 
 /**
+ * Builds the Atlassian client from the credential values.
+ * @param credentials - Values read for the Atlassian credential fields
+ */
+export function createAtlassianClient(credentials: Credentials): AtlassianClient {
+  return new AtlassianClient(atlassianConfig(credentials));
+}
+
+/**
  * Atlassian Cloud REST client (Jira v3 + Agile 1.0, Confluence v2 + v1). Domain modules in
  * `./domains/` call the low-level {@link get}/{@link post}/etc.; this class owns auth, retry, error formatting.
  */
 export class AtlassianClient {
   private readonly http: AxiosInstance;
   private readonly config: AtlassianConfig;
-  /** Connection status tracker. Updated by background test scheduled in init. */
-  public readonly statusTracker = new ConnectionStatusTracker();
-
-  /** Shared health snapshot. Read by the index.ts healthCheck callback. */
-  getHealthStatus(): HealthStatus {
-    return this.statusTracker.getHealth();
-  }
-
   /**
    * Build the client; throws if `config.siteUrl` is not `https://*.atlassian.net` (SSRF guard, not bypassable).
    * @param config - Resolved worker configuration (from `/tokens`).
@@ -263,16 +255,6 @@ export class AtlassianClient {
     );
   }
 
-  /** Lightweight connectivity/credentials check (`GET /rest/api/3/myself`); `{ success: false, error }` otherwise. */
-  async testConnection(): Promise<ConnectionTestResult> {
-    try {
-      await this.get<unknown>('/rest/api/3/myself');
-      return { success: true };
-    } catch (error) {
-      return { success: false, error: AtlassianClient.formatError(error) };
-    }
-  }
-
   /**
    * Map an error to a concise, user-facing message. Guarantees no credential material
    * (`Authorization` header, base64 `email:token`, raw token) appears even if it reached the error object.
@@ -348,37 +330,5 @@ export class AtlassianClient {
     return message
       .replace(/Basic\s+[A-Za-z0-9+/=]+/gi, 'Basic ***REDACTED***')
       .replace(/ATATT[A-Za-z0-9_-]{20,}/g, '***REDACTED_ATLASSIAN_TOKEN***');
-  }
-}
-
-/**
- * Build an {@link AtlassianClient} from `/tokens` and verify connectivity. Returns `null` (never throws)
- * if credentials are missing/invalid or the connection test fails — worker starts "not configured".
- */
-export async function initializeAtlassianClient(): Promise<AtlassianClient | null> {
-  try {
-    const config = await readCredentials();
-    if (!config) return null;
-
-    const client = new AtlassianClient(config);
-    backgroundConnectionTest(
-      client.statusTracker,
-      async () => {
-        const result = await client.testConnection();
-        if (!result.success) {
-          throw new Error(result.error ?? 'connection test failed');
-        }
-      },
-      'Atlassian'
-    );
-    console.log(
-      `${ts()} ✅ Atlassian client initialized (site: ${new URL(config.siteUrl).host}), connection test scheduled`
-    );
-    return client;
-  } catch (error) {
-    console.warn(
-      `${ts()} Failed to initialize Atlassian client: ${AtlassianClient.formatError(error)}`
-    );
-    return null;
   }
 }
