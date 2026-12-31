@@ -179,9 +179,11 @@ mod tests {
         );
         assert!(
             ts.contains(&format!(
-                "'{crate::chat_events::MODEL_SWITCH_FAILED_EVENT}'"
+                "'{}'",
+                crate::chat_events::MODEL_SWITCH_FAILED_EVENT
             )),
-            "claude-control.ts must name the {crate::chat_events::MODEL_SWITCH_FAILED_EVENT} event"
+            "claude-control.ts must name the {} event",
+            crate::chat_events::MODEL_SWITCH_FAILED_EVENT
         );
     }
 
@@ -232,8 +234,9 @@ mod tests {
             "ClaudeSessionInfoState has a state the Rust enum lacks"
         );
         assert!(
-            ts.contains(&format!("'{crate::chat_events::SESSION_INFO_EVENT}'")),
-            "claude-control.ts must name the {crate::chat_events::SESSION_INFO_EVENT} event"
+            ts.contains(&format!("'{}'", crate::chat_events::SESSION_INFO_EVENT)),
+            "claude-control.ts must name the {} event",
+            crate::chat_events::SESSION_INFO_EVENT
         );
     }
 
@@ -674,8 +677,9 @@ mod tests {
     fn title_changed_event_matches_its_ts_mirror() {
         let src = include_str!("../../src/src/app/models/chat.ts");
         assert!(
-            src.contains(&format!("'{crate::chat_events::TITLE_CHANGED_EVENT}'")),
-            "chat.ts must name the {crate::chat_events::TITLE_CHANGED_EVENT} event"
+            src.contains(&format!("'{}'", crate::chat_events::TITLE_CHANGED_EVENT)),
+            "chat.ts must name the {} event",
+            crate::chat_events::TITLE_CHANGED_EVENT
         );
         let sample = TitleChangedEvent {
             project: "proj".into(),

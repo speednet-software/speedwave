@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use speedwave_runtime::api::chat::{build_picker, plan_for, ChatService, ModelPicker};
-use speedwave_runtime::api::config::LlmProviderKind;
 use speedwave_runtime::api::settings::{self, ProjectSettings};
 
 use crate::types::check_project;
@@ -43,6 +42,7 @@ mod tests {
     use super::*;
     use speedwave_runtime::api::chat::PickerRow;
     use speedwave_runtime::api::config;
+    use speedwave_runtime::api::config::LlmProviderKind;
     use speedwave_runtime::api::defaults::canonical_anthropic_model_id;
 
     fn idle_chat() -> Arc<ChatService> {
