@@ -12,8 +12,8 @@ export interface OpenCards {
   active_card_id: string | null;
 }
 
-/** What a tab contributes to its saved card. */
-export interface CardState {
-  sessionId: string | null;
-  turnInProgress: boolean;
+/** What `attach_chat` returns; mirrors `ChatSnapshot` in `speedwave-runtime`. */
+export interface ChatSnapshot {
+  cards: OpenCards;
+  tabs: readonly unknown[];
 }

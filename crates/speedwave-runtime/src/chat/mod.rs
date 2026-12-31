@@ -14,7 +14,6 @@ mod session_model;
 mod session_title;
 mod workflow_progress;
 
-pub use cards::{restorable, restorable_among};
 pub use chat_registry::validate_tab_id;
 pub use control_channel::{
     AccountInfo, ContextCategory, ContextKind, ContextUsage, ExtraUsage, ModelRow,

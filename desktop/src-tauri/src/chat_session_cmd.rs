@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use speedwave_runtime::api::chat::{
-    validate_session_id, validate_tab_id, ChatService, ContextUsage, ModelSwitchOutcome, PlanUsage,
-    SessionInfoState, WireContentBlock,
+    validate_session_id, validate_tab_id, ChatService, ChatSnapshot, ContextUsage,
+    ModelSwitchOutcome, PlanUsage, SessionInfoState, WireContentBlock,
 };
 
 use crate::types::check_project;
@@ -55,6 +55,39 @@ pub(crate) async fn close_chat_tab(
     tokio::task::spawn_blocking(move || chat.close_tab(&tab_id))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn open_chat_card(
+    tab_id: String,
+    project: String,
+    state: tauri::State<'_, Arc<ChatService>>,
+) -> Result<(), String> {
+    let chat = state.inner().clone();
+    tokio::task::spawn_blocking(move || chat.open_card(&tab_id, &project))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn set_active_chat_card(
+    tab_id: String,
+    state: tauri::State<'_, Arc<ChatService>>,
+) -> Result<(), String> {
+    let chat = state.inner().clone();
+    tokio::task::spawn_blocking(move || chat.set_active_card(&tab_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn attach_chat(
+    state: tauri::State<'_, Arc<ChatService>>,
+) -> Result<ChatSnapshot, String> {
+    let chat = state.inner().clone();
+    tokio::task::spawn_blocking(move || chat.subscribe().snapshot)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -303,6 +336,9 @@ mod tests {
         let source = include_str!("chat_session_cmd.rs");
         for (signature, call) in [
             ("async fn close_chat_tab(", "chat.close_tab("),
+            ("async fn open_chat_card(", "chat.open_card("),
+            ("async fn set_active_chat_card(", "chat.set_active_card("),
+            ("async fn attach_chat(", "chat.subscribe("),
             ("async fn switch_chat_model(", "chat.switch_model("),
             ("async fn apply_chat_effort(", "chat.apply_effort("),
             ("async fn get_plan_usage(", "chat.plan_usage("),

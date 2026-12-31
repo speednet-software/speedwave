@@ -694,4 +694,35 @@ mod tests {
         let body = "  | {\n      /** e.g. { chunk_type: 'Foo' } */\n      chunk_type: 'Bar';\n    }\n  | { chunk_type: 'Baz'; data: { x: string } };";
         assert_eq!(ts_chunk_type_tags(body), vec!["Bar", "Baz"]);
     }
+
+    #[test]
+    fn open_cards_match_the_ts_mirror() {
+        use speedwave_runtime::api::session::{OpenCard, OpenCards};
+        let ts = include_str!("../../src/src/app/models/chat-cards.ts");
+
+        assert_eq!(
+            crate::ts_mirror::rust_fields(&OpenCards::default()),
+            crate::ts_mirror::ts_interface_fields(ts, "OpenCards")
+        );
+        assert_eq!(
+            crate::ts_mirror::rust_fields(&OpenCard::default()),
+            crate::ts_mirror::ts_interface_fields(ts, "OpenCard")
+        );
+    }
+
+    #[test]
+    fn chat_snapshot_matches_the_ts_mirror() {
+        use speedwave_runtime::api::chat::ChatSnapshot;
+        use speedwave_runtime::api::session::OpenCards;
+        let ts = include_str!("../../src/src/app/models/chat-cards.ts");
+        let snapshot = ChatSnapshot {
+            cards: OpenCards::default(),
+            tabs: Vec::new(),
+        };
+
+        assert_eq!(
+            crate::ts_mirror::rust_fields(&snapshot),
+            crate::ts_mirror::ts_interface_fields(ts, "ChatSnapshot")
+        );
+    }
 }

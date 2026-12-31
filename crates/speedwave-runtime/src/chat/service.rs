@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::chat::cards::read_restorable;
+use crate::chat::cards::{
+    open_card, remove_card, remove_project_cards, set_active_card, CardUpdate,
+};
 use crate::chat::chat_registry::{
     self, clear_chat_sessions, close_project_chat_sessions, ChatSessions, SharedChatSessions,
 };
@@ -15,7 +17,7 @@ use crate::chat::operations;
 use crate::chat::pii_display::{detokenize_summaries, detokenize_transcript, load_display_policy};
 use crate::chat::retry::{self, RetryError};
 use crate::chat::session::WireContentBlock;
-use crate::session::{OpenCards, QueuedMessageService};
+use crate::session::QueuedMessageService;
 use crate::stream::QueuedMessage;
 
 const MAX_QUEUED_LEN: usize = 1_000_000;
@@ -52,19 +54,27 @@ impl ChatService {
 
     /// Subscribes to the events published from now on, with the state they continue from.
     ///
-    /// The snapshot and the receiver are taken under the lock events are published under, so
+    /// The snapshot and the receiver are taken under the locks events are published under, so
     /// the first event the receiver yields follows the snapshot with no gap and no duplicate.
-    /// Reads the saved open cards, so the call blocks. A receiver that gets
-    /// `RecvError::Lagged` calls `subscribe()` again and rebuilds its state from the snapshot.
+    /// A receiver that gets `RecvError::Lagged` calls `subscribe()` again and rebuilds its
+    /// state from the snapshot.
     pub fn subscribe(&self) -> ChatSubscription {
-        let cards = read_restorable(self.ctx.data_dir()).unwrap_or_else(|e| {
-            log::warn!("open cards left out of the snapshot: {e}");
-            OpenCards::default()
-        });
-        self.ctx.subscribe(cards, || self.registry.tab_identities())
+        self.ctx.subscribe(|| self.registry.tab_identities())
+    }
+
+    /// Adds a card to the open cards; a card already open in that project stays as it is.
+    pub fn open_card(&self, tab_id: &str, project: &str) -> Result<(), String> {
+        self.ctx.edit_cards(|open| open_card(open, tab_id, project))
+    }
+
+    /// Marks a card on the list as the one in view.
+    pub fn set_active_card(&self, tab_id: &str) -> Result<(), String> {
+        self.ctx.edit_cards(|open| set_active_card(open, tab_id))
     }
 
     /// Starts a session in a tab, resuming a conversation when `resume_session_id` is given.
+    ///
+    /// A fresh process runs no turn, so the card of the tab stops reporting one.
     pub fn start(
         &self,
         project: &str,
@@ -83,7 +93,9 @@ impl ChatService {
             model,
             Arc::clone(&self.registry),
             self.ctx.clone(),
-        )
+        )?;
+        self.ctx
+            .edit_cards(|open| Ok(CardUpdate::session_started().apply(open, tab_id)))
     }
 
     /// Sends a user message to the session of a tab.
@@ -123,13 +135,17 @@ impl ChatService {
         chat_registry::validate_tab_id(tab_id)?;
         let closed = operations::close_chat_tab_inner(&self.registry, tab_id);
         self.ctx.forget_tab(tab_id);
-        closed
+        let saved = self.ctx.edit_cards(|open| Ok(remove_card(open, tab_id)));
+        closed.and(saved)
     }
 
     /// Stops and removes every session of a project.
     pub fn close_project(&self, project: &str) {
         close_project_chat_sessions(&self.registry, project);
         self.forget_closed_tabs();
+        let _ = self
+            .ctx
+            .edit_cards(|open| Ok(remove_project_cards(open, project)));
     }
 
     /// Stops and removes every session.
@@ -311,15 +327,30 @@ mod tests {
     };
     use crate::chat::pii_display::DisplayPolicy;
     use crate::chat::session::{emit_sanitized_chunk, StreamChunk, TurnOrigin};
+    use crate::session::{OpenCard, OpenCards};
     use tokio::sync::broadcast;
     use tokio::sync::broadcast::error::TryRecvError;
 
     fn service() -> Arc<ChatService> {
-        ChatService::new(
-            std::env::temp_dir(),
-            Arc::new(NoopHost),
-            QueuedMessageService::new(),
-        )
+        service_in(tempfile::tempdir().unwrap().keep())
+    }
+
+    fn service_in(data_dir: PathBuf) -> Arc<ChatService> {
+        ChatService::new(data_dir, Arc::new(NoopHost), QueuedMessageService::new())
+    }
+
+    fn saved_cards(dir: &std::path::Path) -> OpenCards {
+        crate::session::read_open_cards(dir)
+    }
+
+    fn drain_cards_changed(events: &mut broadcast::Receiver<ChatEvent>) -> Vec<OpenCards> {
+        let mut seen = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let ChatEvent::CardsChanged(open) = event {
+                seen.push(open);
+            }
+        }
+        seen
     }
 
     fn publish_chunk(chat: &ChatService, chunk: StreamChunk) {
@@ -339,8 +370,12 @@ mod tests {
     }
 
     fn result() -> StreamChunk {
+        result_for("s")
+    }
+
+    fn result_for(session_id: &str) -> StreamChunk {
         StreamChunk::Result {
-            session_id: "s".to_string(),
+            session_id: session_id.to_string(),
             total_cost: None,
             usage: None,
             result_text: None,
@@ -703,5 +738,125 @@ mod tests {
         chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
 
         assert!(!tab_snapshot(&chat, TEST_TAB_ID).unwrap().running);
+    }
+
+    const CARD_ID: &str = "550e8400-e29b-41d4-a716-446655440000";
+    const SESSION_ID: &str = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
+
+    #[test]
+    fn opening_a_card_writes_it_to_the_file_and_publishes_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = service_in(dir.path().to_path_buf());
+        let mut events = chat.subscribe().events;
+
+        chat.open_card(CARD_ID, "acme").unwrap();
+
+        let expected = OpenCards {
+            cards: vec![OpenCard {
+                card_id: CARD_ID.to_string(),
+                project: "acme".to_string(),
+                session_id: None,
+                turn_in_progress: false,
+            }],
+            active_card_id: None,
+        };
+        assert_eq!(saved_cards(dir.path()), expected);
+        assert_eq!(drain_cards_changed(&mut events), [expected.clone()]);
+        assert_eq!(chat.subscribe().snapshot.cards, expected);
+    }
+
+    #[test]
+    fn setting_the_active_card_writes_the_active_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = service_in(dir.path().to_path_buf());
+        chat.open_card(CARD_ID, "acme").unwrap();
+        let mut events = chat.subscribe().events;
+
+        chat.set_active_card(CARD_ID).unwrap();
+
+        assert_eq!(
+            saved_cards(dir.path()).active_card_id.as_deref(),
+            Some(CARD_ID)
+        );
+        assert_eq!(drain_cards_changed(&mut events).len(), 1);
+    }
+
+    #[test]
+    fn an_unknown_card_cannot_become_active() {
+        let chat = service();
+
+        assert_eq!(
+            chat.set_active_card(CARD_ID).unwrap_err(),
+            "unknown chat card"
+        );
+    }
+
+    #[test]
+    fn closing_a_tab_removes_its_card_from_the_file_and_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = service_in(dir.path().to_path_buf());
+        chat.open_card(CARD_ID, "acme").unwrap();
+        chat.set_active_card(CARD_ID).unwrap();
+        let mut events = chat.subscribe().events;
+
+        chat.close_tab(CARD_ID).unwrap();
+
+        assert_eq!(saved_cards(dir.path()), OpenCards::default());
+        assert!(chat.subscribe().snapshot.cards.cards.is_empty());
+        assert_eq!(drain_cards_changed(&mut events).len(), 1);
+    }
+
+    #[test]
+    fn closing_a_project_removes_its_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = service_in(dir.path().to_path_buf());
+        chat.open_card(CARD_ID, "acme").unwrap();
+        chat.open_card(OTHER_TAB_ID, "resql").unwrap();
+
+        chat.close_project("acme");
+
+        let left = saved_cards(dir.path());
+        assert_eq!(left.cards.len(), 1);
+        assert_eq!(left.cards[0].card_id, OTHER_TAB_ID);
+    }
+
+    #[test]
+    fn the_eleventh_card_is_refused_and_leaves_the_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = service_in(dir.path().to_path_buf());
+        for i in 0..10 {
+            chat.open_card(&format!("550e8400-e29b-41d4-a716-{i:012}"), "acme")
+                .unwrap();
+        }
+
+        let err = chat.open_card(CARD_ID, "acme").unwrap_err();
+
+        assert_eq!(err, "tab limit reached");
+        assert_eq!(saved_cards(dir.path()).cards.len(), 10);
+    }
+
+    #[test]
+    fn a_card_with_a_path_traversal_id_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = service_in(dir.path().to_path_buf());
+
+        assert!(chat.open_card("../x", "acme").is_err());
+        assert!(chat.open_card(CARD_ID, "../x").is_err());
+        assert_eq!(saved_cards(dir.path()), OpenCards::default());
+    }
+
+    #[test]
+    fn the_session_id_and_the_turn_flag_of_a_card_follow_its_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = service_in(dir.path().to_path_buf());
+        chat.open_card(TEST_TAB_ID, "acme").unwrap();
+
+        publish_chunk(&chat, turn_started());
+        assert!(saved_cards(dir.path()).cards[0].turn_in_progress);
+        publish_chunk(&chat, result_for(SESSION_ID));
+
+        let card = saved_cards(dir.path()).cards.remove(0);
+        assert_eq!(card.session_id.as_deref(), Some(SESSION_ID));
+        assert!(!card.turn_in_progress);
     }
 }

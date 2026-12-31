@@ -8,7 +8,6 @@ mod auth;
 mod auth_commands;
 mod bridges;
 mod browser;
-mod chat_cards_cmd;
 mod chat_events;
 mod chat_host;
 mod chat_session_cmd;
@@ -963,9 +962,10 @@ fn main() {
             chat_session_cmd::submit_question_answer,
             chat_session_cmd::stop_chat,
             chat_session_cmd::close_chat_tab,
+            chat_session_cmd::open_chat_card,
+            chat_session_cmd::set_active_chat_card,
+            chat_session_cmd::attach_chat,
             chat_session_cmd::reset_chat_tabs,
-            chat_cards_cmd::save_open_cards,
-            chat_cards_cmd::load_open_cards,
             chat_session_cmd::get_chat_session_info,
             chat_session_cmd::switch_chat_model,
             chat_session_cmd::apply_chat_effort,

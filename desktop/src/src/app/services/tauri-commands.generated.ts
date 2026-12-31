@@ -74,9 +74,10 @@ export type CommandName =
   | 'submit_question_answer'
   | 'stop_chat'
   | 'close_chat_tab'
+  | 'open_chat_card'
+  | 'set_active_chat_card'
+  | 'attach_chat'
   | 'reset_chat_tabs'
-  | 'save_open_cards'
-  | 'load_open_cards'
   | 'get_chat_session_info'
   | 'switch_chat_model'
   | 'apply_chat_effort'
@@ -566,16 +567,23 @@ export function closeChatTab<T = unknown>(tauri: TauriInvoker, ...rest: CommandR
   return tauri.invoke<T>('close_chat_tab', ...rest);
 }
 
+export function openChatCard<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('open_chat_card', ...rest);
+}
+
+export function setActiveChatCard<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('set_active_chat_card', ...rest);
+}
+
+export function attachChat<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('attach_chat', ...rest);
+}
+
 export function resetChatTabs<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
   return tauri.invoke<T>('reset_chat_tabs', ...rest);
-}
-
-export function saveOpenCards<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
-  return tauri.invoke<T>('save_open_cards', ...rest);
-}
-
-export function loadOpenCards<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
-  return tauri.invoke<T>('load_open_cards', ...rest);
 }
 
 export function getChatSessionInfo<T = unknown>(

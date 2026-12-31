@@ -34,7 +34,6 @@ import { LoggerService } from './logger.service';
 import { DEFAULT_ALIAS } from './model-picker.service';
 import type { ClaudeContextUsage, ModelSwitchOutcome } from '../models/claude-control';
 import type { ChatSessionEventKind } from '../models/notifications';
-import type { CardState } from '../models/chat-cards';
 import {
   isBlankOrSlashOnly,
   isControlShaped,
@@ -1152,17 +1151,6 @@ export class ChatSessionStore {
   );
 
   readonly isStreamingFromState: Signal<boolean> = computed(() => this._state().is_streaming);
-
-  readonly card: Signal<CardState> = computed(
-    () => {
-      const sessionId = this.lastKnownSessionIdSignal();
-      const cutOff = sessionId !== null && sessionId === this._turnCutOffSession();
-      return { sessionId, turnInProgress: this.isStreamingFromState() || cutOff };
-    },
-    {
-      equal: (a, b) => a.sessionId === b.sessionId && a.turnInProgress === b.turnInProgress,
-    }
-  );
 
   readonly hasConversation: Signal<boolean> = computed(() => this._state().entries.length > 0);
 

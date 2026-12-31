@@ -5,10 +5,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::Serialize;
 use tokio::sync::broadcast;
 
+use crate::chat::cards::{load_cards, CardUpdate};
 use crate::chat::control_channel::{ModelSwitchFailedEvent, SessionInfoEvent, SessionInfoState};
 use crate::chat::session::{ends_turn, StreamChunk};
 use crate::chat::session_title::TitleChangedEvent;
-use crate::session::{OpenCards, QueuedMessageService};
+use crate::session::{write_open_cards, OpenCards, QueuedMessageService};
 
 /// Events a subscriber may fall behind by before it gets `RecvError::Lagged`.
 pub const CHAT_EVENT_CAPACITY: usize = 1024;
@@ -53,6 +54,8 @@ pub enum ChatEvent {
         /// What happened.
         kind: SessionEvent,
     },
+    /// The list of open cards changed; carries the whole list.
+    CardsChanged(OpenCards),
 }
 
 /// What a chat session needs from the process that hosts it.
@@ -198,7 +201,8 @@ impl ChatState {
             }
             ChatEvent::ModelSwitchFailed(_)
             | ChatEvent::TitleChanged(_)
-            | ChatEvent::SessionEvent { .. } => {}
+            | ChatEvent::SessionEvent { .. }
+            | ChatEvent::CardsChanged(_) => {}
         }
     }
 
@@ -220,6 +224,7 @@ impl ChatState {
 pub(crate) struct ChatContext {
     events: broadcast::Sender<ChatEvent>,
     state: Arc<Mutex<ChatState>>,
+    cards: Arc<Mutex<OpenCards>>,
     host: Arc<dyn ChatHost>,
     queue: QueuedMessageService,
     data_dir: PathBuf,
@@ -232,9 +237,11 @@ impl ChatContext {
         queue: QueuedMessageService,
     ) -> Self {
         let (events, _) = broadcast::channel(CHAT_EVENT_CAPACITY);
+        let cards = load_cards(&data_dir);
         Self {
             events,
             state: Arc::default(),
+            cards: Arc::new(Mutex::new(cards)),
             host,
             queue,
             data_dir,
@@ -245,17 +252,46 @@ impl ChatContext {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn publish(&self, event: ChatEvent) {
-        let mut state = self.lock_state();
-        state.record(&event);
-        let _ = self.events.send(event);
+    fn lock_cards(&self) -> MutexGuard<'_, OpenCards> {
+        self.cards.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn subscribe(
+    pub(crate) fn publish(&self, event: ChatEvent) {
+        let card_update = match &event {
+            ChatEvent::Chunk { tab_id, chunk } => {
+                CardUpdate::from_chunk(chunk).map(|update| (tab_id.clone(), update))
+            }
+            _ => None,
+        };
+        {
+            let mut state = self.lock_state();
+            state.record(&event);
+            let _ = self.events.send(event);
+        }
+        if let Some((tab_id, update)) = card_update {
+            let _ = self.edit_cards(|open| Ok(update.apply(open, &tab_id)));
+        }
+    }
+
+    pub(crate) fn edit_cards(
         &self,
-        cards: OpenCards,
-        tabs: impl FnOnce() -> Vec<TabIdentity>,
-    ) -> ChatSubscription {
+        edit: impl FnOnce(&mut OpenCards) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let mut open = self.lock_cards();
+        let changed = edit(&mut open)?;
+        let mut written = Ok(());
+        if changed {
+            written = write_open_cards(&self.data_dir, &open).map_err(|e| {
+                log::error!("open cards file not written: {e}");
+                format!("the open cards could not be saved: {e}")
+            });
+            self.publish(ChatEvent::CardsChanged(open.clone()));
+        }
+        written
+    }
+
+    pub(crate) fn subscribe(&self, tabs: impl FnOnce() -> Vec<TabIdentity>) -> ChatSubscription {
+        let cards = self.lock_cards();
         let state = self.lock_state();
         let events = self.events.subscribe();
         let tabs = tabs()
@@ -263,7 +299,10 @@ impl ChatContext {
             .map(|identity| state.tab_snapshot(identity))
             .collect();
         ChatSubscription {
-            snapshot: ChatSnapshot { cards, tabs },
+            snapshot: ChatSnapshot {
+                cards: cards.clone(),
+                tabs,
+            },
             events,
         }
     }
@@ -320,9 +359,10 @@ pub(crate) mod test_support {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "test setup may unwrap freely")]
     pub(crate) fn context() -> ChatContext {
         ChatContext::new(
-            std::env::temp_dir(),
+            tempfile::tempdir().unwrap().keep(),
             Arc::new(NoopHost),
             QueuedMessageService::new(),
         )

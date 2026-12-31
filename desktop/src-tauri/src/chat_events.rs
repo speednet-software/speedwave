@@ -44,6 +44,7 @@ fn forward(app: &tauri::AppHandle, event: ChatEvent) {
             tab_id,
             kind,
         } => crate::notifications::notify_session_event(app, &project, &tab_id, kind),
+        ChatEvent::CardsChanged(_) => {}
     }
 }
 

@@ -10,10 +10,11 @@ import {
 import { Clipboard } from '@angular/cdk/clipboard';
 import { TauriService } from './tauri.service';
 import {
+  attachChat,
   closeChatTab,
-  loadOpenCards,
+  openChatCard,
   resetChatTabs,
-  saveOpenCards,
+  setActiveChatCard,
   tabOwningTranscript,
 } from './tauri-commands.generated';
 import { ProjectStateService, type ProjectStatus } from './project-state.service';
@@ -42,7 +43,7 @@ import {
 } from '../models/claude-control';
 import { CHAT_SESSION_EVENT, type ChatSessionEvent } from '../models/notifications';
 import type { ConversationStateTree } from '../models/state-tree';
-import type { OpenCard, OpenCards } from '../models/chat-cards';
+import type { ChatSnapshot, OpenCard, OpenCards } from '../models/chat-cards';
 import {
   type ChatInput,
   type ChatMessage,
@@ -119,8 +120,9 @@ export class ChatStateService {
   private _boot: Promise<OpenCards | null> | null = null;
   private _restoreStarted = false;
   private _recentTabIds: readonly string[] = [];
-  private _cardsSaved: Promise<void> = Promise.resolve();
-  private _lastSavedCards = '';
+  private _cardCalls: Promise<void> = Promise.resolve();
+  private _activeCardSent = '';
+  private readonly _cardsKnown = new Set<string>();
   private _restorePending = false;
   private _placeholder: ChatSessionStore | null = null;
   private readonly _heldCards = new Map<string, string>();
@@ -131,7 +133,7 @@ export class ChatStateService {
   private readonly _closingTabs = new Set<Promise<void>>();
   private readonly _closeRequest = signal<string | null>(null);
   private readonly _chatViewOpen = signal(false);
-  private readonly _savingCards = signal(false);
+  private readonly _cardsLive = signal(false);
   private readonly activeTabSeen = computed(
     () => this._chatViewOpen() && this.windowFocus.focused()
   );
@@ -209,8 +211,10 @@ export class ChatStateService {
     });
 
     effect(() => {
-      const open = this.openCardsSnapshot();
-      if (open) untracked(() => this.saveCards(open));
+      if (!this._cardsLive()) return;
+      const tabs = this._tabs();
+      const active = this._activeTabId();
+      untracked(() => this.syncCards(tabs, active));
     });
 
     effect((onCleanup) => {
@@ -221,29 +225,29 @@ export class ChatStateService {
     });
   }
 
-  private openCardsSnapshot(): OpenCards | null {
-    if (!this._savingCards()) return null;
-    const cards: OpenCard[] = Array.from(this._tabs().values(), (store) => {
-      const { sessionId, turnInProgress } = store.card();
-      return {
-        card_id: store.tabId,
-        project: store.project,
-        session_id: sessionId,
-        turn_in_progress: turnInProgress,
-      };
-    });
-    return { cards, active_card_id: this._activeTabId() };
+  private syncCards(tabs: ReadonlyMap<string, ChatSessionStore>, active: string): void {
+    for (const store of tabs.values()) {
+      if (this._cardsKnown.has(store.tabId)) continue;
+      this._cardsKnown.add(store.tabId);
+      this.enqueueCardCall('open_chat_card', () =>
+        this._tabs().has(store.tabId)
+          ? openChatCard<void>(this.tauri, { tabId: store.tabId, project: store.project })
+          : Promise.resolve()
+      );
+    }
+    if (active === '' || active === this._activeCardSent) return;
+    this._activeCardSent = active;
+    this.enqueueCardCall('set_active_chat_card', () =>
+      this._tabs().has(active)
+        ? setActiveChatCard<void>(this.tauri, { tabId: active })
+        : Promise.resolve()
+    );
   }
 
-  private saveCards(open: OpenCards): void {
-    const serialized = JSON.stringify(open);
-    if (serialized === this._lastSavedCards) return;
-    this._lastSavedCards = serialized;
-    this._cardsSaved = this._cardsSaved
-      .then(() => saveOpenCards<void>(this.tauri, { open }))
-      .catch((err: unknown) => {
-        this.log.warn(`[chat-state] save_open_cards invoke failed: ${String(err)}`);
-      });
+  private enqueueCardCall(name: string, call: () => Promise<void>): void {
+    this._cardCalls = this._cardCalls.then(call).catch((err: unknown) => {
+      this.log.warn(`[chat-state] ${name} invoke failed: ${String(err)}`);
+    });
   }
 
   private async backendOwnerOf(sessionId: string): Promise<ChatSessionStore | undefined> {
@@ -283,6 +287,7 @@ export class ChatStateService {
     if (!store) return;
     if (this._closeRequest() === tabId) this._closeRequest.set(null);
     this._heldCards.delete(tabId);
+    this._cardsKnown.delete(tabId);
     const ids = Array.from(this._tabs().keys());
     const remaining = new Map(this._tabs());
     remaining.delete(tabId);
@@ -624,7 +629,7 @@ export class ChatStateService {
     if (this._restorePending) {
       started = this.ensureListeners();
     } else {
-      this._savingCards.set(!this._cardsUnreadable);
+      this._cardsLive.set(!this._cardsUnreadable);
       this._placeholder = null;
       this.openInitialTabIfNone();
       started = this.activeStore().init();
@@ -644,12 +649,12 @@ export class ChatStateService {
   private async loadSavedCards(): Promise<OpenCards | null> {
     let loaded: OpenCards | null = null;
     try {
-      const saved = await loadOpenCards<OpenCards | undefined>(this.tauri);
-      if (saved && saved.cards.length > 0) loaded = saved;
+      const snapshot = await attachChat<ChatSnapshot | undefined>(this.tauri);
+      if (snapshot && snapshot.cards.cards.length > 0) loaded = snapshot.cards;
     } catch (err) {
       this._cardsUnreadable = true;
       this.log.warn(
-        `[chat-state] init: load_open_cards invoke failed, open cards are not saved in this session: ${String(err)}`
+        `[chat-state] init: attach_chat invoke failed, open cards are not synced in this session: ${String(err)}`
       );
     }
     return loaded;
@@ -661,7 +666,7 @@ export class ChatStateService {
     } finally {
       this._restorePending = false;
       this._placeholder = null;
-      this._savingCards.set(true);
+      this._cardsLive.set(true);
     }
   }
 
@@ -677,7 +682,9 @@ export class ChatStateService {
       this.log.warn(
         `[chat-state] restore: skipped ${saved.cards.length - cards.length} saved cards beyond the tab limit`
       );
+      for (const card of saved.cards.slice(cards.length)) this.dropSavedCard(card.card_id);
     }
+    for (const card of cards) this._cardsKnown.add(card.card_id);
     const stores = cards.map((card) => {
       const store = new ChatSessionStore(card.card_id, card.project, this.deps);
       store.setResumeDecider(this._resumeDecider);
@@ -691,6 +698,10 @@ export class ChatStateService {
       await this.restoreStores(stores, cards, saved.active_card_id);
     }
     if (placeholder !== null && placeholder !== replaced) await placeholder.init();
+  }
+
+  private dropSavedCard(tabId: string): void {
+    this.enqueueCardCall('close_chat_tab', () => closeChatTab<void>(this.tauri, { tabId }));
   }
 
   private takePlaceholder(): ChatSessionStore | null {
@@ -755,7 +766,7 @@ export class ChatStateService {
     store.setResumeDecider(this._resumeDecider);
     this._tabs.set(new Map([[store.tabId, store]]));
     this.setActiveTab(store.tabId);
-    this._placeholder = this._savingCards() ? null : store;
+    this._placeholder = this._cardsLive() ? null : store;
     return store;
   }
 
