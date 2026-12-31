@@ -15,6 +15,7 @@ use crate::consts::{MAX_FRAME_BYTES, MAX_HANDSHAKE_FRAME_BYTES, MAX_SEQ, PROTOCO
 use crate::wire::{is_object_text, FrameId};
 
 const AAD_LABEL: &[u8] = b"speedwave-remote-frame-v1";
+const AEAD_TAG_BYTES: usize = 16;
 const SEALED_TEXT_PATTERN: &str = "^[A-Za-z0-9_-]{22,}$";
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -335,6 +336,16 @@ impl FrameSender {
     ) -> Result<String, FrameError> {
         let seq = self.next_seq.ok_or(FrameError::SeqExhausted)?;
         let plaintext = serde_json::to_string(inner).map_err(|_| FrameError::Malformed)?;
+        let envelope = serde_json::to_string(&SealedEnvelope {
+            v: version,
+            seq,
+            ct: String::new(),
+        })
+        .map_err(|_| FrameError::Malformed)?;
+        ensure(
+            envelope.len() + sealed_text_len(plaintext.len()) <= MAX_FRAME_BYTES,
+            FrameError::TooLarge,
+        )?;
         let sealed = seal(key, seq, &aad(version, seq), plaintext.as_bytes())
             .map_err(|_| FrameError::TooLarge)?;
         serde_json::to_string(&SealedEnvelope {
@@ -414,6 +425,10 @@ fn bodies_of(generator: &mut SchemaGenerator, stage: Stage) -> Schema {
         }
     }
     json_schema!({ "anyOf": bodies })
+}
+
+fn sealed_text_len(plaintext_len: usize) -> usize {
+    ((plaintext_len + AEAD_TAG_BYTES) * 4).div_ceil(3)
 }
 
 fn stage_of(key: Option<&AeadKey>) -> Stage {
@@ -648,6 +663,48 @@ mod tests {
             receiver.receive(proof.as_bytes()),
             Err(FrameError::WrongStage)
         );
+    }
+
+    #[test]
+    fn the_computed_text_length_is_the_length_of_the_sealed_text() {
+        for length in 0..100 {
+            let plaintext = vec![b'a'; length];
+            let sealed =
+                seal(&key(1), 0, &aad(1, 0), &plaintext).unwrap_or_else(|_| panic!("seal"));
+            assert_eq!(
+                URL_SAFE_NO_PAD.encode(sealed).len(),
+                sealed_text_len(length)
+            );
+        }
+    }
+
+    #[test]
+    fn a_frame_is_refused_exactly_when_its_sealed_text_would_pass_the_limit() {
+        let mut sender = FrameSender::new(Direction::ServerToClient);
+        sender.authenticate(key(1));
+        let inner = |length: usize| InnerFrame {
+            frame_type: FrameType::Ok,
+            id: id("a"),
+            re: None,
+            body: RawValue::from_string(format!("\"{}\"", "a".repeat(length)))
+                .unwrap_or_else(|_| panic!("raw body")),
+        };
+        let accepted = |length: usize| sender.seal_frame(&key(1), 1, &inner(length));
+        let (mut low, mut high) = (3_145_000, 3_146_000);
+        assert!(accepted(low).is_ok());
+        assert_eq!(accepted(high), Err(FrameError::TooLarge));
+        while high - low > 1 {
+            let middle = (low + high) / 2;
+            if accepted(middle).is_ok() {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        let longest = accepted(low).unwrap_or_else(|_| panic!("accepted"));
+        assert!(longest.len() <= MAX_FRAME_BYTES);
+        assert!(longest.len() + 4 > MAX_FRAME_BYTES);
+        assert_eq!(accepted(high), Err(FrameError::TooLarge));
     }
 
     #[test]

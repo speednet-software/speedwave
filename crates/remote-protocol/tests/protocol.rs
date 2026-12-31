@@ -168,12 +168,7 @@ fn every_valid_frame_is_accepted_and_rebuilt_byte_for_byte() {
     for case in valid.as_array().unwrap() {
         let name = text(case, "name");
         let frame_text = text(case, "frame");
-        let mut receiver = receiver(&crypto, case);
-        for earlier in case["after"].as_array().unwrap() {
-            receiver
-                .receive(frame_of(&valid, earlier.as_str().unwrap()).as_bytes())
-                .unwrap_or_else(|e| panic!("{name}: earlier frame refused: {e}"));
-        }
+        let mut receiver = ready_receiver(&crypto, &valid, case);
         let frame = receiver
             .receive(frame_text.as_bytes())
             .unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -201,6 +196,16 @@ fn every_valid_frame_is_accepted_and_rebuilt_byte_for_byte() {
         events_seen.len(),
         speedwave_remote_protocol::EventKind::ALL.len()
     );
+}
+
+fn ready_receiver(crypto: &Value, valid: &Value, case: &Value) -> FrameReceiver {
+    let mut receiver = receiver(crypto, case);
+    for earlier in case["after"].as_array().unwrap() {
+        receiver
+            .receive(frame_of(valid, earlier.as_str().unwrap()).as_bytes())
+            .unwrap_or_else(|e| panic!("{}: earlier frame refused: {e}", text(case, "name")));
+    }
+    receiver
 }
 
 fn frame_of<'a>(valid: &'a Value, name: &str) -> &'a str {
@@ -237,7 +242,7 @@ fn every_strict_parser_refuses_the_array_form_of_what_it_reads() {
     for case in valid.as_array().unwrap() {
         let name = text(case, "name");
         let frame_text = text(case, "frame");
-        let frame = receiver(&crypto, case)
+        let frame = ready_receiver(&crypto, &valid, case)
             .receive(frame_text.as_bytes())
             .unwrap();
         let body: Value = serde_json::from_str(&frame.body.to_text().unwrap()).unwrap();
@@ -252,7 +257,7 @@ fn every_strict_parser_refuses_the_array_form_of_what_it_reads() {
             Some(_) => array_of(frame_text, &["v", "seq", "ct"]),
         };
         assert_eq!(
-            receiver(&crypto, case)
+            ready_receiver(&crypto, &valid, case)
                 .receive(array.as_bytes())
                 .err()
                 .map(|e| e.code().as_str()),
@@ -263,7 +268,7 @@ fn every_strict_parser_refuses_the_array_form_of_what_it_reads() {
             let inner = array_of(text(case, "inner"), &["type", "id", "re", "body"]);
             let forged = sealed_array_text(&key, &inner);
             assert_eq!(
-                receiver(&crypto, case)
+                ready_receiver(&crypto, &valid, case)
                     .receive(forged.as_bytes())
                     .err()
                     .map(|e| e.code().as_str()),
