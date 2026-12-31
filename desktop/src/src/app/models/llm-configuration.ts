@@ -1,4 +1,4 @@
-/** Kind wire values of `speedwave_llm_config::Kind` (serde renames). */
+/** Kind of an LLM configuration. */
 export type ConfigurationKind =
   | 'anthropic_oauth'
   | 'anthropic_api_key'
@@ -7,20 +7,18 @@ export type ConfigurationKind =
   | 'chatgpt_oauth'
   | 'openai_api_key';
 
-/** Mirror of `speedwave_llm_config::KindGroup`: where a kind sits in the add menu. */
-export type KindGroup = 'subscription' | 'api_key' | 'own_server';
+type KindGroup = 'subscription' | 'api_key' | 'own_server';
 
-/** Mirror of `speedwave_runtime::llm_configurations::ConfigurationStatus`. */
+/** Status of an LLM configuration. */
 export type ConfigurationStatus =
   'signed_in' | 'not_signed_in' | 'key_ok' | 'key_missing' | 'server_configured' | 'server_missing';
 
-/** Mirror of `llm_configurations::HarnessRef`. */
-export interface HarnessRef {
+interface HarnessRef {
   slug: string;
   name: string;
 }
 
-/** Mirror of `llm_configurations::ConfigurationView`; carries presence flags, never a key. */
+/** An LLM configuration as the backend lists it. */
 export interface ConfigurationView {
   id: string;
   kind: ConfigurationKind;
@@ -42,7 +40,7 @@ export interface ConfigurationList {
   managed_by_policy: boolean;
 }
 
-/** One row of the add-configuration menu (`list_llm_kinds`). */
+/** One kind of `list_llm_kinds`. */
 export interface KindOption {
   kind: ConfigurationKind;
   name: string;
@@ -58,27 +56,27 @@ export interface LlmConfigurationChange {
   restage_error: string | null;
 }
 
-/** Mirror of `speedwave_llm_config::DefaultPair`. */
+/** Default pair of a project. */
 export interface DefaultPair {
   harness: string;
   model?: string | null;
   configuration_id: string;
 }
 
-/** One model of a harness and the configuration that serves it. */
+/** One model of a harness. */
 export interface ModelChoice {
   model: string | null;
   configuration_id: string;
   configuration_name: string;
 }
 
-/** Why a harness cannot be picked and what would make it pickable. */
+/** Why a harness cannot be picked. */
 export interface Unavailable {
   reason: string;
   accepts: ConfigurationKind[];
 }
 
-/** A harness as the pickers list it (`list_llm_pairs`). */
+/** One harness of `list_llm_pairs`. */
 export interface HarnessChoice {
   slug: string;
   name: string;
@@ -87,7 +85,7 @@ export interface HarnessChoice {
   unavailable: Unavailable | null;
 }
 
-/** Result of `get_chat_pair`: the pair a tab runs, or would start with. */
+/** Result of `get_chat_pair`. */
 export interface ChatPair {
   harness: string;
   model: string | null;
@@ -126,17 +124,16 @@ export interface LlmConfigurationUpdate {
   clear_custom_headers: boolean;
 }
 
-/**
- * Kinds that sign in with a subscription instead of holding a key or an address.
- * @param kind - the configuration kind.
- * @returns whether the kind is a subscription.
- */
-export function isSubscriptionKind(kind: ConfigurationKind): boolean {
-  return kind === 'anthropic_oauth' || kind === 'chatgpt_oauth';
-}
-
 export const KIND_GROUP_HEADINGS: ReadonlyArray<{ group: KindGroup; heading: string }> = [
   { group: 'subscription', heading: 'Subscription' },
   { group: 'api_key', heading: 'API key' },
   { group: 'own_server', heading: 'Own server' },
 ];
+
+/**
+ * Whether a kind signs in with a subscription.
+ * @param kind - the configuration kind.
+ */
+export function isSubscriptionKind(kind: ConfigurationKind): boolean {
+  return kind === 'anthropic_oauth' || kind === 'chatgpt_oauth';
+}

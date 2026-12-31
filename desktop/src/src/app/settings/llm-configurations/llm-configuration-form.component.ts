@@ -23,7 +23,7 @@ import type {
   NewLlmConfiguration,
 } from '../../models/llm-configuration';
 
-/** What the form does with the configuration it shows. */
+/** Mode of the configuration form. */
 export type FormMode = 'add' | 'edit' | 'key';
 
 const INPUT_CLASS =
@@ -34,7 +34,7 @@ const PRIMARY_CLASS =
 const SECONDARY_CLASS =
   'mono rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-3 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-3)] disabled:cursor-not-allowed disabled:opacity-40';
 
-/** Form to add a configuration, edit one, or replace its key. */
+/** Form of one LLM configuration. */
 @Component({
   selector: 'app-llm-configuration-form',
   changeDetection: ChangeDetectionStrategy.OnPush,

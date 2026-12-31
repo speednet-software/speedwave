@@ -3,7 +3,7 @@ import { TauriService } from './tauri.service';
 import { listLlmPairs } from './tauri-commands.generated';
 import type { HarnessChoice } from '../models/llm-configuration';
 
-/** The harness and model choices of each project, read from the backend. */
+/** Harness and model choices of each project. */
 @Injectable({ providedIn: 'root' })
 export class LlmPairsService {
   private readonly tauri = inject(TauriService);
@@ -12,7 +12,6 @@ export class LlmPairsService {
   /**
    * Choices loaded for a project.
    * @param project - project name.
-   * @returns the choices.
    */
   choices(project: string): HarnessChoice[] {
     return this.byProject()[project] ?? [];
