@@ -1,5 +1,4 @@
-/** Connection state for a worker's external dependency. */
-export type ConnectionStatus = 'unknown' | 'ok' | 'failed';
+type ConnectionStatus = 'unknown' | 'ok' | 'failed';
 
 /** Health snapshot exposed by every worker with external dependencies. */
 export interface HealthStatus {

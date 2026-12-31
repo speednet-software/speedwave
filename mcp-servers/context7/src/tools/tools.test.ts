@@ -3,10 +3,11 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+import { MockAgent } from 'undici';
 import { META_KEYS } from '@speedwave/mcp-shared';
 import { createResolveLibraryIdTool, resolveLibraryIdTool } from './resolve_library_id.js';
 import { createQueryDocsTool, queryDocsTool } from './query_docs.js';
-import { Context7Client, Context7Error } from '../client.js';
+import { Context7Client } from '../client.js';
 import { DEFAULT_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS, MAX_SEARCH_RESULTS } from '../consts.js';
 
 const clientOf = (client: Context7Client) => async () => client;
@@ -23,6 +24,16 @@ function makeStubClient(): Context7Client & {
     searchLibraries: ReturnType<typeof vi.fn>;
     getContext: ReturnType<typeof vi.fn>;
   };
+}
+
+function makeRejectedClient(status: number): Context7Client {
+  const agent = new MockAgent();
+  agent.disableNetConnect();
+  agent
+    .get('https://context7.com')
+    .intercept({ path: (path) => path.startsWith('/api/v2/'), method: 'GET' })
+    .reply(status, '');
+  return new Context7Client({ dispatcher: agent });
 }
 
 describe('resolveLibraryId metadata', () => {
@@ -115,15 +126,11 @@ describe('resolveLibraryId handler', () => {
     expect(result.content[0].text).toContain('tier: free');
   });
 
-  it('propagates Context7Error message', async () => {
-    const client = makeStubClient();
-    client.searchLibraries.mockRejectedValue(
-      new Context7Error('rate limited', 429, 'anonymous', false)
-    );
-    const { handler } = createResolveLibraryIdTool(clientOf(client));
+  it('propagates the message of a Context7 rate limit', async () => {
+    const { handler } = createResolveLibraryIdTool(clientOf(makeRejectedClient(429)));
     const result = await handler({ libraryName: 'react', query: 'q' });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain('rate limited');
+    expect(result.content[0].text).toContain('Rate limit exceeded');
   });
 
   it('propagates a thrown non-Error value as text', async () => {
@@ -215,15 +222,11 @@ describe('queryDocs handler', () => {
     expect(body).toEqual({ tier: 'pro', libraryId: '/x/y', tokens: 5000, docs: 'docs body' });
   });
 
-  it('propagates Context7Error message', async () => {
-    const client = makeStubClient();
-    client.getContext.mockRejectedValue(
-      new Context7Error('library not found', 404, 'unknown', false)
-    );
-    const { handler } = createQueryDocsTool(clientOf(client));
+  it('propagates the message of an unknown Context7 library', async () => {
+    const { handler } = createQueryDocsTool(clientOf(makeRejectedClient(404)));
     const result = await handler({ libraryId: '/x/y', query: 'q' });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain('library not found');
+    expect(result.content[0].text).toContain('Library not found');
   });
 
   it('propagates plain Error message from unexpected failures', async () => {

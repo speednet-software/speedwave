@@ -26,22 +26,11 @@ export interface Context7ClientOptions {
   dispatcher?: Dispatcher;
 }
 
-/** Typed error thrown for non-retryable Context7 failures. */
-export class Context7Error extends Error {
-  /** HTTP status from Context7 (0 when no response). */
+class Context7Error extends Error {
   readonly status: number;
-  /** Quota tier reported by the server (when available). */
   readonly tier: QuotaTier;
-  /** Whether {@link Context7Client} should retry transparently. */
   readonly retryable: boolean;
 
-  /**
-   * Build a typed Context7 error with HTTP status and quota tier preserved.
-   * @param message - Human-readable error message
-   * @param status - HTTP status code (0 when no response)
-   * @param tier - Quota tier reported by the server
-   * @param retryable - Whether the client should retry the call
-   */
   constructor(message: string, status: number, tier: QuotaTier, retryable: boolean) {
     super(message);
     this.name = 'Context7Error';

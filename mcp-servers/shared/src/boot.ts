@@ -18,16 +18,14 @@ interface CommonBootOptions {
   host?: string;
 }
 
-/** Options for a worker whose client reads its credential files on every tool call. */
-export interface CredentialsBootOptions<C> extends CommonBootOptions {
+interface CredentialsBootOptions<C> extends CommonBootOptions {
   credentials: CredentialFields;
   makeClient: (credentials: Credentials) => C;
   makeTools: (getClient: GetClient<C>) => MCPServerOptions['tools'];
   makeHealthCheck?: (getClient: GetClient<C>) => MCPServerOptions['healthCheck'];
 }
 
-/** Options for a worker that needs no credentials. */
-export interface CredentialFreeBootOptions extends CommonBootOptions {
+interface CredentialFreeBootOptions extends CommonBootOptions {
   makeTools: () => MCPServerOptions['tools'];
 }
 
