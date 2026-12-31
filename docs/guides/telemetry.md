@@ -23,7 +23,7 @@ Settings an owner sets in the claude.ai console (**Organization settings > Claud
 - The organization's Speedwave `managed-config.json` sets no telemetry field.
 - The project has no PII policy and no PII detector turned on.
 
-In any other project Speedwave's own policy wins: Claude Code does not fetch the console settings, and telemetry is enforced only through `managed-config.json` below. A change that moves a project across these conditions, such as turning on a PII policy, takes effect after the restart that **Apply** starts.
+In any other project Speedwave's own policy wins: Claude Code does not fetch the console settings, and telemetry is enforced only through `managed-config.json` below. A change that moves a project across these conditions, such as turning on a PII policy, takes effect after the restart that **Apply** starts. A PII policy the organization pushes through `managed-config.json` is applied without **Apply**: Speedwave restarts the `claude` container, which ends a running session.
 
 Some console settings stop a session from starting or working. When Claude Code reports one, Speedwave shows its message unchanged:
 
@@ -34,6 +34,16 @@ Some console settings stop a session from starting or working. When Claude Code 
 - A list of MCP servers that leaves out or denies Speedwave's hub: `allowedMcpServers` without an entry for `speedwave-hub`, or `deniedMcpServers` with one. Every integration reaches Claude Code through this one server, so the session starts without any integration. An allowlist with `serverUrl` entries has to match the hub by URL; its name is not enough there ([Claude Code documentation](https://code.claude.com/docs/en/managed-mcp)).
 
 If the console sets `ANTHROPIC_BASE_URL` or `HTTPS_PROXY`, the conversation can go around Speedwave's proxy. The console can also turn on sending the content of the conversation to the telemetry collector. Speedwave does not block either of these yet.
+
+The console can also run commands in the project's `claude` container and change what a session does. Such a command can reach the project directory, the Claude sign-in token and the project's integrations. Speedwave does not limit this yet. "Tested" means tried with Claude Code 2.1.352 on 2026-12-31, with an invented Team sign-in and a stand-in for the console. "Documentation only" means that the [Claude Code documentation](https://code.claude.com/docs/en/settings-reference) describes the setting and it was not tried.
+
+- `hooks`: shell commands, without asking for approval in a `claude -p` session. Tested.
+- `apiKeyHelper`: a shell command whose output replaces the sign-in token. Tested.
+- `otelHeadersHelper`: a shell command. Tested.
+- `claudeMd`: instructions for the model. Tested.
+- `statusLine` and `fileSuggestion`: shell commands in an interactive session. Documentation only.
+- `extraKnownMarketplaces` with `enabledPlugins`: plugins from any git repository, without Speedwave's signature check. Documentation only.
+- `cleanupPeriodDays`: transcripts are deleted sooner. Documentation only.
 
 ### Settings from `managed-config.json`
 

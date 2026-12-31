@@ -74,13 +74,26 @@ This amendment supersedes the consequence "Org-policy interaction is a known lim
 
 **What follows from the ranking of the sources.** The console is the first source Claude Code checks, before the file.[^8] `env` blocks merge per variable from version 2.1.223: each variable comes from the highest-ranked source that defines it, and lower sources fill in the rest.[^9] The address from the file therefore applies until the console sets the same variable. For the same reason the console could outrank a locked telemetry variable, which is why a project with locked telemetry is not eligible.
 
-**This is client-side configuration, not a boundary.** The network does not enforce the route through the proxy: the `claude` container can reach the internet directly. Three loosenings are accepted for eligible projects:
+**This is client-side configuration, not a boundary.** The network does not enforce the route through the proxy: the `claude` container can reach the internet directly. Four loosenings are accepted for eligible projects:
 
 - the console can redirect the conversation, with the sign-in token, around the proxy (`ANTHROPIC_BASE_URL`, `HTTPS_PROXY`);
 - the console can turn on content logging (for example `OTEL_LOG_USER_PROMPTS`) to a collector, and that traffic does not pass the proxy;
-- the redirect also bypasses the gateway an organization sets in `limits.llm_egress`.
+- the redirect also bypasses the gateway an organization sets in `limits.llm_egress`;
+- the console can run shell commands in the `claude` container and change what the session does, with access to the project directory, the Claude sign-in token and the project's integrations.
 
-**Checks.** `SecurityCheck` refuses a `claude` service without `ANTHROPIC_BASE_URL` when the project is eligible and `proxy-address.json` is not mounted or does not set the address, and when the project is not eligible but routes through the proxy. The second case covers a rollback to a snapshot older than a PII policy. A mount whose source is the file of the other mode is refused as well. The eligibility is an input of the `claude` fingerprint, so turning on a PII policy marks `claude` as waiting for a restart.
+These console settings cause the fourth loosening. "Tested" means tried with Claude Code 2.1.352 on 2026-12-31, with an invented Team sign-in and a stubbed console. "Documentation only" means that the setting is documented and was not tried.
+
+- `hooks`: shell commands, without an approval in a `claude -p` session. Tested.
+- `apiKeyHelper`: a shell command whose output replaces the sign-in token. Tested.
+- `otelHeadersHelper`: a shell command. Tested.
+- `claudeMd`: instructions for the model. Tested.
+- `statusLine` and `fileSuggestion`: shell commands in an interactive session. Documentation only.[^10]
+- `extraKnownMarketplaces` with `enabledPlugins`: plugins from any git repository, without Speedwave's signature check. Documentation only.[^10]
+- `cleanupPeriodDays`: transcripts are deleted sooner. Documentation only.[^10]
+
+The Claude Code documentation says that a non-interactive run such as `claude -p` cannot show the approval dialog and usually applies such settings anyway (section "Security approval dialogs").[^8] The acceptance holds until a separate change limits the console settings.
+
+**Checks.** `SecurityCheck` refuses a `claude` service without `ANTHROPIC_BASE_URL` when the project is eligible and `proxy-address.json` is not mounted or does not set the address, and when the project is not eligible but routes through the proxy. The second case covers a rollback to a snapshot older than a PII policy. A mount whose source is the file of the other mode is refused as well. The eligibility is an input of the `claude` fingerprint, so turning on a PII policy marks `claude` as waiting for a restart. A PII policy pushed through `managed-config.json` does not wait: `settings::apply_managed_change` recreates the running `claude` container of an eligible project and ends a live session, as a telemetry policy already does. This was read from the code, not tried.
 
 **Slash discovery.** An address in the file wins over the closed-port `ANTHROPIC_BASE_URL` slash discovery sets for its own process. Measured with 2.1.352 on 2026-12-31 against a stub: 8 `/v1/messages` requests of one discovery reached the proxy. Discovery now also gets the closed-port `https_proxy`/`HTTPS_PROXY` with empty `no_proxy`/`NO_PROXY` of the `auth status` probe ([ADR-052](ADR-052-anthropic-oauth-login-flow.md)); with them the count was 0 and the `system/init` line still arrived.
 
@@ -103,3 +116,5 @@ This amendment supersedes the consequence "Org-policy interaction is a known lim
 [^8]: https://code.claude.com/docs/en/server-managed-settings - Claude Code server-managed settings: "If you export a `CLAUDE_CODE_USE_*` provider variable or a non-default `ANTHROPIC_BASE_URL` in your shell, Claude Code skips the settings fetch for your sessions"; within the managed tier Claude Code checks server-managed settings first and then endpoint-managed settings.
 
 [^9]: https://code.claude.com/docs/en/managed-settings - Claude Code managed settings: `env` is "merged per variable across the admin sources: each variable comes from the highest-priority source that defines it, so lower sources fill in variables the higher ones leave unset"; requires v2.1.223 or later.
+
+[^10]: https://code.claude.com/docs/en/settings-reference - Claude Code settings reference: documents the keys `statusLine`, `fileSuggestion`, `extraKnownMarketplaces`, `enabledPlugins` and `cleanupPeriodDays`.
