@@ -17,14 +17,15 @@ pub fn claude_config_dir(data_dir: &Path, project: &str) -> PathBuf {
 /// True when `.claude/.credentials.json` exists — evidence a sign-in happened, never a
 /// verdict: Claude Code keeps the file after clearing rejected or expired tokens.
 pub fn has_anthropic_oauth_credentials(data_dir: &Path, project: &str) -> bool {
-    claude_home_dir(data_dir, project)
-        .join(
-            &crate::harness::claude_code()
-                .manifest()
-                .credentials
-                .login_proof,
-        )
-        .exists()
+    crate::harness::claude_code()
+        .manifest()
+        .credentials
+        .as_ref()
+        .is_some_and(|credentials| {
+            claude_home_dir(data_dir, project)
+                .join(&credentials.login_proof)
+                .exists()
+        })
 }
 
 /// Removes Claude Code's credential files (`.claude/.credentials.json` and `.claude.json`) from
@@ -34,8 +35,8 @@ pub fn remove_claude_credentials(data_dir: &Path, project: &str) -> io::Result<u
     let targets: Vec<PathBuf> = crate::harness::claude_code()
         .manifest()
         .credentials
-        .logout_files
         .iter()
+        .flat_map(|credentials| &credentials.logout_files)
         .map(|file| home.join(file))
         .collect();
     let mut removed = 0usize;

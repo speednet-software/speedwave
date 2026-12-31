@@ -33,7 +33,7 @@ pub fn probe_signed_in(
     container: &str,
 ) -> anyhow::Result<bool> {
     log::info!("checking the harness sign-in in container {container}");
-    let argv = probe_argv(plugin);
+    let argv = probe_argv(plugin)?;
     let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
     let mut cmd = runtime.container_exec_piped(container, &argv_refs)?;
     let output = crate::binary::run_with_timeout_capture(
@@ -63,8 +63,13 @@ pub fn needs_login(plugin: &HarnessPlugin, settings: &ProjectSettings) -> bool {
         && active_provider_is_subscription(settings)
 }
 
-fn probe_argv(plugin: &HarnessPlugin) -> Vec<String> {
-    let probe = &plugin.manifest().auth_probe;
+fn probe_argv(plugin: &HarnessPlugin) -> anyhow::Result<Vec<String>> {
+    let probe = plugin.manifest().auth_probe.as_ref().ok_or_else(|| {
+        anyhow::anyhow!(
+            "the harness '{}' has no sign-in probe",
+            plugin.manifest().slug
+        )
+    })?;
     let offline = crate::consts::CLAUDE_OFFLINE_HTTPS_PROXY;
     let mut argv = vec![crate::consts::SPEEDWAVE_EXEC_WRAPPER.to_string()];
     argv.extend(
@@ -80,7 +85,7 @@ fn probe_argv(plugin: &HarnessPlugin) -> Vec<String> {
         "NO_PROXY=".to_string(),
     ]);
     argv.extend(probe.command.iter().cloned());
-    argv
+    Ok(argv)
 }
 
 fn active_provider_is_subscription(settings: &ProjectSettings) -> bool {

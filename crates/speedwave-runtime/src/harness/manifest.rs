@@ -49,9 +49,12 @@ pub struct HarnessManifest {
     /// What the harness supports.
     pub capabilities: HarnessCapabilities,
     pub(crate) config_dir: String,
-    pub(crate) credentials: HarnessCredentials,
-    pub(crate) login: HarnessLogin,
-    pub(crate) auth_probe: HarnessAuthProbe,
+    #[serde(default)]
+    pub(crate) credentials: Option<HarnessCredentials>,
+    #[serde(default)]
+    pub(crate) login: Option<HarnessLogin>,
+    #[serde(default)]
+    pub(crate) auth_probe: Option<HarnessAuthProbe>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -86,6 +89,8 @@ pub(crate) struct HarnessInteractive {
 pub(crate) enum WireFormat {
     #[serde(rename = "anthropic-messages")]
     AnthropicMessages,
+    #[serde(rename = "openai-responses")]
+    OpenaiResponses,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
@@ -93,6 +98,7 @@ pub(crate) enum WireFormat {
 pub(crate) enum ModelAccess {
     ProducerSubscription,
     ApiKey,
+    CustomServer,
 }
 
 /// Capabilities a harness declares; the UI hides what a harness does not report.
@@ -164,10 +170,34 @@ impl HarnessManifest {
         validate_distinct("wire_formats", &self.wire_formats)?;
         validate_distinct("model_access", &self.model_access)?;
         validate_relative_path("config_dir", &self.config_dir)?;
-        self.validate_credentials()?;
-        validate_argv("login.command", &self.login.command)?;
-        validate_argv("auth_probe.command", &self.auth_probe.command)?;
-        validate_probe_env(&self.auth_probe.env)?;
+        self.validate_sign_in()?;
+        Ok(())
+    }
+
+    fn validate_sign_in(&self) -> anyhow::Result<()> {
+        let subscription = self
+            .model_access
+            .contains(&ModelAccess::ProducerSubscription);
+        let present = [
+            self.credentials.is_some(),
+            self.login.is_some(),
+            self.auth_probe.is_some(),
+        ];
+        if present.iter().any(|&p| p != subscription) {
+            anyhow::bail!(
+                "credentials, login and auth_probe (the sign-in data) go together and are present exactly when model_access holds producer_subscription"
+            );
+        }
+        if let Some(credentials) = &self.credentials {
+            validate_credentials(credentials)?;
+        }
+        if let Some(login) = &self.login {
+            validate_argv("login.command", &login.command)?;
+        }
+        if let Some(probe) = &self.auth_probe {
+            validate_argv("auth_probe.command", &probe.command)?;
+            validate_probe_env(&probe.env)?;
+        }
         Ok(())
     }
 
@@ -187,19 +217,17 @@ impl HarnessManifest {
         }
         Ok(())
     }
+}
 
-    fn validate_credentials(&self) -> anyhow::Result<()> {
-        let credentials = &self.credentials;
-        validate_relative_path("credentials.login_proof", &credentials.login_proof)?;
-        if credentials.logout_files.is_empty() || credentials.logout_files.len() > LOGOUT_FILES_MAX
-        {
-            anyhow::bail!("credentials.logout_files must hold 1 to {LOGOUT_FILES_MAX} entries");
-        }
-        for file in &credentials.logout_files {
-            validate_relative_path("credentials.logout_files", file)?;
-        }
-        Ok(())
+fn validate_credentials(credentials: &HarnessCredentials) -> anyhow::Result<()> {
+    validate_relative_path("credentials.login_proof", &credentials.login_proof)?;
+    if credentials.logout_files.is_empty() || credentials.logout_files.len() > LOGOUT_FILES_MAX {
+        anyhow::bail!("credentials.logout_files must hold 1 to {LOGOUT_FILES_MAX} entries");
     }
+    for file in &credentials.logout_files {
+        validate_relative_path("credentials.logout_files", file)?;
+    }
+    Ok(())
 }
 
 fn validate_name(name: &str) -> anyhow::Result<()> {
@@ -671,14 +699,74 @@ mod tests {
     #[test]
     fn an_unknown_wire_format_is_rejected() {
         assert!(
-            error_of(|v| v["wire_formats"] = json!(["openai-responses"]))
-                .contains("unknown variant")
+            error_of(|v| v["wire_formats"] = json!(["openai-chat"])).contains("unknown variant")
+        );
+    }
+
+    #[test]
+    fn the_openai_responses_wire_format_is_accepted() {
+        let mut value = bundled();
+        value["wire_formats"] = json!(["anthropic-messages", "openai-responses"]);
+
+        assert_eq!(
+            parse(&value).unwrap().wire_formats,
+            [WireFormat::AnthropicMessages, WireFormat::OpenaiResponses]
         );
     }
 
     #[test]
     fn an_unknown_model_access_is_rejected() {
         assert!(error_of(|v| v["model_access"] = json!(["oauth"])).contains("unknown variant"));
+    }
+
+    #[test]
+    fn the_custom_server_model_access_is_accepted() {
+        let mut value = bundled();
+        value["model_access"] = json!(["producer_subscription", "custom_server"]);
+
+        assert_eq!(
+            parse(&value).unwrap().model_access,
+            [ModelAccess::ProducerSubscription, ModelAccess::CustomServer]
+        );
+    }
+
+    fn without_subscription(value: &mut Value) {
+        value["model_access"] = json!(["api_key"]);
+        for key in ["credentials", "login", "auth_probe"] {
+            value.as_object_mut().unwrap().remove(key);
+        }
+    }
+
+    #[test]
+    fn a_harness_without_a_subscription_needs_no_sign_in_data() {
+        let mut value = bundled();
+        without_subscription(&mut value);
+
+        let manifest = parse(&value).unwrap();
+
+        assert!(manifest.credentials.is_none());
+        assert!(manifest.login.is_none());
+        assert!(manifest.auth_probe.is_none());
+    }
+
+    #[test]
+    fn a_subscription_harness_needs_all_of_the_sign_in_data() {
+        for key in ["credentials", "login", "auth_probe"] {
+            let error = error_of(|v| {
+                v.as_object_mut().unwrap().remove(key);
+            });
+            assert!(error.contains("sign-in"), "{key}: {error}");
+        }
+    }
+
+    #[test]
+    fn sign_in_data_without_a_subscription_is_rejected_as_a_partial_set() {
+        let error = error_of(|v| {
+            v["model_access"] = json!(["api_key"]);
+            v.as_object_mut().unwrap().remove("login");
+        });
+
+        assert!(error.contains("sign-in"), "{error}");
     }
 
     #[test]
@@ -762,7 +850,7 @@ mod tests {
         let mut value = bundled();
         value["auth_probe"].as_object_mut().unwrap().remove("env");
 
-        assert!(parse(&value).unwrap().auth_probe.env.is_empty());
+        assert!(parse(&value).unwrap().auth_probe.unwrap().env.is_empty());
     }
 
     #[test]

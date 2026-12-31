@@ -18,22 +18,18 @@ impl Interactive {
         Self::stamped(plugin, command)
     }
 
-    /// The sign-in of `plugin`, started from the manifest login command with the provider settings of the container cleared.
-    pub fn login(plugin: &HarnessPlugin) -> Self {
-        let command: Vec<&str> = plugin
-            .manifest()
-            .login
-            .command
-            .iter()
-            .map(String::as_str)
-            .collect();
-        let script = format!(
-            "unset {}; export ANTHROPIC_BASE_URL={}; exec {}",
-            crate::compose::anthropic_login_unset_keys().join(" "),
-            crate::compose::PROXY_BASE_URL,
-            crate::runtime::shell_quote_argv(&command),
-        );
-        Self::stamped(plugin, vec!["sh".to_string(), "-lc".to_string(), script])
+    /// The sign-in of `plugin`, started from the manifest login command with the provider settings of the container cleared; none for a harness without a sign-in.
+    pub fn login(plugin: &HarnessPlugin) -> Option<Self> {
+        plugin.manifest().login.as_ref().map(|login| {
+            let command: Vec<&str> = login.command.iter().map(String::as_str).collect();
+            let script = format!(
+                "unset {}; export ANTHROPIC_BASE_URL={}; exec {}",
+                crate::compose::anthropic_login_unset_keys().join(" "),
+                crate::compose::PROXY_BASE_URL,
+                crate::runtime::shell_quote_argv(&command),
+            );
+            Self::stamped(plugin, vec!["sh".to_string(), "-lc".to_string(), script])
+        })
     }
 
     /// Runs it in `container` with the terminal of the caller and waits for it to end.
@@ -128,7 +124,7 @@ mod tests {
 
     #[test]
     fn a_login_clears_the_provider_settings_then_runs_the_manifest_login_command() {
-        let interactive = Interactive::login(claude_code());
+        let interactive = Interactive::login(claude_code()).unwrap();
 
         let argv = executed(&interactive);
 

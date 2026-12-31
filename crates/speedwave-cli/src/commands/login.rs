@@ -29,7 +29,8 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
     let mut started = session::bring_up(&project, &runtime)?;
 
     err!("{}", login_instructions());
-    let interactive = Interactive::login(harness::claude_code());
+    let interactive = Interactive::login(harness::claude_code())
+        .ok_or_else(|| anyhow::anyhow!("the harness has no sign-in"))?;
     let terminal = cli_logger::hand_over_terminal();
     let status_result = interactive.run(&runtime, &started.container_name);
     terminal_restore::sanitize_host_terminal();
