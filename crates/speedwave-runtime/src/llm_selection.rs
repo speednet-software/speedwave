@@ -317,20 +317,6 @@ impl<'a> Project<'a> {
         }
     }
 
-    fn launch_selection(
-        &self,
-        asked: &ConversationPair,
-    ) -> Result<ConversationPair, SelectionError> {
-        let pairs = self.pairs();
-        self.pair_to_run(&pairs, Some(asked.pair.clone()))?
-            .filter(|pair| pairs.can_run(pair) || self.runs_anthropic_model(&pairs, pair))
-            .map(|pair| ConversationPair {
-                pair,
-                context_tokens: asked.context_tokens,
-            })
-            .ok_or(SelectionError::NotAvailable)
-    }
-
     fn tab_start(&self, asked: Option<&ConversationPair>) -> Result<TabStart, SelectionError> {
         let conversation = match asked {
             Some(asked) => Some(self.launch_selection(asked)?),
@@ -352,6 +338,20 @@ impl<'a> Project<'a> {
             effort_pin: self.settings.effort_pin.clone(),
             pinned: self.layers.project.pinned_default(),
         })
+    }
+
+    fn launch_selection(
+        &self,
+        asked: &ConversationPair,
+    ) -> Result<ConversationPair, SelectionError> {
+        let pairs = self.pairs();
+        self.pair_to_run(&pairs, Some(asked.pair.clone()))?
+            .filter(|pair| pairs.can_run(pair) || self.runs_anthropic_model(&pairs, pair))
+            .map(|pair| ConversationPair {
+                pair,
+                context_tokens: asked.context_tokens,
+            })
+            .ok_or(SelectionError::NotAvailable)
     }
 
     fn interactive_launch(
@@ -934,7 +934,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         migrated_project(dir.path());
         settings::update_in(dir.path(), "acme", |s| {
-            s.edit_llm_view(|view| view.proxy_enabled = Some(false));
+            let mut view = s.llm_view().unwrap();
+            view.proxy_enabled = Some(false);
+            s.set_llm_view(&view);
         })
         .unwrap();
 
@@ -1493,7 +1495,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         migrated_project(dir.path());
         settings::update_in(dir.path(), "acme", |s| {
-            s.edit_llm_view(|view| view.proxy_enabled = Some(false));
+            let mut view = s.llm_view().unwrap();
+            view.proxy_enabled = Some(false);
+            s.set_llm_view(&view);
         })
         .unwrap();
 

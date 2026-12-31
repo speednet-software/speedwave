@@ -20,4 +20,6 @@ pub use pin::{PinDeparture, PinnedDefault, PinnedFields};
 pub use selection::{
     HarnessChoice, ModelChoice, ModelUnavailable, Pair, Pairs, ResolveError, Unavailable,
 };
-pub use validation::{is_valid_model, validate, validate_default, ValidationError};
+pub use validation::{
+    is_valid_model, validate, validate_complete, validate_default, ValidationError,
+};

@@ -51,9 +51,19 @@ impl<'a> EnabledHarnesses<'a> {
         }
     }
 
-    /// The enabled harnesses.
-    pub fn harnesses(&self) -> &[&'a HarnessDescription] {
+    pub(crate) fn harnesses(&self) -> &[&'a HarnessDescription] {
         &self.harnesses
+    }
+
+    /// The pair a new configuration starts on as the first default.
+    pub fn first_pair(&self, configuration: &Configuration) -> Option<DefaultPair> {
+        self.working_with(configuration.kind)
+            .first()
+            .map(|harness| DefaultPair {
+                harness: harness.slug.clone(),
+                model: configuration.model.clone(),
+                configuration_id: configuration.id.clone(),
+            })
     }
 
     /// The enabled harnesses a configuration of `kind` works with.

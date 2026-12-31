@@ -30,6 +30,8 @@ pub enum ValidationError {
     InvalidName(String),
     /// A model is no word a provider can name a model with.
     InvalidModel(String),
+    /// A local server has no address or no model.
+    IncompleteLocalServer,
     /// A context window is zero.
     ZeroContextTokens(String),
     /// The default pair names a configuration that does not exist.
@@ -50,6 +52,9 @@ impl std::fmt::Display for ValidationError {
             }
             Self::InvalidName(id) => write!(f, "the name of configuration '{id}' is not valid"),
             Self::InvalidModel(id) => write!(f, "the model of configuration '{id}' is not valid"),
+            Self::IncompleteLocalServer => {
+                write!(f, "a local server needs an address and a model")
+            }
             Self::ZeroContextTokens(id) => write!(
                 f,
                 "context_tokens of configuration '{id}' must be greater than 0"
@@ -78,6 +83,17 @@ fn validate_with(configurations: &[Configuration], rules: Rules) -> Result<(), V
     configurations
         .iter()
         .try_for_each(|configuration| check(configuration, rules, &mut ids, &mut kinds))
+}
+
+/// Checks that a configuration the person saves has what its kind needs.
+pub fn validate_complete(configuration: &Configuration) -> Result<(), ValidationError> {
+    let incomplete = configuration.kind == Kind::LocalServer
+        && (configuration.base_url.is_none() || configuration.model.is_none());
+    if incomplete {
+        Err(ValidationError::IncompleteLocalServer)
+    } else {
+        Ok(())
+    }
 }
 
 /// Checks that the default pair names an existing configuration.
@@ -267,6 +283,24 @@ mod tests {
             assert_eq!(validate(&[entry]), Ok(()), "{model:?}");
         }
         assert_eq!(validate(&[config("two", Kind::OpenRouter)]), Ok(()));
+    }
+
+    #[test]
+    fn only_a_local_server_needs_an_address_and_a_model() {
+        let mut server = config("local", Kind::LocalServer);
+        assert_eq!(
+            validate_complete(&server),
+            Err(ValidationError::IncompleteLocalServer)
+        );
+        server.base_url = Some("http://host.docker.internal:4000".to_string());
+        assert!(validate_complete(&server).is_err());
+        server.model = Some("qwen".to_string());
+        assert_eq!(validate_complete(&server), Ok(()));
+
+        assert_eq!(
+            validate_complete(&config("anthropic", Kind::AnthropicSubscription)),
+            Ok(())
+        );
     }
 
     #[test]

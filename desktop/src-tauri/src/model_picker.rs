@@ -250,7 +250,7 @@ fn pin_needs_rewrite(id: &str, pin: &str, wire_id: &str) -> bool {
     true
 }
 
-pub(crate) fn picker_for(
+fn picker_for(
     registry: &SharedChatSessions,
     project: &str,
     tab_id: Option<&str>,

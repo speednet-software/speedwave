@@ -584,11 +584,10 @@ mod tests {
     fn under_the_llm_policy_a_stored_openrouter_project_has_no_configured_provider() {
         use speedwave_runtime::api::config::{
             ClaudeOverrides, LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind,
-            LLM_SCHEMA_VERSION,
         };
         use speedwave_runtime::api::settings::ProjectSettings;
         let llm = LlmConfig {
-            schema_version: Some(LLM_SCHEMA_VERSION),
+            schema_version: Some(3),
             providers: vec![LlmProviderEntry {
                 id: "openrouter".to_string(),
                 kind: LlmProviderKind::OpenRouter,

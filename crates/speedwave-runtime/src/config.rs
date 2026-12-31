@@ -9,13 +9,9 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// LLM config schema version. v2: provider list + active (ADR-073). v3:
-/// provenance quarantine (`quarantine_foreign_anthropic_models`).
-pub const LLM_SCHEMA_VERSION: u32 = 3;
+pub(crate) const LLM_SCHEMA_VERSION: u32 = 3;
 
-/// Canonical id of the built-in Anthropic provider entry; persisted in
-/// on-disk configs, so it must never change.
-pub const ANTHROPIC_PROVIDER_ID: &str = "anthropic";
+pub(crate) const ANTHROPIC_PROVIDER_ID: &str = "anthropic";
 
 /// What class of backend a configured provider entry is (ADR-073).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
@@ -51,9 +47,7 @@ impl LlmProviderKind {
     }
 }
 
-/// SSOT predicate (ADR-073): a `provider/model`-shaped id is foreign to
-/// Anthropic — shape check, not catalog membership; retired `claude-*` kept.
-pub fn is_foreign_anthropic_model(model: &str) -> bool {
+fn is_foreign_anthropic_model(model: &str) -> bool {
     model.contains('/')
 }
 
@@ -204,31 +198,6 @@ impl LlmConfig {
         true
     }
 
-    /// Clears the model of every Anthropic entry, of an Anthropic active pointer and of the v1
-    /// flat field: the pick lives in the container `settings.json` pin. `true` if changed.
-    pub fn clear_anthropic_models(&mut self) -> bool {
-        let mut changed = false;
-        for entry in &mut self.providers {
-            if entry.kind.is_anthropic() && entry.model.take().is_some() {
-                changed = true;
-            }
-        }
-        if let Some(active) = &mut self.active {
-            let active_is_anthropic = self
-                .providers
-                .iter()
-                .any(|p| p.id == active.provider_id && p.kind.is_anthropic());
-            if active_is_anthropic && active.model.take().is_some() {
-                changed = true;
-            }
-        }
-        let v1_is_anthropic = self.provider.as_deref() == Some(ANTHROPIC_PROVIDER_ID);
-        if v1_is_anthropic && self.model.take().is_some() {
-            changed = true;
-        }
-        changed
-    }
-
     /// Routing model for the active provider, enforcing provenance (ADR-073):
     /// the entry's `model` wins over a disagreeing `active.model`.
     pub fn effective_active_model(&self) -> Option<String> {
@@ -258,8 +227,7 @@ impl LlmConfig {
         }
     }
 
-    /// Sets each provider's `has_api_key` from the existence of its secret store entry.
-    pub fn sync_has_api_key_from_disk_in(&mut self, data_dir: &Path, project: &str) {
+    fn sync_has_api_key_from_disk_in(&mut self, data_dir: &Path, project: &str) {
         for entry in &mut self.providers {
             if let Ok(name) =
                 speedwave_secret_store::SecretName::llm_provider_key(project, &entry.id)
@@ -1999,11 +1967,6 @@ pub fn is_local_provider(provider: Option<&str>) -> bool {
     provider.is_some_and(|p| LOCAL_PROVIDERS.contains(&p))
 }
 
-/// The Claude config of a project.
-pub fn resolve_claude_config(project: &str) -> anyhow::Result<ResolvedClaudeConfig> {
-    resolve_project_config(project).map(|(claude, _)| claude)
-}
-
 /// The integrations of a project.
 pub fn resolve_integrations(project: &str) -> anyhow::Result<ResolvedIntegrationsConfig> {
     resolve_project_config(project).map(|(_, integrations)| integrations)
@@ -2314,48 +2277,6 @@ mod tests {
     }
 
     #[test]
-    fn clear_anthropic_models_clears_an_inactive_anthropic_entry_and_keeps_the_active_local_model()
-    {
-        let mut llm = LlmConfig {
-            schema_version: Some(LLM_SCHEMA_VERSION),
-            providers: vec![
-                LlmProviderEntry {
-                    model: Some("claude-opus-4-6".into()),
-                    ..anthropic_entry()
-                },
-                LlmProviderEntry {
-                    id: "local".into(),
-                    kind: LlmProviderKind::Local,
-                    base_url: Some("http://host.docker.internal:1234".into()),
-                    model: Some("llama3.3".into()),
-                    has_api_key: false,
-                    context_tokens: None,
-                    has_custom_headers: false,
-                },
-            ],
-            active: Some(LlmActive {
-                provider_id: "local".into(),
-                model: Some("llama3.3".into()),
-            }),
-            ..Default::default()
-        };
-        assert!(llm.clear_anthropic_models());
-        assert_eq!(llm.providers[0].model, None);
-        assert_eq!(
-            llm.effective_active_model().as_deref(),
-            Some("llama3.3"),
-            "non-anthropic active entries must keep their model"
-        );
-    }
-
-    #[test]
-    fn clear_anthropic_models_is_a_noop_when_unconfigured() {
-        let mut llm = LlmConfig::default();
-        assert!(!llm.clear_anthropic_models());
-        assert!(llm.is_unconfigured());
-    }
-
-    #[test]
     fn set_active_to_anthropic_adds_entry_when_absent() {
         let mut llm = LlmConfig {
             schema_version: Some(LLM_SCHEMA_VERSION),
@@ -2438,10 +2359,10 @@ mod tests {
         rust_kinds.sort();
 
         let src = include_str!("../../../desktop/src/src/app/models/llm.ts");
-        let re = regex::Regex::new(r"export\s+type\s+LlmProviderKind\s*=\s*([^;]+);").unwrap();
+        let re = regex::Regex::new(r"type\s+LlmProviderKind\s*=\s*([^;]+);").unwrap();
         let cap = re
             .captures(src)
-            .expect("llm.ts must declare `export type LlmProviderKind`");
+            .expect("llm.ts must declare `type LlmProviderKind`");
         let mut ts_kinds: Vec<String> = cap[1]
             .split('|')
             .map(|s| s.trim().trim_matches(['\'', '"']).to_string())
@@ -4126,98 +4047,6 @@ mod tests {
         let first = serde_json::to_string(&llm).unwrap();
         migrate_llm(&mut llm, AnthropicEvidence::None);
         assert_eq!(first, serde_json::to_string(&llm).unwrap());
-    }
-
-    #[test]
-    fn clear_anthropic_models_clears_v2_entry_and_active_pointer() {
-        let mut llm = LlmConfig {
-            schema_version: Some(LLM_SCHEMA_VERSION),
-            providers: vec![LlmProviderEntry {
-                id: "anthropic".into(),
-                kind: LlmProviderKind::AnthropicOauth,
-                base_url: None,
-                model: Some("claude-haiku-4-5".into()),
-                has_api_key: false,
-                context_tokens: None,
-                has_custom_headers: false,
-            }],
-            active: Some(LlmActive {
-                provider_id: "anthropic".into(),
-                model: Some("claude-haiku-4-5".into()),
-            }),
-            ..Default::default()
-        };
-        assert!(llm.clear_anthropic_models());
-        assert_eq!(llm.providers[0].model, None);
-        assert_eq!(llm.active.as_ref().unwrap().model, None);
-    }
-
-    #[test]
-    fn clear_anthropic_models_clears_legacy_v1_flat_model_for_anthropic_provider() {
-        let mut llm = LlmConfig {
-            provider: Some("anthropic".into()),
-            model: Some("claude-haiku-4-5".into()),
-            ..Default::default()
-        };
-        assert!(llm.clear_anthropic_models());
-        assert_eq!(llm.model, None);
-    }
-
-    #[test]
-    fn clear_anthropic_models_leaves_local_and_openrouter_untouched() {
-        let mut llm = LlmConfig {
-            schema_version: Some(LLM_SCHEMA_VERSION),
-            providers: vec![
-                LlmProviderEntry {
-                    id: "openrouter".into(),
-                    kind: LlmProviderKind::OpenRouter,
-                    base_url: None,
-                    model: Some("anthropic/claude-sonnet-5".into()),
-                    has_api_key: true,
-                    context_tokens: None,
-                    has_custom_headers: false,
-                },
-                LlmProviderEntry {
-                    id: "local".into(),
-                    kind: LlmProviderKind::Local,
-                    base_url: Some("http://localhost:11434".into()),
-                    model: Some("unsloth/Qwen3.6-35B-A3B".into()),
-                    has_api_key: false,
-                    context_tokens: None,
-                    has_custom_headers: false,
-                },
-            ],
-            active: Some(LlmActive {
-                provider_id: "openrouter".into(),
-                model: Some("anthropic/claude-sonnet-5".into()),
-            }),
-            ..Default::default()
-        };
-        assert!(!llm.clear_anthropic_models());
-        assert!(llm.providers.iter().all(|p| p.model.is_some()));
-    }
-
-    #[test]
-    fn clear_anthropic_models_is_idempotent() {
-        let mut llm = LlmConfig {
-            schema_version: Some(LLM_SCHEMA_VERSION),
-            providers: vec![LlmProviderEntry {
-                id: "anthropic".into(),
-                kind: LlmProviderKind::AnthropicApiKey,
-                base_url: None,
-                model: Some("claude-sonnet-5".into()),
-                has_api_key: true,
-                context_tokens: None,
-                has_custom_headers: false,
-            }],
-            active: Some(LlmActive {
-                provider_id: "anthropic".into(),
-                model: Some("claude-sonnet-5".into()),
-            }),
-            ..Default::default()
-        };
-        assert!(llm.clear_anthropic_models());
-        assert!(!llm.clear_anthropic_models());
     }
 
     #[test]

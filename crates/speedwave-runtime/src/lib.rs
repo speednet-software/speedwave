@@ -147,16 +147,16 @@ pub mod api {
     pub mod compose {
         pub use crate::compose::{
             anthropic_login_unset_keys, browser_endpoint_bearer, browser_url_state,
-            canonicalize_local_base_url, compose_output_path_in, container_facing_port,
-            container_facing_port_for, ensure_provider_selected, host_addressing,
-            host_bind_address, host_bind_port_for_container_facing, host_bridges_from_disk,
+            compose_output_path_in, container_facing_port, container_facing_port_for,
+            ensure_provider_selected, host_addressing, host_bind_address,
+            host_bind_port_for_container_facing, host_bridges_from_disk,
             invalidate_host_addressing_cache, mirror_relay_port, ner_url_state,
             prepare_ide_lock_dir, read_local_llm_token_opt_in, recorded_pii_ner_service_in,
             render_compose, rendered_service_env_in, save_compose_in, strip_trailing_v1,
-            validate_base_url, worker_os_url_state, HostAddressing, HostAddressingComputer,
-            HostBridgeRegistration, HostBridgesInfo, RenderedUrlState, SecurityCheck,
-            SecurityExpectedPaths, SecurityRule, SecurityViolation, DEFAULT_NER_LABELS,
-            HOST_ONLY_BIND_IPV4_FALLBACK, HOST_ONLY_BIND_IPV6, PROXY_BASE_URL,
+            worker_os_url_state, HostAddressing, HostAddressingComputer, HostBridgeRegistration,
+            HostBridgesInfo, RenderedUrlState, SecurityCheck, SecurityExpectedPaths, SecurityRule,
+            SecurityViolation, DEFAULT_NER_LABELS, HOST_ONLY_BIND_IPV4_FALLBACK,
+            HOST_ONLY_BIND_IPV6, PROXY_BASE_URL,
         };
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::compose::{
@@ -166,13 +166,13 @@ pub mod api {
     /// Items of `config` that other crates use.
     pub mod config {
         pub use crate::config::{
-            is_foreign_anthropic_model, is_local_provider, migrate_llm, resolve_claude_config,
-            resolve_integrations, resolve_project_config, resolve_telemetry, AnthropicEvidence,
-            ClaudeOverrides, IntegrationConfig, IntegrationsConfig, LlmActive, LlmConfig,
-            LlmProviderEntry, LlmProviderKind, ManagedTelemetryConfig, NotificationPrefs,
-            OsIntegrationsConfig, OtlpProtocol, PiiPolicyDefinition, PiiPolicyUserConfig,
-            ResolvedClaudeConfig, ResolvedIntegrationsConfig, ResolvedTelemetry, SelectedIde,
-            TelemetryConfig, ANTHROPIC_PROVIDER_ID, LLM_SCHEMA_VERSION, LOCAL_PROVIDERS,
+            is_local_provider, migrate_llm, resolve_integrations, resolve_project_config,
+            resolve_telemetry, AnthropicEvidence, ClaudeOverrides, IntegrationConfig,
+            IntegrationsConfig, LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind,
+            ManagedTelemetryConfig, NotificationPrefs, OsIntegrationsConfig, OtlpProtocol,
+            PiiPolicyDefinition, PiiPolicyUserConfig, ResolvedClaudeConfig,
+            ResolvedIntegrationsConfig, ResolvedTelemetry, SelectedIde, TelemetryConfig,
+            LOCAL_PROVIDERS,
         };
     }
     /// Items of `consts` that other crates use.
@@ -191,8 +191,8 @@ pub mod api {
             DATA_DIR_ENV, EXIT_CLEANUP_TIMEOUT_SECS, GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_SCOPES,
             HOST_GATEWAY_ALIAS, HTTP_MAX_RESPONSE_BODY_BYTES, HTTP_REQUEST_TIMEOUT,
             LIMA_VZ_HOST_IP, MAX_CREDENTIAL_BYTES, MCP_OS_LOCK_FILE, MCP_OS_LOG_FILE,
-            MIRROR_RELAY_GATEWAY_IP, NODEJS_SUBDIR, OAUTH_SUBDIR, OPENROUTER_DEFAULT_MODEL,
-            PII_MAX_RULES, PII_NER_AUTH_HEADER, PII_NER_AUTH_TOKEN_FILE, PII_NER_LOCK_FILE,
+            MIRROR_RELAY_GATEWAY_IP, NODEJS_SUBDIR, OAUTH_SUBDIR, PII_MAX_RULES,
+            PII_NER_AUTH_HEADER, PII_NER_AUTH_TOKEN_FILE, PII_NER_LOCK_FILE,
             PLUGIN_INSTRUCTIONS_MAX_BYTES, PLUGIN_SETTINGS_MAX_BYTES, RESOURCES_MARKER,
             SHAREPOINT_OAUTH_SCOPES, SLACK_FEATURES, SLACK_FEATURES_FILE,
             SLACK_MESSAGE_FOOTER_FILE, SLACK_OAUTH_AUTHORIZE_URL, SLACK_OAUTH_BASE_SCOPES,
@@ -204,8 +204,8 @@ pub mod api {
     /// Items of `defaults` that other crates use.
     pub mod defaults {
         pub use crate::defaults::{
-            anthropic_wire_model_id, canonical_anthropic_model_id, resolve_model_alias,
-            AnthropicModelInfo, AnthropicPlan, ModelPricing, OneMillionContext, ANTHROPIC_MODELS,
+            anthropic_wire_model_id, canonical_anthropic_model_id, AnthropicModelInfo,
+            AnthropicPlan, ModelPricing, OneMillionContext, ANTHROPIC_MODELS,
             CLAUDE_CODE_MODEL_ALIASES, DEFAULT_FLAGS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS,
             MCP_CONFIG_PATH, ONE_MILLION_SUFFIX,
         };

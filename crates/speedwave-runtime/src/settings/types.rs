@@ -170,17 +170,6 @@ impl ProjectSettings {
         }
     }
 
-    /// Edits the single-provider view in place.
-    pub fn edit_llm_view(&mut self, edit: impl FnOnce(&mut LlmConfig)) -> bool {
-        let stored = self.llm_view();
-        let present = stored.is_some();
-        if let Some(mut view) = stored {
-            edit(&mut view);
-            self.set_llm_view(&view);
-        }
-        present
-    }
-
     pub(crate) fn llm_section_mut(&mut self) -> &mut LlmSettings {
         if let Some(claude) = self.claude.as_mut() {
             claude.llm = None;

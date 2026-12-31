@@ -1227,7 +1227,7 @@ mod tests {
                 env: None,
                 settings: None,
                 llm: Some(LlmConfig {
-                    schema_version: Some(config::LLM_SCHEMA_VERSION),
+                    schema_version: Some(3),
                     providers: vec![openrouter_entry()],
                     active: Some(active_provider("openrouter")),
                     ..Default::default()
@@ -1251,7 +1251,7 @@ mod tests {
                 env: None,
                 settings: None,
                 llm: Some(LlmConfig {
-                    schema_version: Some(config::LLM_SCHEMA_VERSION),
+                    schema_version: Some(3),
                     providers: vec![config::LlmProviderEntry {
                         id: "my-ollama".to_string(),
                         kind: K::Local,

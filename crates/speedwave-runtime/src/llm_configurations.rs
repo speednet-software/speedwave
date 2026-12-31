@@ -3,8 +3,8 @@ use crate::llm_policy::MANAGED_LLM_ERROR;
 use crate::settings::{self, Limits, LlmSettings};
 use serde::Serialize;
 use speedwave_llm_config::{
-    validate, Configuration, Credential, DefaultPair, EnabledHarnesses, HarnessDescription, Kind,
-    KindGroup, ValidationError,
+    validate, validate_complete, Configuration, Credential, EnabledHarnesses, HarnessDescription,
+    Kind, KindGroup, ValidationError,
 };
 use speedwave_secret_store::{SecretName, SecretStore};
 use std::path::Path;
@@ -327,7 +327,7 @@ impl<'a> Scope<'a> {
             .map_err(ConfigurationError::Invalid)?;
         self.write_secrets(&configuration, &writes)?;
         let enabled = self.enabled();
-        let default = first_pair(&enabled, &configuration);
+        let default = enabled.first_pair(&configuration);
         let added = configuration.clone();
         let stored = self.edit_section(move |section| {
             section
@@ -360,6 +360,7 @@ impl<'a> Scope<'a> {
             edit.model,
             edit.context_tokens,
         )?;
+        validate_complete(&configuration).map_err(invalid)?;
         let writes = self.planned_writes(
             &mut configuration,
             [
@@ -575,7 +576,16 @@ impl<'a> Scope<'a> {
                 value: None,
             })
             .collect();
-        let _ = self.write_secrets(configuration, &removals);
+        self.delete_logged(configuration, &removals);
+    }
+
+    fn delete_logged(&self, configuration: &Configuration, removals: &[SecretWrite]) {
+        if let Err(e) = self.write_secrets(configuration, removals) {
+            log::warn!(
+                "the stored key or headers of the configuration '{}' could not be deleted: {e}",
+                configuration.id
+            );
+        }
     }
 
     fn delete_secrets(&self, configuration: &Configuration) {
@@ -583,7 +593,7 @@ impl<'a> Scope<'a> {
             credential,
             value: None,
         });
-        let _ = self.write_secrets(configuration, &removals);
+        self.delete_logged(configuration, &removals);
     }
 }
 
@@ -599,7 +609,7 @@ fn built(id: String, new: &NewConfiguration) -> Result<Configuration, Configurat
     if new.kind == Kind::OpenRouter && configuration.model.is_none() {
         configuration.model = Some(crate::consts::OPENROUTER_DEFAULT_MODEL.to_string());
     }
-    ensure_local_server_complete(&configuration)?;
+    validate_complete(&configuration).map_err(invalid)?;
     validate(std::slice::from_ref(&configuration)).map_err(invalid)?;
     Ok(configuration)
 }
@@ -669,32 +679,6 @@ fn apply_model(
     }
     configuration.model = Some(model.trim().to_string()).filter(|m| !m.is_empty());
     Ok(())
-}
-
-fn ensure_local_server_complete(configuration: &Configuration) -> Result<(), ConfigurationError> {
-    let incomplete = configuration.kind == Kind::LocalServer
-        && (configuration.base_url.is_none() || configuration.model.is_none());
-    if incomplete {
-        Err(ConfigurationError::Invalid(
-            "a local server needs an address and a model".into(),
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-fn first_pair(
-    enabled: &EnabledHarnesses<'_>,
-    configuration: &Configuration,
-) -> Option<DefaultPair> {
-    enabled
-        .working_with(configuration.kind)
-        .first()
-        .map(|harness| DefaultPair {
-            harness: harness.slug.clone(),
-            model: configuration.model.clone(),
-            configuration_id: configuration.id.clone(),
-        })
 }
 
 fn refs_of(harnesses: &[&HarnessDescription]) -> Vec<HarnessRef> {
@@ -801,6 +785,7 @@ fn storage(error: impl std::fmt::Display) -> ConfigurationError {
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
+    use speedwave_llm_config::DefaultPair;
     use speedwave_secret_store::secret_exists_in;
 
     const SENTINEL_KEY: &str = "sk-SENTINEL-key-997";
@@ -1283,6 +1268,29 @@ mod tests {
         let view = scope(dir.path()).add(new).unwrap();
 
         assert!(view.has_api_key);
+    }
+
+    #[test]
+    fn an_edit_that_takes_the_model_from_a_local_server_is_refused_and_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        let added = scope(dir.path()).add(local()).unwrap();
+
+        let refused = scope(dir.path())
+            .edit(
+                "local",
+                ConfigurationEdit {
+                    model: Some(" ".into()),
+                    ..edit_nothing()
+                },
+            )
+            .unwrap_err();
+
+        assert_eq!(
+            refused.to_string(),
+            "a local server needs an address and a model"
+        );
+        assert_eq!(scope(dir.path()).find("local").unwrap(), added);
     }
 
     #[test]

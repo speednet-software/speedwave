@@ -148,7 +148,7 @@ mod tests {
         assert!(!llm.is_unconfigured());
         assert_eq!(
             llm.active.as_ref().unwrap().provider_id,
-            config::ANTHROPIC_PROVIDER_ID,
+            "anthropic",
             "fresh project must select anthropic, not just stop being fresh"
         );
     }
@@ -170,9 +170,9 @@ mod tests {
     #[test]
     fn select_anthropic_in_reactivates_explicit_logout() {
         let llm = config::LlmConfig {
-            schema_version: Some(config::LLM_SCHEMA_VERSION),
+            schema_version: Some(3),
             providers: vec![config::LlmProviderEntry {
-                id: config::ANTHROPIC_PROVIDER_ID.to_string(),
+                id: "anthropic".to_string(),
                 kind: config::LlmProviderKind::AnthropicOauth,
                 base_url: None,
                 model: None,
@@ -223,10 +223,7 @@ mod tests {
             .expect("local entry must survive the lift");
         assert_eq!(local.base_url.as_deref(), Some("http://localhost:1234"));
         assert_eq!(local.model.as_deref(), Some("qwen"));
-        assert_eq!(
-            llm.active.as_ref().unwrap().provider_id,
-            config::ANTHROPIC_PROVIDER_ID
-        );
+        assert_eq!(llm.active.as_ref().unwrap().provider_id, "anthropic");
     }
 
     #[test]
@@ -235,7 +232,7 @@ mod tests {
             env: None,
             settings: None,
             llm: Some(config::LlmConfig {
-                provider: Some(config::ANTHROPIC_PROVIDER_ID.to_string()),
+                provider: Some("anthropic".to_string()),
                 model: Some("claude-opus-4-6".into()),
                 ..Default::default()
             }),
@@ -251,9 +248,9 @@ mod tests {
     #[test]
     fn select_anthropic_in_idempotent_when_already_anthropic() {
         let mut llm = config::LlmConfig {
-            schema_version: Some(config::LLM_SCHEMA_VERSION),
+            schema_version: Some(3),
             providers: vec![config::LlmProviderEntry {
-                id: config::ANTHROPIC_PROVIDER_ID.to_string(),
+                id: "anthropic".to_string(),
                 kind: config::LlmProviderKind::AnthropicOauth,
                 base_url: None,
                 model: None,

@@ -450,7 +450,9 @@ mod tests {
 
         let loaded = super::super::load_with(dir.path(), &org, "acme").unwrap();
         let turned_off = super::super::update_with(dir.path(), &org, "acme", |s| {
-            s.edit_llm_view(|view| view.proxy_enabled = Some(false));
+            let mut view = s.llm_view().unwrap();
+            view.proxy_enabled = Some(false);
+            s.set_llm_view(&view);
         });
 
         assert_eq!(

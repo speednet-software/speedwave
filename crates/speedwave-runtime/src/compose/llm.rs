@@ -393,9 +393,7 @@ pub fn strip_trailing_v1(url: &str) -> String {
     }
 }
 
-/// Rewrites a loopback host (SSOT: `crate::url_validation::is_loopback_host`)
-/// to `HOST_GATEWAY_ALIAS`; non-loopback hosts and bad input pass through.
-pub fn canonicalize_local_base_url(url: &str) -> String {
+pub(crate) fn canonicalize_local_base_url(url: &str) -> String {
     let Ok(mut parsed) = url::Url::parse(url) else {
         return url.to_string();
     };
@@ -463,9 +461,7 @@ fn custom_model_description(provider: &str) -> String {
     format!("Local model served by {}", provider_display_label(provider))
 }
 
-/// Validates a base URL for local model providers. Rejects non-HTTP schemes,
-/// credentials, query strings, fragments, and multi-segment paths.
-pub fn validate_base_url(raw: &str) -> anyhow::Result<()> {
+pub(crate) fn validate_base_url(raw: &str) -> anyhow::Result<()> {
     if raw.contains("/..") || raw.contains("/./") || raw.ends_with("/.") {
         anyhow::bail!("base_url must not contain '..' or '.' path segments");
     }

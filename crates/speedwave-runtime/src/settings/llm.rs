@@ -335,12 +335,7 @@ fn managed_section_of(legacy: &Value) -> Result<Value, String> {
     let config: LlmConfig = serde_json::from_value(legacy.clone()).map_err(|e| e.to_string())?;
     let migrated = LlmSettings::from_config(&config);
     migrated.check()?;
-    if set("providers") && config.active.is_some() && migrated.default.is_none() {
-        return Err(
-            "projects.claude.llm.active names a provider that projects.claude.llm.providers does not list"
-                .to_string(),
-        );
-    }
+    ensure_active_is_listed(set("providers") && config.active.is_some(), &migrated)?;
     let default = config.active.as_ref().map(|active| {
         migrated.default.clone().unwrap_or_else(|| DefaultPair {
             harness: CLAUDE_CODE_HARNESS.to_string(),
@@ -362,6 +357,17 @@ fn managed_section_of(legacy: &Value) -> Result<Value, String> {
             .filter_map(|(field, value)| value.map(|value| (field.to_string(), value)))
             .collect(),
     ))
+}
+
+fn ensure_active_is_listed(names_both: bool, migrated: &LlmSettings) -> Result<(), String> {
+    if names_both && migrated.default.is_none() {
+        Err(
+            "projects.claude.llm.active names a provider that projects.claude.llm.providers does not list"
+                .to_string(),
+        )
+    } else {
+        Ok(())
+    }
 }
 
 fn legacy_provider_of(entry: &LlmProviderEntry) -> LegacyProvider {

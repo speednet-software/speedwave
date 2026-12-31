@@ -427,8 +427,7 @@ impl McpAuthFieldDescriptor {
     }
 }
 
-/// applied when an OpenRouter entry is saved with no model chosen.
-pub const OPENROUTER_DEFAULT_MODEL: &str = "anthropic/claude-sonnet-5";
+pub(crate) const OPENROUTER_DEFAULT_MODEL: &str = "anthropic/claude-sonnet-5";
 
 /// SharePoint Device Code Flow scopes; `Sites.Manage.All` covers the narrower
 /// Sites scopes and is required by Graph `createList` (delegated).

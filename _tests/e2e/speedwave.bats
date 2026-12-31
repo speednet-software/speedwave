@@ -59,35 +59,3 @@ load setup
     [ "$status" -ne 0 ]
     [[ "$output" == *"usage"* ]] || [[ "$output" == *"Usage"* ]] || [[ "$output" == *"zip-path"* ]]
 }
-
-@test "speedwave --help describes the pair flags and the default command" {
-    run "$SPEEDWAVE_BIN" --help
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"--harness <HARNESS>"* ]]
-    [[ "$output" == *"--model <MODEL>"* ]]
-    [[ "$output" == *"default"* ]]
-}
-
-@test "speedwave default --help lists set and list" {
-    run "$SPEEDWAVE_BIN" default --help
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"set"* ]]
-    [[ "$output" == *"list"* ]]
-    [[ "$output" != *"runtime is not running"* ]]
-}
-
-@test "speedwave default set without a harness and a model is a usage error" {
-    run "$SPEEDWAVE_BIN" default set 2>&1
-    [ "$status" -eq 2 ]
-    [[ "$output" == *"<HARNESS>"* ]]
-    run "$SPEEDWAVE_BIN" default set claude-code 2>&1
-    [ "$status" -eq 2 ]
-    [[ "$output" == *"<MODEL>"* ]]
-}
-
-@test "speedwave --harness without a value is a usage error" {
-    run "$SPEEDWAVE_BIN" --harness 2>&1
-    [ "$status" -eq 2 ]
-    run "$SPEEDWAVE_BIN" login --model opus 2>&1
-    [ "$status" -eq 2 ]
-}

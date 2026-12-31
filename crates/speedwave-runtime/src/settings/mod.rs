@@ -548,7 +548,9 @@ mod tests {
 
         let loaded = load_with(&f.data_dir, &org, "acme").unwrap();
         let turned_off = update_with(&f.data_dir, &org, "acme", |s| {
-            s.edit_llm_view(|view| view.proxy_enabled = Some(false));
+            let mut view = s.llm_view().unwrap();
+            view.proxy_enabled = Some(false);
+            s.set_llm_view(&view);
         });
 
         assert_eq!(

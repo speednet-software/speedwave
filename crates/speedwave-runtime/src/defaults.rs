@@ -182,9 +182,7 @@ const CLAUDE_CODE_FAMILY_ALIASES: &[(&str, &str)] = &[
     ("fable", "Fable"),
 ];
 
-/// Maps a Claude Code family alias (`opus|sonnet|haiku|fable`, optional `[1m]`) to the
-/// family's `latest` catalog id; anything else passes through verbatim (validity is separate).
-pub fn resolve_model_alias(value: &str) -> String {
+pub(crate) fn resolve_model_alias(value: &str) -> String {
     let (word, suffix) = match value.strip_suffix("[1m]") {
         Some(base) => (base, "[1m]"),
         None => (value, ""),

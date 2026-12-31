@@ -39,11 +39,7 @@ export function connectionOkText(models: readonly DiscoveredModel[]): string {
   return `Connection OK, ${models.length} models.`;
 }
 
-/**
- * Provider kind discriminator (ADR-073). Mirror of Rust `LlmProviderKind`;
- * drift guarded by `llm_provider_kind_matches_ts_union`.
- */
-export type LlmProviderKind = 'anthropic_oauth' | 'anthropic_api_key' | 'local' | 'open_router';
+type LlmProviderKind = 'anthropic_oauth' | 'anthropic_api_key' | 'local' | 'open_router';
 
 /**
  * Mirror of Rust `containers_cmd::ActiveProviderSummary` (`get_active_provider_summary`);
