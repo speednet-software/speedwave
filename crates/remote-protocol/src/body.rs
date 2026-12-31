@@ -13,45 +13,6 @@ use crate::wire::{
     ToolUseId,
 };
 
-fn text_within<'de, D: Deserializer<'de>>(deserializer: D, max: usize) -> Result<String, D::Error> {
-    let text = String::deserialize(deserializer)?;
-    if (1..=max).contains(&text.len()) {
-        Ok(text)
-    } else {
-        Err(D::Error::custom(format!("text must have 1 to {max} bytes")))
-    }
-}
-
-fn message_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    text_within(deserializer, MAX_MESSAGE_BYTES)
-}
-
-fn answer_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    text_within(deserializer, MAX_ANSWER_BYTES)
-}
-
-fn history_limit<'de, D: Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
-    let limit = usize::deserialize(deserializer)?;
-    if (1..=MAX_HISTORY_PAGE).contains(&limit) {
-        Ok(limit)
-    } else {
-        Err(D::Error::custom(format!(
-            "limit must be 1 to {MAX_HISTORY_PAGE}"
-        )))
-    }
-}
-
-fn questions<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Question>, D::Error> {
-    let questions = Vec::<Question>::deserialize(deserializer)?;
-    if questions.len() <= MAX_QUESTIONS {
-        Ok(questions)
-    } else {
-        Err(D::Error::custom(format!(
-            "at most {MAX_QUESTIONS} questions"
-        )))
-    }
-}
-
 /// Body of `client.hello`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -694,6 +655,45 @@ impl Body {
             Self::TabEvent(b) => b.event.is_consistent(),
             _ => true,
         }
+    }
+}
+
+fn text_within<'de, D: Deserializer<'de>>(deserializer: D, max: usize) -> Result<String, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    if (1..=max).contains(&text.len()) {
+        Ok(text)
+    } else {
+        Err(D::Error::custom(format!("text must have 1 to {max} bytes")))
+    }
+}
+
+fn message_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    text_within(deserializer, MAX_MESSAGE_BYTES)
+}
+
+fn answer_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    text_within(deserializer, MAX_ANSWER_BYTES)
+}
+
+fn history_limit<'de, D: Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+    let limit = usize::deserialize(deserializer)?;
+    if (1..=MAX_HISTORY_PAGE).contains(&limit) {
+        Ok(limit)
+    } else {
+        Err(D::Error::custom(format!(
+            "limit must be 1 to {MAX_HISTORY_PAGE}"
+        )))
+    }
+}
+
+fn questions<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Question>, D::Error> {
+    let questions = Vec::<Question>::deserialize(deserializer)?;
+    if questions.len() <= MAX_QUESTIONS {
+        Ok(questions)
+    } else {
+        Err(D::Error::custom(format!(
+            "at most {MAX_QUESTIONS} questions"
+        )))
     }
 }
 

@@ -54,46 +54,6 @@ pub(crate) struct InnerFrame {
     pub(crate) body: Box<RawValue>,
 }
 
-fn handshake_types(_: &mut SchemaGenerator) -> Schema {
-    types_of(Stage::Handshake)
-}
-
-fn session_types(_: &mut SchemaGenerator) -> Schema {
-    types_of(Stage::Session)
-}
-
-fn handshake_bodies(generator: &mut SchemaGenerator) -> Schema {
-    bodies_of(generator, Stage::Handshake)
-}
-
-fn session_bodies(generator: &mut SchemaGenerator) -> Schema {
-    bodies_of(generator, Stage::Session)
-}
-
-fn in_stage(frame_type: FrameType, stage: Stage) -> bool {
-    frame_type.stage().is_none_or(|own| own == stage)
-}
-
-fn types_of(stage: Stage) -> Schema {
-    let names: Vec<&str> = FrameType::ALL
-        .iter()
-        .filter(|frame_type| in_stage(**frame_type, stage))
-        .map(|frame_type| frame_type.as_str())
-        .collect();
-    json_schema!({ "type": "string", "enum": names })
-}
-
-fn bodies_of(generator: &mut SchemaGenerator, stage: Stage) -> Schema {
-    let mut bodies: Vec<serde_json::Value> = Vec::new();
-    for (frame_type, schema) in Body::schemas(generator) {
-        let value = schema.to_value();
-        if in_stage(frame_type, stage) && !bodies.contains(&value) {
-            bodies.push(value);
-        }
-    }
-    json_schema!({ "anyOf": bodies })
-}
-
 /// Why a frame was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {
@@ -174,15 +134,6 @@ impl Frame {
     pub fn frame_type(&self) -> FrameType {
         self.body.frame_type()
     }
-}
-
-struct Wire {
-    version: u32,
-    frame_type: FrameType,
-    id: FrameId,
-    re: Option<FrameId>,
-    seq: Option<u64>,
-    body: Box<RawValue>,
 }
 
 /// Checks incoming frames.
@@ -288,27 +239,6 @@ impl FrameReceiver {
     }
 }
 
-fn read_handshake(bytes: &[u8]) -> Result<Wire, FrameError> {
-    serde_json::from_slice::<HandshakeEnvelope>(bytes)
-        .map(|envelope| Wire {
-            version: envelope.v,
-            frame_type: envelope.frame_type,
-            id: envelope.id,
-            re: envelope.re,
-            seq: None,
-            body: envelope.body,
-        })
-        .map_err(|_| refusal_of::<SealedEnvelope>(bytes))
-}
-
-fn refusal_of<Other: DeserializeOwned>(bytes: &[u8]) -> FrameError {
-    if serde_json::from_slice::<Other>(bytes).is_ok() {
-        FrameError::WrongStage
-    } else {
-        FrameError::Malformed
-    }
-}
-
 /// Builds outgoing frames.
 #[derive(Debug)]
 pub struct FrameSender {
@@ -407,6 +337,76 @@ impl FrameSender {
     }
 }
 
+struct Wire {
+    version: u32,
+    frame_type: FrameType,
+    id: FrameId,
+    re: Option<FrameId>,
+    seq: Option<u64>,
+    body: Box<RawValue>,
+}
+
+fn read_handshake(bytes: &[u8]) -> Result<Wire, FrameError> {
+    serde_json::from_slice::<HandshakeEnvelope>(bytes)
+        .map(|envelope| Wire {
+            version: envelope.v,
+            frame_type: envelope.frame_type,
+            id: envelope.id,
+            re: envelope.re,
+            seq: None,
+            body: envelope.body,
+        })
+        .map_err(|_| refusal_of::<SealedEnvelope>(bytes))
+}
+
+fn refusal_of<Other: DeserializeOwned>(bytes: &[u8]) -> FrameError {
+    if serde_json::from_slice::<Other>(bytes).is_ok() {
+        FrameError::WrongStage
+    } else {
+        FrameError::Malformed
+    }
+}
+
+fn handshake_types(_: &mut SchemaGenerator) -> Schema {
+    types_of(Stage::Handshake)
+}
+
+fn session_types(_: &mut SchemaGenerator) -> Schema {
+    types_of(Stage::Session)
+}
+
+fn handshake_bodies(generator: &mut SchemaGenerator) -> Schema {
+    bodies_of(generator, Stage::Handshake)
+}
+
+fn session_bodies(generator: &mut SchemaGenerator) -> Schema {
+    bodies_of(generator, Stage::Session)
+}
+
+fn in_stage(frame_type: FrameType, stage: Stage) -> bool {
+    frame_type.stage().is_none_or(|own| own == stage)
+}
+
+fn types_of(stage: Stage) -> Schema {
+    let names: Vec<&str> = FrameType::ALL
+        .iter()
+        .filter(|frame_type| in_stage(**frame_type, stage))
+        .map(|frame_type| frame_type.as_str())
+        .collect();
+    json_schema!({ "type": "string", "enum": names })
+}
+
+fn bodies_of(generator: &mut SchemaGenerator, stage: Stage) -> Schema {
+    let mut bodies: Vec<serde_json::Value> = Vec::new();
+    for (frame_type, schema) in Body::schemas(generator) {
+        let value = schema.to_value();
+        if in_stage(frame_type, stage) && !bodies.contains(&value) {
+            bodies.push(value);
+        }
+    }
+    json_schema!({ "anyOf": bodies })
+}
+
 fn stage_of(key: Option<&AeadKey>) -> Stage {
     if key.is_some() {
         Stage::Session
@@ -500,10 +500,10 @@ mod tests {
     fn a_refused_send_does_not_use_a_seq() {
         let mut sender = FrameSender::new(Direction::ServerToClient);
         sender.authenticate(key(1));
-        let wrong_stage = Body::Bye(ByeBody {
+        let bye = Body::Bye(ByeBody {
             reason: ByeReason::Policy,
         });
-        assert!(sender.send(id("a"), None, &wrong_stage).is_ok());
+        assert!(sender.send(id("a"), None, &bye).is_ok());
         assert_eq!(sender.next_seq, Some(1));
         let from_client = Body::AuthProof(crate::body::ProofBody {
             proof: speedwave_secure_channel::Digest::new([0; 32]),

@@ -1587,14 +1587,14 @@ fn check_generated(relative: &str, content: &str) {
     if std::env::var_os(REGENERATE_ENV).is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, content).unwrap();
-        return;
+    } else {
+        let committed = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            committed == content,
+            "{relative} differs from what the types produce; regenerate it with \
+             `{REGENERATE_ENV}=1 cargo test -p speedwave-remote-protocol --test generated` and commit it"
+        );
     }
-    let committed = std::fs::read_to_string(&path).unwrap_or_default();
-    assert!(
-        committed == content,
-        "{relative} differs from what the types produce; regenerate it with \
-         `{REGENERATE_ENV}=1 cargo test -p speedwave-remote-protocol --test generated` and commit it"
-    );
 }
 
 #[test]

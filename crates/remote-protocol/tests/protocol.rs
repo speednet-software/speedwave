@@ -498,14 +498,14 @@ fn a_changed_protocol_max_in_either_hello_changes_t_auth_and_voids_the_proof() {
     let server = text(conn, "server_hello");
     let t_auth = auth_transcript_hash(client.as_bytes(), server.as_bytes());
     let proof = device_auth_proof(&k, &t_auth);
-    let lowered_client = client.replacen("\"protocol_max\":1", "\"protocol_max\":2", 1);
-    let lowered_server = server.replacen("\"protocol_max\":1", "\"protocol_max\":2", 1);
-    assert_ne!(lowered_client, client);
-    assert_ne!(lowered_server, server);
+    let raised_client = client.replacen("\"protocol_max\":1", "\"protocol_max\":2", 1);
+    let raised_server = server.replacen("\"protocol_max\":1", "\"protocol_max\":2", 1);
+    assert_ne!(raised_client, client);
+    assert_ne!(raised_server, server);
     let candidates = [PairingKey::from_bytes(*k.as_bytes())];
     for (changed_client, changed_server) in [
-        (lowered_client.as_str(), server),
-        (client, lowered_server.as_str()),
+        (raised_client.as_str(), server),
+        (client, raised_server.as_str()),
     ] {
         let other = auth_transcript_hash(changed_client.as_bytes(), changed_server.as_bytes());
         assert_ne!(other.to_text(), t_auth.to_text());
@@ -626,9 +626,8 @@ fn the_sender_refuses_what_the_receiver_would_refuse() {
         code_of(FrameSender::new(Direction::ClientToServer).send(id("c3"), None, &list)),
         "BAD_FRAME"
     );
-    let hello = Body::ProjectsList(EmptyBody {});
     assert_eq!(
-        code_of(FrameSender::new(Direction::ServerToClient).send(id("s3"), None, &hello)),
+        code_of(FrameSender::new(Direction::ServerToClient).send(id("s3"), None, &list)),
         "BAD_FRAME"
     );
     let (mut sealed, _) = authenticated(&c, Direction::ClientToServer);
@@ -636,8 +635,6 @@ fn the_sender_refuses_what_the_receiver_would_refuse() {
         proof: digest(&c, "device_auth_proof"),
     });
     assert_eq!(code_of(sealed.send(id("c2"), None, &proof)), "BAD_FRAME");
-    let mut wrong_way = FrameSender::new(Direction::ServerToClient);
-    assert_eq!(code_of(wrong_way.send(id("s1"), None, &list)), "BAD_FRAME");
 }
 
 #[test]
