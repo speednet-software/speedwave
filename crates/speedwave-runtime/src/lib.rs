@@ -31,6 +31,7 @@ mod host_memory;
 mod http_client;
 mod llm_egress;
 mod llm_policy;
+mod llm_selection;
 mod log_file;
 mod log_sanitizer;
 mod log_ts;
@@ -281,6 +282,14 @@ pub mod api {
         pub use crate::http_client::{build_hardened_client, error_chain, read_body_limited};
     }
     /// Items of `llm_policy` that other crates use.
+    pub mod llm_selection {
+        pub use crate::llm_selection::{
+            available_pairs, available_pairs_in, default_pair, default_pair_in, resolve_selection,
+            resolve_selection_in, set_default_pair, set_default_pair_in, LaunchSelection,
+            SelectionError,
+        };
+    }
+
     pub mod llm_policy {
         pub use crate::llm_policy::{
             ensure_llm_update_allowed, ensure_provider_allowed, keep_stored_non_anthropic,

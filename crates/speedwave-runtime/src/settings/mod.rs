@@ -24,6 +24,7 @@ use serde_json::Value;
 pub use apply::{apply, apply_with, Applied, ApplyError, ApplyInput, Intent, Stop};
 pub use error::SettingsError;
 pub use legacy::LEGACY_CONFIG_FILE;
+pub(crate) use llm::LlmSettings;
 pub use managed_change::{apply_managed_change, ManagedApplied};
 pub use plan::{plan, plan_with, Change, Plan, PlanId, RestartNeeded, ServicePlan};
 pub(crate) use schema::access_mode_schema;
@@ -186,7 +187,7 @@ fn load_telemetry_in(data_dir: &Path) -> Result<TelemetryLayers, SettingsError> 
     load_telemetry_with(data_dir, &managed::load(data_dir)?)
 }
 
-fn limits_in(data_dir: &Path) -> Result<Limits, SettingsError> {
+pub(crate) fn limits_in(data_dir: &Path) -> Result<Limits, SettingsError> {
     Ok(managed::load(data_dir)?.limits)
 }
 

@@ -127,6 +127,21 @@ impl LlmSettings {
             .collect()
     }
 
+    /// The stored configurations.
+    pub(crate) fn configurations(&self) -> &[Configuration] {
+        &self.configurations
+    }
+
+    /// The stored default pair.
+    pub(crate) fn default_pair(&self) -> Option<&DefaultPair> {
+        self.default.as_ref()
+    }
+
+    /// Replaces the default pair.
+    pub(crate) fn set_default_pair(&mut self, pair: DefaultPair) {
+        self.default = Some(pair);
+    }
+
     /// Drops every configuration an organization gateway policy hides.
     pub(crate) fn restrict_to_anthropic(&mut self) {
         self.configurations.retain(|c| c.kind.is_anthropic());
