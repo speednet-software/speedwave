@@ -38,7 +38,7 @@ pub struct Migrated {
     pub default: Option<DefaultPair>,
 }
 
-/// Turns the provider list and the selection of schema v3 into configurations and a default pair run by `harness`. The pair takes the model of the selection, else the model of the provider.
+/// Turns a provider list and its selection into configurations and a default pair run by `harness`.
 pub fn migrate_providers(
     providers: &[LegacyProvider],
     active: Option<&LegacyActive>,
@@ -124,7 +124,7 @@ mod tests {
                 (
                     "anthropic",
                     Kind::AnthropicSubscription,
-                    "Claude subscription"
+                    "Anthropic subscription"
                 ),
                 ("anthropic-key", Kind::AnthropicApiKey, "Anthropic API key"),
                 ("local", Kind::LocalServer, "Local server"),

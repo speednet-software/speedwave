@@ -124,7 +124,7 @@ impl Kind {
     /// The name a new configuration of the kind starts with.
     pub fn default_name(self) -> &'static str {
         match self {
-            Self::AnthropicSubscription => "Claude subscription",
+            Self::AnthropicSubscription => "Anthropic subscription",
             Self::AnthropicApiKey => "Anthropic API key",
             Self::LocalServer => "Local server",
             Self::OpenRouter => "OpenRouter",

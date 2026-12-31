@@ -80,7 +80,7 @@ pub struct SessionRequest {
     pub project: String,
     /// Model chosen for this tab, over the project's pin.
     pub model_override: Option<String>,
-    /// The harness, model and configuration the session starts from; none starts from the project's default.
+    /// The harness, model and configuration the session starts from.
     pub selection: Option<DefaultPair>,
     /// Conversation to resume.
     pub resume: Option<Resume>,

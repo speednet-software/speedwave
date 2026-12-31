@@ -2,7 +2,7 @@ use crate::kind::Kind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// One LLM configuration. Key values never live here, only presence flags.
+/// One LLM configuration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Configuration {
     /// Unique slug of the configuration.
@@ -43,7 +43,7 @@ impl Configuration {
         }
     }
 
-    /// An id for a new configuration of `kind` that none of `existing` has: the stem of the kind, then `-2`, `-3`.
+    /// An id for a new configuration of `kind` that none of `existing` has.
     pub fn unused_id(kind: Kind, existing: &[Configuration]) -> String {
         let stem = kind.id_stem();
         let taken = |id: &str| existing.iter().any(|c| c.id == id);

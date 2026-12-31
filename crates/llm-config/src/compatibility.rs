@@ -1,4 +1,4 @@
-use crate::configuration::Configuration;
+use crate::configuration::{Configuration, DefaultPair};
 use crate::kind::{AccessClass, Kind, WireFormat};
 
 /// What the compatibility rule needs to know about a harness.
@@ -56,7 +56,7 @@ impl<'a> EnabledHarnesses<'a> {
         &self.harnesses
     }
 
-    /// The enabled harnesses a configuration of `kind` works with. Empty means "works with: none".
+    /// The enabled harnesses a configuration of `kind` works with.
     pub fn working_with(&self, kind: Kind) -> Vec<&'a HarnessDescription> {
         self.harnesses
             .iter()
@@ -70,6 +70,22 @@ impl<'a> EnabledHarnesses<'a> {
         Kind::ALL
             .into_iter()
             .filter(|kind| self.harnesses.iter().any(|harness| harness.accepts(*kind)))
+            .collect()
+    }
+
+    /// The OpenAI Responses configurations the harness of `default` works with.
+    pub fn responses_for_session(
+        &self,
+        configurations: &[Configuration],
+        default: Option<&DefaultPair>,
+    ) -> Vec<Configuration> {
+        let session =
+            default.and_then(|pair| self.harnesses.iter().find(|h| h.slug == pair.harness));
+        configurations
+            .iter()
+            .filter(|c| c.kind.wire_format() == WireFormat::OpenAiResponses)
+            .filter(|c| session.is_some_and(|harness| harness.accepts(c.kind)))
+            .cloned()
             .collect()
     }
 
@@ -143,6 +159,42 @@ mod tests {
 
     fn slugs(harnesses: &[&HarnessDescription]) -> Vec<String> {
         harnesses.iter().map(|h| h.slug.clone()).collect()
+    }
+
+    fn pair_of(harness: &str) -> DefaultPair {
+        DefaultPair {
+            harness: harness.to_string(),
+            model: None,
+            configuration_id: "openai".to_string(),
+        }
+    }
+
+    fn ids_of(configurations: &[Configuration]) -> Vec<&str> {
+        configurations.iter().map(|c| c.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_responses_route_exists_only_for_the_enabled_harness_of_the_default_pair() {
+        let harnesses = vec![claude_code(), codex()];
+        let stored = [
+            Configuration::new("openai", Kind::OpenAiApiKey),
+            Configuration::new("openrouter", Kind::OpenRouter),
+        ];
+        let flag_on = EnabledHarnesses::of(&harnesses, true);
+        let flag_off = EnabledHarnesses::of(&harnesses, false);
+
+        let session_is_codex_flag_on =
+            flag_on.responses_for_session(&stored, Some(&pair_of("codex")));
+        let session_is_codex_flag_off =
+            flag_off.responses_for_session(&stored, Some(&pair_of("codex")));
+        let session_is_claude_code =
+            flag_on.responses_for_session(&stored, Some(&pair_of("claude-code")));
+        let no_default = flag_on.responses_for_session(&stored, None);
+
+        assert_eq!(ids_of(&session_is_codex_flag_on), ["openai"]);
+        assert!(session_is_codex_flag_off.is_empty());
+        assert!(session_is_claude_code.is_empty());
+        assert!(no_default.is_empty());
     }
 
     #[test]

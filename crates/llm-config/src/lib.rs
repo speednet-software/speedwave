@@ -2,6 +2,7 @@
 
 mod compatibility;
 mod configuration;
+mod credential;
 mod kind;
 mod migration;
 mod selection;
@@ -9,6 +10,7 @@ mod validation;
 
 pub use compatibility::{EnabledHarnesses, HarnessDescription};
 pub use configuration::{Configuration, DefaultPair};
+pub use credential::Credential;
 pub use kind::{AccessClass, Kind, KindGroup, WireFormat};
 pub use migration::{migrate_providers, LegacyActive, LegacyProvider, Migrated};
 pub use selection::{HarnessChoice, ModelChoice, Pair, Pairs, ResolveError, Unavailable};

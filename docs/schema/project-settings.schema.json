@@ -102,7 +102,7 @@
               "type": "null"
             }
           ],
-          "description": "LLM configuration of an older release: read and lifted into `ProjectSettings::llm`, never written.",
+          "description": "LLM configuration of an older release.",
           "writeOnly": true
         },
         "settings": {
@@ -112,7 +112,7 @@
       "type": "object"
     },
     "Configuration": {
-      "description": "One LLM configuration. Key values never live here, only presence flags.",
+      "description": "One LLM configuration.",
       "properties": {
         "base_url": {
           "description": "Address of a server the person runs.",

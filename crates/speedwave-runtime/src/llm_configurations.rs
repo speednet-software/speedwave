@@ -2,8 +2,8 @@ use crate::feature_flags::Feature;
 use crate::settings::{self, Limits, LlmSettings};
 use serde::Serialize;
 use speedwave_llm_config::{
-    validate, Configuration, DefaultPair, EnabledHarnesses, HarnessDescription, Kind, KindGroup,
-    ValidationError,
+    validate, Configuration, Credential, DefaultPair, EnabledHarnesses, HarnessDescription, Kind,
+    KindGroup, ValidationError,
 };
 use speedwave_secret_store::{SecretName, SecretStore};
 use std::path::Path;
@@ -33,13 +33,13 @@ pub enum ConfigurationStatus {
     KeyOk,
     /// A key is needed and none is stored.
     KeyMissing,
-    /// An address is set. Whether the server answers is the result of a connection test.
+    /// An address is set.
     ServerConfigured,
     /// An address is needed and none is set.
     ServerMissing,
 }
 
-/// A configuration as the screen lists it. It carries presence flags, never a key or a header.
+/// A configuration as the screen lists it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ConfigurationView {
     /// Unique slug of the configuration.
@@ -62,7 +62,7 @@ pub struct ConfigurationView {
     pub has_custom_headers: bool,
     /// What the person needs to do next.
     pub status: ConfigurationStatus,
-    /// The enabled harnesses the configuration works with. Empty means none.
+    /// The enabled harnesses the configuration works with.
     pub works_with: Vec<HarnessRef>,
     /// A harness plugin that can sign in to the configuration is installed.
     pub can_sign_in: bool,
@@ -104,11 +104,11 @@ pub enum CredentialChange {
     Replace(String),
 }
 
-/// What a new configuration is made of. The key and the headers are secrets: the type has no `Debug`.
+/// What a new configuration is made of.
 pub struct NewConfiguration {
     /// What the configuration connects to.
     pub kind: Kind,
-    /// The name the person sees, the default name of the kind when none.
+    /// The name the person sees.
     pub name: Option<String>,
     /// Address of a server the person runs.
     pub base_url: Option<String>,
@@ -122,13 +122,13 @@ pub struct NewConfiguration {
     pub custom_headers: Option<String>,
 }
 
-/// What changes in a configuration. The key and the headers are secrets: the type has no `Debug`.
+/// What changes in a configuration.
 pub struct ConfigurationEdit {
     /// A new name.
     pub name: Option<String>,
     /// A new address.
     pub base_url: Option<String>,
-    /// A new model. The context window is forgotten with it.
+    /// A new model.
     pub model: Option<String>,
     /// A new context window.
     pub context_tokens: Option<u32>,
@@ -175,7 +175,20 @@ impl std::fmt::Display for ConfigurationError {
 
 impl std::error::Error for ConfigurationError {}
 
-/// The configurations of the project, after the organization policy.
+struct Scope<'a> {
+    data_dir: &'a Path,
+    project: &'a str,
+    limits: Limits,
+    experimental: bool,
+    descriptions: Vec<HarnessDescription>,
+}
+
+struct SecretWrite {
+    credential: Credential,
+    value: Option<String>,
+}
+
+/// The configurations of the project.
 pub fn list_configurations(project: &str) -> Result<ConfigurationList, ConfigurationError> {
     Scope::load(crate::consts::data_dir(), project)?.list()
 }
@@ -195,7 +208,7 @@ pub fn offered_kinds(project: &str) -> Result<Vec<KindOption>, ConfigurationErro
     Scope::load(crate::consts::data_dir(), project)?.kinds()
 }
 
-/// Adds a configuration and stores its key and headers. The first configuration of a project becomes its default pair.
+/// Adds a configuration and stores its key and headers.
 pub fn add_configuration(
     project: &str,
     new: NewConfiguration,
@@ -220,34 +233,6 @@ pub fn remove_configuration(project: &str, id: &str) -> Result<(), Configuration
 /// Removes the credentials a subscription configuration holds in the project.
 pub fn sign_out_of_configuration(project: &str, id: &str) -> Result<(), ConfigurationError> {
     Scope::load(crate::consts::data_dir(), project)?.sign_out(id)
-}
-
-struct Scope<'a> {
-    data_dir: &'a Path,
-    project: &'a str,
-    limits: Limits,
-    experimental: bool,
-    descriptions: Vec<HarnessDescription>,
-}
-
-#[derive(Clone, Copy)]
-enum Credential {
-    Key,
-    Headers,
-}
-
-impl Credential {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Key => "key",
-            Self::Headers => "custom headers",
-        }
-    }
-}
-
-struct SecretWrite {
-    credential: Credential,
-    value: Option<String>,
 }
 
 impl<'a> Scope<'a> {
@@ -505,28 +490,32 @@ impl<'a> Scope<'a> {
         configuration: &mut Configuration,
         changes: [(Credential, CredentialChange); 2],
     ) -> Result<Vec<SecretWrite>, ConfigurationError> {
-        let mut writes = Vec::new();
-        for (credential, change) in changes {
-            let value = match change {
-                CredentialChange::Keep => continue,
-                CredentialChange::Remove => None,
-                CredentialChange::Replace(raw) => Some(clean_secret(&raw, credential)?),
-            };
-            if secret_names(self.project, configuration, credential)?.is_empty() {
-                return Err(ConfigurationError::Invalid(format!(
-                    "{} takes no {}",
-                    configuration.kind.default_name(),
-                    credential.label()
-                )));
-            }
-            let present = value.is_some();
-            match credential {
-                Credential::Key => configuration.has_api_key = present,
-                Credential::Headers => configuration.has_custom_headers = present,
-            }
-            writes.push(SecretWrite { credential, value });
-        }
+        let writes = changes
+            .into_iter()
+            .filter_map(|(credential, change)| secret_write(credential, change).transpose())
+            .collect::<Result<Vec<_>, _>>()?;
+        writes
+            .iter()
+            .try_for_each(|write| self.ensure_stored_for(configuration, write.credential))?;
+        writes
+            .iter()
+            .for_each(|write| mark_presence(configuration, write));
         Ok(writes)
+    }
+
+    fn ensure_stored_for(
+        &self,
+        configuration: &Configuration,
+        credential: Credential,
+    ) -> Result<(), ConfigurationError> {
+        if secret_names(self.project, configuration, credential)?.is_empty() {
+            return Err(ConfigurationError::Invalid(format!(
+                "{} takes no {}",
+                configuration.kind.default_name(),
+                credential.label()
+            )));
+        }
+        Ok(())
     }
 
     fn write_secrets(
@@ -728,24 +717,34 @@ fn secret_names(
         .map_err(storage)
 }
 
-fn clean_secret(raw: &str, credential: Credential) -> Result<String, ConfigurationError> {
-    let value = raw.trim();
-    let value = value.strip_prefix("Bearer ").unwrap_or(value).trim();
-    let newline_allowed = matches!(credential, Credential::Headers);
-    if value.is_empty() {
-        return Err(ConfigurationError::Invalid(
-            "a key or header must not be empty".into(),
-        ));
+fn secret_write(
+    credential: Credential,
+    change: CredentialChange,
+) -> Result<Option<SecretWrite>, ConfigurationError> {
+    match change {
+        CredentialChange::Keep => Ok(None),
+        CredentialChange::Remove => Ok(Some(SecretWrite {
+            credential,
+            value: None,
+        })),
+        CredentialChange::Replace(raw) => credential
+            .clean(&raw)
+            .map(|value| {
+                Some(SecretWrite {
+                    credential,
+                    value: Some(value),
+                })
+            })
+            .map_err(invalid),
     }
-    if value
-        .chars()
-        .any(|c| c.is_control() && !(newline_allowed && c == '\n'))
-    {
-        return Err(ConfigurationError::Invalid(
-            "a key or header must not contain control characters".into(),
-        ));
+}
+
+fn mark_presence(configuration: &mut Configuration, write: &SecretWrite) {
+    let present = write.value.is_some();
+    match write.credential {
+        Credential::Key => configuration.has_api_key = present,
+        Credential::Headers => configuration.has_custom_headers = present,
     }
-    Ok(value.to_string())
 }
 
 fn change_of(value: Option<String>) -> CredentialChange {
@@ -1185,26 +1184,6 @@ mod tests {
         assert_eq!(
             scope(dir.path()).find("local").unwrap().model.as_deref(),
             Some("llama")
-        );
-    }
-
-    #[test]
-    fn a_key_takes_no_newline_and_headers_take_one_per_line() {
-        let dir = tempfile::tempdir().unwrap();
-        project(dir.path());
-        let mut key = open_router();
-        key.api_key = Some("sk-a\nb".into());
-        let mut headers = local();
-        headers.custom_headers = Some("X-A: 1\nX-B: 2".into());
-
-        let refused = scope(dir.path()).add(key);
-        let accepted = scope(dir.path()).add(headers);
-
-        assert!(matches!(refused, Err(ConfigurationError::Invalid(_))));
-        assert!(accepted.is_ok());
-        assert_eq!(
-            secret_text(dir.path(), SecretName::local_llm_custom_headers("acme")).as_deref(),
-            Some("X-A: 1\nX-B: 2")
         );
     }
 }

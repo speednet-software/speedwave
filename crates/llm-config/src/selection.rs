@@ -3,7 +3,7 @@ use crate::configuration::{Configuration, DefaultPair};
 use crate::kind::Kind;
 use serde::Serialize;
 
-/// One way to start a session: a harness, a model and the configuration it runs on.
+/// One way to start a session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Pair {
     /// Slug of the harness plugin.
@@ -24,14 +24,6 @@ impl Pair {
             model: self.model.clone(),
             configuration_id: self.configuration_id.clone(),
         }
-    }
-
-    pub(crate) fn selector(&self) -> String {
-        format!(
-            "{}@{}",
-            self.model.as_deref().unwrap_or_default(),
-            self.configuration_id
-        )
     }
 }
 
@@ -141,6 +133,16 @@ impl std::fmt::Display for ResolveError {
 
 impl std::error::Error for ResolveError {}
 
+impl Pair {
+    fn selector(&self) -> String {
+        format!(
+            "{}@{}",
+            self.model.as_deref().unwrap_or_default(),
+            self.configuration_id
+        )
+    }
+}
+
 impl ResolveError {
     /// The error with the experimental flag named as the reason when it hides the harness.
     pub fn naming_the_flag(self, all: &[HarnessDescription], experimental: bool) -> Self {
@@ -248,7 +250,7 @@ impl Pairs {
             .collect()
     }
 
-    /// The one pair a request names: the harness and `model`, or `model@configuration`.
+    /// The one pair a request names.
     pub fn resolve(&self, harness: &str, text: &str) -> Result<&Pair, ResolveError> {
         let of_harness = self.of_harness(harness)?;
         let (stem, suffix) = split_selector(text);
@@ -280,8 +282,21 @@ impl Pairs {
         }
     }
 
-    /// The first pair of `harness`.
-    pub fn first_of(&self, harness: &str) -> Result<&Pair, ResolveError> {
+    /// The pair a request for `harness` starts.
+    pub fn requested(
+        &self,
+        harness: &str,
+        model: Option<&str>,
+        default: Option<&DefaultPair>,
+    ) -> Result<DefaultPair, ResolveError> {
+        match (model, default) {
+            (Some(model), _) => self.resolve(harness, model).map(Pair::to_default),
+            (None, Some(default)) if default.harness == harness => Ok(default.clone()),
+            (None, _) => self.first_of(harness).map(Pair::to_default),
+        }
+    }
+
+    fn first_of(&self, harness: &str) -> Result<&Pair, ResolveError> {
         self.of_harness(harness).map(|pairs| pairs[0])
     }
 
@@ -456,7 +471,7 @@ mod tests {
         let found = pairs(false);
         let pair = found.all().first().expect("a pair");
 
-        assert_eq!(pair.configuration_name, "Claude subscription");
+        assert_eq!(pair.configuration_name, "Anthropic subscription");
     }
 
     #[test]
@@ -597,6 +612,48 @@ mod tests {
             found.first_of("codex").map(Pair::selector),
             Err(ResolveError::NoCompatibleConfiguration("codex".to_string()))
         );
+    }
+
+    fn default_on(harness: &str, model: Option<&str>, configuration: &str) -> DefaultPair {
+        DefaultPair {
+            harness: harness.to_string(),
+            model: model.map(str::to_string),
+            configuration_id: configuration.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_request_with_a_model_starts_the_pair_the_model_names() {
+        let default = default_on("claude-code", None, "anthropic");
+
+        let requested = pairs(true).requested("claude-code", Some("sonnet"), Some(&default));
+
+        assert_eq!(
+            requested,
+            Ok(default_on("claude-code", Some("sonnet"), "anthropic"))
+        );
+    }
+
+    #[test]
+    fn a_request_without_a_model_starts_the_default_pair_of_the_same_harness() {
+        let default = default_on("claude-code", Some("sonnet"), "anthropic");
+
+        let requested = pairs(true).requested("claude-code", None, Some(&default));
+
+        assert_eq!(requested, Ok(default));
+    }
+
+    #[test]
+    fn a_request_for_another_harness_than_the_default_starts_its_first_pair() {
+        let default = default_on("claude-code", Some("sonnet"), "anthropic");
+        let found = pairs(true);
+
+        let other_harness = found.requested("codex", None, Some(&default));
+        let no_default = found.requested("codex", None, None);
+
+        let first = default_on("codex", Some("gpt-5.5"), "chatgpt");
+        assert_eq!(other_harness, Ok(first.clone()));
+        assert_eq!(no_default, Ok(first));
     }
 
     #[test]
@@ -795,8 +852,8 @@ mod tests {
         assert_eq!(
             models,
             [
-                ("opus".to_string(), "Claude subscription"),
-                ("sonnet".to_string(), "Claude subscription"),
+                ("opus".to_string(), "Anthropic subscription"),
+                ("sonnet".to_string(), "Anthropic subscription"),
                 ("shared-model".to_string(), "OpenRouter"),
                 ("shared-model".to_string(), "Local server"),
             ]
@@ -833,7 +890,7 @@ mod tests {
         let claude_code = choice(&listed, "claude-code");
         assert_eq!(
             claude_code.unavailable.as_ref().map(|u| u.reason.as_str()),
-            Some("needs Claude subscription, Anthropic API key, OpenRouter or Local server")
+            Some("needs Anthropic subscription, Anthropic API key, OpenRouter or Local server")
         );
     }
 

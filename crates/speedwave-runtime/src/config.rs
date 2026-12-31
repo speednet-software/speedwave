@@ -446,7 +446,7 @@ pub struct ClaudeOverrides {
     pub env: Option<HashMap<String, String>>,
     /// Patch merged into `~/.claude/settings.json`.
     pub settings: Option<serde_json::Value>,
-    /// LLM configuration of an older release: read and lifted into `ProjectSettings::llm`, never written.
+    /// LLM configuration of an older release.
     #[serde(default, skip_serializing)]
     pub llm: Option<LlmConfig>,
 }

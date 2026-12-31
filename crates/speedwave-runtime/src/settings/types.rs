@@ -169,7 +169,7 @@ impl ProjectSettings {
         }
     }
 
-    /// Edits the single-provider view in place. False when no LLM settings are stored.
+    /// Edits the single-provider view in place.
     pub fn edit_llm_view(&mut self, edit: impl FnOnce(&mut LlmConfig)) -> bool {
         let stored = self.llm_view();
         let present = stored.is_some();

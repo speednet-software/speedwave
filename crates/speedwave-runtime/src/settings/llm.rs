@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use speedwave_llm_config::{
     migrate_providers, validate, validate_default, Configuration, DefaultPair, EnabledHarnesses,
-    HarnessDescription, Kind, LegacyActive, LegacyProvider,
+    Kind, LegacyActive, LegacyProvider,
 };
 use speedwave_secret_store::{secret_exists_in, SecretName};
 
@@ -159,20 +159,16 @@ impl LlmSettings {
         experimental: bool,
     ) -> Vec<Configuration> {
         let descriptions = crate::harness::registered_descriptions();
-        responses_for_session(
-            &self.configurations,
-            self.default.as_ref(),
-            &descriptions,
-            experimental,
-        )
-        .into_iter()
-        .map(|mut configuration| {
-            if let Ok(name) = SecretName::llm_provider_key(project, &configuration.id) {
-                configuration.has_api_key = secret_exists_in(data_dir, &name);
-            }
-            configuration
-        })
-        .collect()
+        EnabledHarnesses::of(&descriptions, experimental)
+            .responses_for_session(&self.configurations, self.default.as_ref())
+            .into_iter()
+            .map(|mut configuration| {
+                if let Ok(name) = SecretName::llm_provider_key(project, &configuration.id) {
+                    configuration.has_api_key = secret_exists_in(data_dir, &name);
+                }
+                configuration
+            })
+            .collect()
     }
 
     pub(crate) fn configurations(&self) -> &[Configuration] {
@@ -258,12 +254,8 @@ pub(super) fn lift_legacy_llm(
     data_dir: &Path,
     project: &str,
 ) -> Result<(), String> {
-    let legacy = value
-        .get_mut("claude")
-        .and_then(Value::as_object_mut)
-        .and_then(|claude| claude.remove("llm"))
-        .filter(|legacy| !legacy.is_null());
-    let section_exists = value.get("llm").is_some_and(|section| !section.is_null());
+    let legacy = take_legacy_llm(value);
+    let section_exists = has_section(value);
     let mut lifted = Ok(());
     if let (Some(legacy), false) = (legacy, section_exists) {
         lifted = serde_json::from_value::<LlmConfig>(legacy)
@@ -285,21 +277,16 @@ pub(super) fn lift_legacy_settings(settings: &mut ProjectSettings, data_dir: &Pa
     }
 }
 
-fn responses_for_session(
-    configurations: &[Configuration],
-    default: Option<&DefaultPair>,
-    descriptions: &[HarnessDescription],
-    experimental: bool,
-) -> Vec<Configuration> {
-    let enabled = EnabledHarnesses::of(descriptions, experimental);
-    let session =
-        default.and_then(|pair| enabled.harnesses().iter().find(|h| h.slug == pair.harness));
-    configurations
-        .iter()
-        .filter(|c| provider_kind_of(c.kind).is_none())
-        .filter(|c| session.is_some_and(|harness| harness.accepts(c.kind)))
-        .cloned()
-        .collect()
+fn take_legacy_llm(value: &mut Value) -> Option<Value> {
+    value
+        .get_mut("claude")
+        .and_then(Value::as_object_mut)
+        .and_then(|claude| claude.remove("llm"))
+        .filter(|legacy| !legacy.is_null())
+}
+
+fn has_section(value: &Value) -> bool {
+    value.get("llm").is_some_and(|section| !section.is_null())
 }
 
 fn legacy_provider_of(entry: &LlmProviderEntry) -> LegacyProvider {
@@ -557,59 +544,6 @@ mod tests {
         assert_eq!(read.schema_version, LLM_SETTINGS_VERSION);
     }
 
-    fn description(
-        slug: &str,
-        wire: speedwave_llm_config::WireFormat,
-        experimental: bool,
-    ) -> HarnessDescription {
-        HarnessDescription {
-            slug: slug.into(),
-            name: slug.into(),
-            accepted_access: vec![
-                speedwave_llm_config::AccessClass::ProducerSubscription,
-                speedwave_llm_config::AccessClass::ApiKey,
-            ],
-            accepted_wire_formats: vec![wire],
-            preinstalled_trusted: true,
-            experimental,
-        }
-    }
-
-    fn pair_of(harness: &str) -> DefaultPair {
-        DefaultPair {
-            harness: harness.into(),
-            model: None,
-            configuration_id: "openai".into(),
-        }
-    }
-
-    fn ids_of(configurations: &[Configuration]) -> Vec<&str> {
-        configurations.iter().map(|c| c.id.as_str()).collect()
-    }
-
-    #[test]
-    fn a_responses_route_exists_only_for_the_enabled_harness_of_the_default_pair() {
-        use speedwave_llm_config::WireFormat;
-        let all = vec![
-            description("claude-code", WireFormat::AnthropicMessages, false),
-            description("codex", WireFormat::OpenAiResponses, true),
-        ];
-        let openai = [Configuration::new("openai", Kind::OpenAiApiKey)];
-
-        let session_is_codex_flag_on =
-            responses_for_session(&openai, Some(&pair_of("codex")), &all, true);
-        let session_is_codex_flag_off =
-            responses_for_session(&openai, Some(&pair_of("codex")), &all, false);
-        let session_is_claude_code =
-            responses_for_session(&openai, Some(&pair_of("claude-code")), &all, true);
-        let no_default = responses_for_session(&openai, None, &all, true);
-
-        assert_eq!(ids_of(&session_is_codex_flag_on), ["openai"]);
-        assert!(session_is_codex_flag_off.is_empty());
-        assert!(session_is_claude_code.is_empty());
-        assert!(no_default.is_empty());
-    }
-
     #[test]
     fn a_valid_section_passes_the_check() {
         let settings = LlmSettings::from_config(&config(
@@ -704,7 +638,7 @@ mod tests {
             ("local", Kind::LocalServer),
             ("open_router", Kind::OpenRouter),
             ("chatgpt_oauth", Kind::ChatgptSubscription),
-            ("open_ai_api_key", Kind::OpenAiApiKey),
+            ("openai_api_key", Kind::OpenAiApiKey),
         ];
         for (name, kind) in kinds {
             let text = format!(
@@ -825,7 +759,7 @@ mod tests {
             .iter()
             .map(|c| c.name.as_str())
             .collect();
-        assert_eq!(names, ["Claude subscription", "Workstation"]);
+        assert_eq!(names, ["Anthropic subscription", "Workstation"]);
         assert_eq!(settings.default_pair().unwrap().configuration_id, "local");
     }
 

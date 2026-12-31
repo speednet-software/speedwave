@@ -100,7 +100,7 @@
       "type": "object"
     },
     "Configuration": {
-      "description": "One LLM configuration. Key values never live here, only presence flags.",
+      "description": "One LLM configuration.",
       "properties": {
         "base_url": {
           "description": "Address of a server the person runs.",

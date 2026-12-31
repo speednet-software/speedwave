@@ -51,7 +51,15 @@ impl std::fmt::Display for SelectionError {
 
 impl std::error::Error for SelectionError {}
 
-/// Every pair the project can start, after the experimental flag and the organization policy.
+/// The harness plugin and the flags of an interactive session.
+pub struct InteractiveLaunch {
+    /// The harness plugin.
+    pub plugin: &'static HarnessPlugin,
+    /// Flags that select the model.
+    pub flags: Vec<String>,
+}
+
+/// Every pair the project can start.
 pub fn available_pairs(project: &str) -> Result<Pairs, SelectionError> {
     available_pairs_in(crate::consts::data_dir(), project)
 }
@@ -61,7 +69,7 @@ fn available_pairs_in(data_dir: &Path, project: &str) -> Result<Pairs, Selection
     Ok(pairs_for(&settings, experimental_enabled_in(data_dir)?))
 }
 
-/// The default pair of the project, when the project has one that can still be started.
+/// The default pair of the project that can be started.
 pub fn default_pair(project: &str) -> Result<Option<DefaultPair>, SelectionError> {
     default_pair_in(crate::consts::data_dir(), project)
 }
@@ -73,7 +81,7 @@ fn default_pair_in(data_dir: &Path, project: &str) -> Result<Option<DefaultPair>
     Ok(stored.filter(|pair| pairs.contains(pair)).cloned())
 }
 
-/// Stores the default pair of the project. The pair must be one the project can start.
+/// Stores the default pair of the project.
 pub fn set_default_pair(project: &str, pair: &DefaultPair) -> Result<(), SelectionError> {
     set_default_pair_in(crate::consts::data_dir(), project, pair)
 }
@@ -141,14 +149,6 @@ fn launch_selection_in(
     } else {
         Err(SelectionError::NotAvailable)
     }
-}
-
-/// The harness plugin and the flags of an interactive session.
-pub struct InteractiveLaunch {
-    /// The harness plugin.
-    pub plugin: &'static HarnessPlugin,
-    /// Flags that select the model.
-    pub flags: Vec<String>,
 }
 
 /// The session a harness and model request starts.
@@ -243,12 +243,9 @@ fn requested_selection_in(
     let harness = harness
         .or(default.map(|pair| pair.harness.as_str()))
         .ok_or(SelectionError::NoDefault)?;
-    let found = match (model, default) {
-        (Some(model), _) => pairs.resolve(harness, model).map(Pair::to_default),
-        (None, Some(default)) if default.harness == harness => Ok(default.clone()),
-        (None, _) => pairs.first_of(harness).map(Pair::to_default),
-    };
-    found.map_err(|error| refusal_of(error, experimental))
+    pairs
+        .requested(harness, model, default)
+        .map_err(|error| refusal_of(error, experimental))
 }
 
 fn refusal_of(error: ResolveError, experimental: bool) -> SelectionError {
@@ -519,7 +516,7 @@ mod tests {
         assert_eq!(routed.configuration_name, "OpenRouter");
         let first = ANTHROPIC_MODELS[0].id;
         assert!(claude_code.models.iter().any(|m| {
-            m.model.as_deref() == Some(first) && m.configuration_name == "Claude subscription"
+            m.model.as_deref() == Some(first) && m.configuration_name == "Anthropic subscription"
         }));
     }
 
@@ -532,7 +529,9 @@ mod tests {
 
         let unavailable = choices[0].unavailable.as_ref().unwrap();
         assert!(choices[0].models.is_empty());
-        assert!(unavailable.reason.starts_with("needs Claude subscription"));
+        assert!(unavailable
+            .reason
+            .starts_with("needs Anthropic subscription"));
     }
 
     #[test]
@@ -781,7 +780,7 @@ mod tests {
 
         assert_eq!(choice.harness, "claude-code");
         assert_eq!(choice.configuration_id, "anthropic");
-        assert_eq!(choice.configuration_name, "Claude subscription");
+        assert_eq!(choice.configuration_name, "Anthropic subscription");
         assert_eq!(choice.model, None);
     }
 

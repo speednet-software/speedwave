@@ -26,10 +26,16 @@ pub enum ValidationError {
     DuplicateKind(Kind),
     /// A name is empty, too long, padded or holds a control character.
     InvalidName(String),
-    /// A model starts with `-` or holds a control character, so it could pass as a command-line flag.
+    /// A model starts with `-` or holds a control character.
     InvalidModel(String),
+    /// A context window is zero.
+    ZeroContextTokens(String),
     /// The default pair names a configuration that does not exist.
     UnknownDefault(String),
+    /// A key or a header is empty.
+    EmptyCredential,
+    /// A key or a header holds a control character.
+    ControlCharacterInCredential,
 }
 
 impl std::fmt::Display for ValidationError {
@@ -42,8 +48,16 @@ impl std::fmt::Display for ValidationError {
             }
             Self::InvalidName(id) => write!(f, "the name of configuration '{id}' is not valid"),
             Self::InvalidModel(id) => write!(f, "the model of configuration '{id}' is not valid"),
+            Self::ZeroContextTokens(id) => write!(
+                f,
+                "context_tokens of configuration '{id}' must be greater than 0"
+            ),
             Self::UnknownDefault(id) => {
                 write!(f, "the default names the unknown configuration '{id}'")
+            }
+            Self::EmptyCredential => write!(f, "a key or header must not be empty"),
+            Self::ControlCharacterInCredential => {
+                write!(f, "a key or header must not contain control characters")
             }
         }
     }
@@ -95,6 +109,8 @@ fn check<'a>(
         Err(ValidationError::InvalidName(configuration.id.clone()))
     } else if !is_valid_model(configuration.model.as_deref()) {
         Err(ValidationError::InvalidModel(configuration.id.clone()))
+    } else if configuration.context_tokens == Some(0) {
+        Err(ValidationError::ZeroContextTokens(configuration.id.clone()))
     } else if !kinds.insert(configuration.kind) && rules.one_entry_per_kind {
         Err(ValidationError::DuplicateKind(configuration.kind))
     } else {
@@ -220,6 +236,22 @@ mod tests {
 
         assert_eq!(validate(&[entry]), Ok(()));
         assert_eq!(validate(&[config("two", Kind::OpenRouter)]), Ok(()));
+    }
+
+    #[test]
+    fn a_context_window_of_zero_is_refused_and_a_positive_or_unknown_one_passes() {
+        let with_window = |window: Option<u32>| {
+            let mut entry = config("one", Kind::OpenRouter);
+            entry.context_tokens = window;
+            validate(&[entry])
+        };
+
+        assert_eq!(
+            with_window(Some(0)),
+            Err(ValidationError::ZeroContextTokens("one".to_string()))
+        );
+        assert_eq!(with_window(Some(1)), Ok(()));
+        assert_eq!(with_window(None), Ok(()));
     }
 
     #[test]
