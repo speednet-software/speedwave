@@ -430,33 +430,6 @@ fn spawn_stderr_drain(stderr: Box<dyn Read + Send>, mut log: Option<SessionLog>)
     })
 }
 
-enum AdapterExec<'a> {
-    Listing,
-    Session(Option<&'a SessionEnv>),
-}
-
-impl AdapterExec<'_> {
-    fn argv(&self, instance_id: &str) -> Vec<String> {
-        let mut argv = match self {
-            Self::Listing => crate::session::listing_env_argv(instance_id),
-            Self::Session(env) => {
-                let mut argv = crate::session::instance_env_argv(instance_id);
-                argv.extend(env.iter().flat_map(|env| env.exec_argv()));
-                argv
-            }
-        };
-        argv.extend(
-            crate::harness::claude_code()
-                .manifest()
-                .adapter
-                .command
-                .iter()
-                .cloned(),
-        );
-        argv
-    }
-}
-
 fn spawn(
     runtime: &crate::runtime::LockedRuntime,
     reaping: &Reaping,
@@ -499,6 +472,33 @@ fn spawn(
                 "the adapter process has no standard input or output".to_string(),
             ))
         }
+    }
+}
+
+enum AdapterExec<'a> {
+    Listing,
+    Session(Option<&'a SessionEnv>),
+}
+
+impl AdapterExec<'_> {
+    fn argv(&self, instance_id: &str) -> Vec<String> {
+        let mut argv = match self {
+            Self::Listing => crate::session::listing_env_argv(instance_id),
+            Self::Session(env) => {
+                let mut argv = crate::session::instance_env_argv(instance_id);
+                argv.extend(env.iter().flat_map(|env| env.exec_argv()));
+                argv
+            }
+        };
+        argv.extend(
+            crate::harness::claude_code()
+                .manifest()
+                .adapter
+                .command
+                .iter()
+                .cloned(),
+        );
+        argv
     }
 }
 
