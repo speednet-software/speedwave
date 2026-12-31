@@ -294,9 +294,9 @@ pub mod api {
     pub mod llm_configurations {
         pub use crate::llm_configurations::{
             add_configuration, configuration, edit_configuration, list_configurations,
-            offered_kinds, remove_configuration, sign_out_of_configuration, ConfigurationEdit,
-            ConfigurationError, ConfigurationList, ConfigurationStatus, ConfigurationView,
-            CredentialChange, HarnessRef, KindOption, NewConfiguration,
+            offered_kinds, remove_configuration, sign_out_of_configuration, stored_key,
+            ConfigurationEdit, ConfigurationError, ConfigurationList, ConfigurationStatus,
+            ConfigurationView, CredentialChange, HarnessRef, KindOption, NewConfiguration,
         };
         pub use speedwave_llm_config::Kind;
     }

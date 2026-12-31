@@ -202,6 +202,15 @@ describe('LlmConfigurationsComponent', () => {
         name: 'ChatGPT',
         status: 'not_signed_in',
         can_sign_in: false,
+      }),
+      view({
+        id: 'openai',
+        kind: 'openai_api_key',
+        group: 'api_key',
+        name: 'OpenAI API key',
+        status: 'key_ok',
+        has_api_key: true,
+        can_sign_in: false,
       })
     );
     await render();
@@ -214,6 +223,9 @@ describe('LlmConfigurationsComponent', () => {
     expect(q('llm-action-replace-key', openRouter)).not.toBeNull();
     expect(q('llm-action-test', openRouter)).not.toBeNull();
     expect(q('llm-action-sign-in', q('llm-config-chatgpt'))).toBeNull();
+    expect(q('llm-action-test', q('llm-config-chatgpt'))).toBeNull();
+    expect(q('llm-action-test', q('llm-config-orphan'))).toBeNull();
+    expect(q('llm-action-test', q('llm-config-openai'))).not.toBeNull();
   });
 
   it('shows sign in for a subscription that is not signed in and opens the sign-in terminal', async () => {

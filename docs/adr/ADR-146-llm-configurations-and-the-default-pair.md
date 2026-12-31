@@ -28,7 +28,7 @@
 
 - Configurations and secrets shared across projects. The data model keeps a per-project list; a global list is a later direction and would be read beside it.
 - A login through a callback and the ChatGPT sign-in window. A ChatGPT subscription is listed with its status, and its sign-in action uses the login command of the harness manifest where one exists.
-- A connection test for ChatGPT and for an OpenAI key. The two kinds have no host-side test (`llm_configurations_cmd.rs::test_llm_configuration` runs the probe for a server the user runs and for OpenRouter only).
+- A connection test for ChatGPT. The kind has no host-side test (`llm_configurations_cmd.rs::test_llm_configuration` runs the probe for a server the user runs, for OpenRouter and for an OpenAI key only).
 - Data about plugins that work only partly with a harness (a "partial" pill).
 - More than one entry per kind (decision 5).
 

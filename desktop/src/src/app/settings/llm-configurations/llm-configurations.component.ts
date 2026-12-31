@@ -161,7 +161,11 @@ const NO_MODEL_LABEL = 'account default';
                     edit
                   </button>
                 }
-                @if (config.kind === 'local' || config.kind === 'open_router') {
+                @if (
+                  config.kind === 'local' ||
+                  config.kind === 'open_router' ||
+                  config.kind === 'openai_api_key'
+                ) {
                   <button
                     type="button"
                     [class]="secondary"

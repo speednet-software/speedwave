@@ -611,6 +611,15 @@ async fn discover_openrouter(
     parse_openrouter_models(&resp.body)
 }
 
+pub(crate) const OPENAI_PROVIDER: &str = "openai";
+const OPENAI_MODELS_URL: &str = "https://api.openai.com/v1/models";
+
+async fn discover_openai(transport: &dyn ProbeTransport) -> Result<Vec<DiscoveredModel>, String> {
+    let resp = transport.get(OPENAI_MODELS_URL).await?;
+    enforce_json_response(&resp, OPENAI_MODELS_URL)?;
+    parse_openai_models_with_context(&resp.body)
+}
+
 fn stored_credential(provider: &str, project: Option<&str>, file: &str) -> Option<String> {
     stored_credential_in(
         speedwave_runtime::api::consts::data_dir(),
@@ -682,8 +691,12 @@ pub(crate) async fn do_discover_llm_models(
         return Err(ERR_UNSUPPORTED.to_string());
     }
 
-    if provider == "openrouter" {
-        let models = discover_openrouter(transport).await?;
+    let hosted = match provider {
+        "openrouter" => Some(discover_openrouter(transport).await?),
+        OPENAI_PROVIDER => Some(discover_openai(transport).await?),
+        _ => None,
+    };
+    if let Some(models) = hosted {
         if models.is_empty() {
             return Err(ERR_EMPTY.to_string());
         }
@@ -2019,6 +2032,30 @@ mod tests {
         }
     }
 
+    struct OpenAiTransport {
+        status: u16,
+        body: &'static [u8],
+    }
+
+    #[async_trait::async_trait]
+    impl ProbeTransport for OpenAiTransport {
+        async fn get(&self, url: &str) -> Result<ProbeResponse, String> {
+            assert_eq!(url, OPENAI_MODELS_URL);
+            Ok(ProbeResponse {
+                status: self.status,
+                content_type: Some("application/json".into()),
+                body: self.body.to_vec(),
+            })
+        }
+        async fn post(
+            &self,
+            _url: &str,
+            _body: &serde_json::Value,
+        ) -> Result<ProbeResponse, String> {
+            Err("unexpected POST".into())
+        }
+    }
+
     #[tokio::test]
     async fn discover_openrouter_ignores_base_url_and_skips_messages_probe() {
         let transport = CatalogTransport(OPENROUTER_CATALOG.to_vec());
@@ -2036,6 +2073,49 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, "empty");
+    }
+
+    #[tokio::test]
+    async fn discover_openai_lists_the_models_of_the_account_without_a_messages_probe() {
+        let transport = OpenAiTransport {
+            status: 200,
+            body: br#"{"object":"list","data":[{"id":"gpt-5","object":"model"},{"id":"o4-mini","object":"model"}]}"#,
+        };
+
+        let res = super::do_discover_llm_models(OPENAI_PROVIDER, "", &transport)
+            .await
+            .unwrap();
+
+        assert_eq!(model_ids(&res.models), vec!["gpt-5", "o4-mini"]);
+        assert_eq!(res.messages_endpoint_ok, None);
+    }
+
+    #[tokio::test]
+    async fn discover_openai_reports_a_refused_key_as_auth() {
+        let transport = OpenAiTransport {
+            status: 401,
+            body: br#"{"error":{"code":"invalid_api_key"}}"#,
+        };
+
+        let err = super::do_discover_llm_models(OPENAI_PROVIDER, "", &transport)
+            .await
+            .unwrap_err();
+
+        assert_eq!(err, ERR_AUTH);
+    }
+
+    #[tokio::test]
+    async fn discover_openai_with_no_models_maps_to_empty_error() {
+        let transport = OpenAiTransport {
+            status: 200,
+            body: br#"{"object":"list","data":[]}"#,
+        };
+
+        let err = super::do_discover_llm_models(OPENAI_PROVIDER, "", &transport)
+            .await
+            .unwrap_err();
+
+        assert_eq!(err, ERR_EMPTY);
     }
 
     struct FailingTransport(&'static str);

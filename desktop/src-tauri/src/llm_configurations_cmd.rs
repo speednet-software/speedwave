@@ -1,5 +1,7 @@
 use crate::chat_registry::SharedChatSessions;
-use crate::llm_cmd::discovery::{discover_llm_models_with_fallback, DiscoverResult};
+use crate::llm_cmd::discovery::{
+    discover_llm_models_with_fallback, DiscoverResult, OPENAI_PROVIDER,
+};
 use crate::types::check_project;
 use serde::{Deserialize, Serialize};
 use speedwave_runtime::api::llm_configurations::{
@@ -9,7 +11,8 @@ use speedwave_runtime::api::llm_configurations::{
 use speedwave_runtime::api::llm_selection::{self, DefaultPair, HarnessChoice};
 
 const MSG_TEST_UNSUPPORTED: &str =
-    "a connection test exists only for a server you run and for OpenRouter";
+    "a connection test exists only for a server you run, for OpenRouter and for an OpenAI key";
+const MSG_TEST_WITHOUT_KEY: &str = "the configuration has no key to test";
 
 #[derive(Serialize, Debug, Clone)]
 pub(crate) struct LlmConfigurationChange {
@@ -128,13 +131,20 @@ pub(crate) async fn test_llm_configuration(
     id: String,
 ) -> Result<DiscoverResult, String> {
     check_project(&project)?;
-    let view = blocking({
+    let (provider, base_url, key) = blocking({
         let project = project.clone();
-        move || llm_configurations::configuration(&project, &id).map_err(text)
+        move || {
+            let view = llm_configurations::configuration(&project, &id).map_err(text)?;
+            let (provider, base_url) = probe_target(view.kind, view.base_url.as_deref())?;
+            let key = probe_key(view.kind, || {
+                llm_configurations::stored_key(&project, &id).map_err(text)
+            })?;
+            Ok((provider, base_url, key))
+        }
     })
     .await?;
-    let (provider, base_url) = probe_target(view.kind, view.base_url.as_deref())?;
-    discover_llm_models_with_fallback(provider, &base_url, None, None, Some(&project)).await
+    discover_llm_models_with_fallback(provider, &base_url, key.as_deref(), None, Some(&project))
+        .await
 }
 
 #[tauri::command]
@@ -206,8 +216,21 @@ fn probe_target(kind: Kind, base_url: Option<&str>) -> Result<(&'static str, Str
             Ok(("local", url.to_string()))
         }
         Kind::OpenRouter => Ok(("openrouter", String::new())),
+        Kind::OpenAiApiKey => Ok((OPENAI_PROVIDER, String::new())),
         _ => Err(MSG_TEST_UNSUPPORTED.to_string()),
     }
+}
+
+fn probe_key(
+    kind: Kind,
+    stored: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<Option<String>, String> {
+    if kind != Kind::OpenAiApiKey {
+        return Ok(None);
+    }
+    stored()?
+        .map(Some)
+        .ok_or_else(|| MSG_TEST_WITHOUT_KEY.to_string())
 }
 
 fn pair_for_tab(
@@ -349,12 +372,49 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_test_exists_for_an_openai_key() {
+        assert_eq!(
+            probe_target(Kind::OpenAiApiKey, None),
+            Ok((OPENAI_PROVIDER, String::new()))
+        );
+    }
+
+    #[test]
     fn a_connection_test_is_refused_without_an_address_and_for_other_kinds() {
         assert!(probe_target(Kind::LocalServer, None).is_err());
-        assert_eq!(
-            probe_target(Kind::ChatgptSubscription, None),
-            Err(MSG_TEST_UNSUPPORTED.to_string())
-        );
+        for kind in [
+            Kind::ChatgptSubscription,
+            Kind::AnthropicSubscription,
+            Kind::AnthropicApiKey,
+        ] {
+            assert_eq!(
+                probe_target(kind, None),
+                Err(MSG_TEST_UNSUPPORTED.to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn the_test_of_an_openai_key_sends_the_stored_key() {
+        let key = probe_key(Kind::OpenAiApiKey, || Ok(Some("sk-stored".into())));
+
+        assert_eq!(key, Ok(Some("sk-stored".to_string())));
+    }
+
+    #[test]
+    fn the_test_of_an_openai_configuration_without_a_key_is_refused() {
+        let key = probe_key(Kind::OpenAiApiKey, || Ok(None));
+
+        assert_eq!(key, Err(MSG_TEST_WITHOUT_KEY.to_string()));
+    }
+
+    #[test]
+    fn the_test_of_another_kind_never_reads_a_stored_key() {
+        for kind in [Kind::LocalServer, Kind::OpenRouter] {
+            let key = probe_key(kind, || Err("the key was read".into()));
+
+            assert_eq!(key, Ok(None));
+        }
     }
 
     #[test]

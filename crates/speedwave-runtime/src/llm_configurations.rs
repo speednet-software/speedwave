@@ -185,6 +185,11 @@ pub fn configuration(project: &str, id: &str) -> Result<ConfigurationView, Confi
     Scope::load(crate::consts::data_dir(), project)?.find(id)
 }
 
+/// The key stored for a configuration.
+pub fn stored_key(project: &str, id: &str) -> Result<Option<String>, ConfigurationError> {
+    Scope::load(crate::consts::data_dir(), project)?.key(id)
+}
+
 /// The kinds the "add configuration" menu offers.
 pub fn offered_kinds(project: &str) -> Result<Vec<KindOption>, ConfigurationError> {
     Scope::load(crate::consts::data_dir(), project)?.kinds()
@@ -280,6 +285,19 @@ impl<'a> Scope<'a> {
     fn find(&self, id: &str) -> Result<ConfigurationView, ConfigurationError> {
         let configuration = self.visible_one(id)?;
         Ok(self.view(&configuration, &self.enabled()))
+    }
+
+    fn key(&self, id: &str) -> Result<Option<String>, ConfigurationError> {
+        let configuration = self.visible_one(id)?;
+        let names = secret_names(self.project, &configuration, Credential::Key)?;
+        let stored = match names.first() {
+            Some(name) => SecretStore::open(self.data_dir)
+                .map_err(storage)?
+                .read(name)
+                .map_err(storage)?,
+            None => None,
+        };
+        Ok(stored.map(|value| value.to_string()))
     }
 
     fn kinds(&self) -> Result<Vec<KindOption>, ConfigurationError> {
@@ -1040,6 +1058,43 @@ mod tests {
         ];
 
         assert!(shown.iter().all(|text| !text.contains("SENTINEL")));
+    }
+
+    #[test]
+    fn the_stored_key_of_a_configuration_is_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        scope(dir.path()).add(open_router()).unwrap();
+
+        let key = scope(dir.path()).key("openrouter").unwrap();
+
+        assert_eq!(key.as_deref(), Some(SENTINEL_KEY));
+    }
+
+    #[test]
+    fn a_configuration_without_a_key_has_no_stored_key() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        scope(dir.path())
+            .add(keyless(Kind::AnthropicSubscription))
+            .unwrap();
+        let mut server = local();
+        server.api_key = None;
+        scope(dir.path()).add(server).unwrap();
+
+        assert_eq!(scope(dir.path()).key("anthropic").unwrap(), None);
+        assert_eq!(scope(dir.path()).key("local").unwrap(), None);
+    }
+
+    #[test]
+    fn the_key_of_a_configuration_the_policy_hides_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        scope(dir.path()).add(open_router()).unwrap();
+
+        let hidden = Scope::new(dir.path(), "acme", gateway(), false).key("openrouter");
+
+        assert!(matches!(hidden, Err(ConfigurationError::Unknown(_))));
     }
 
     #[test]
