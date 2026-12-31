@@ -26,7 +26,7 @@ import type {
 /** What the form does with the configuration it shows. */
 export type FormMode = 'add' | 'edit' | 'key';
 
-const HTTP_STATUS_PREFIX = 'LLM server returned HTTP ';
+const HTTP_STATUS_ERR_PREFIX = 'LLM server returned HTTP ';
 
 const INPUT_CLASS =
   'mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]';
@@ -40,13 +40,15 @@ function blankToNull(value: string): string | null {
   return value.trim() === '' ? null : value;
 }
 
-function describeDiscoveryFailure(message: string): string {
+function classifyDiscoveryFailure(msg: string): string {
   let text = 'Connection failed. Check the network and the address, then test again.';
-  if (message === 'auth') text = 'Authentication failed. Check the API key.';
-  else if (message === 'unsupported') text = 'The server does not list its models.';
-  else if (message === 'empty') text = 'The server lists no models.';
-  else if (message.startsWith(HTTP_STATUS_PREFIX))
-    text = `The server answered with an error (${message.slice(HTTP_STATUS_PREFIX.length)}).`;
+  if (msg === 'auth') text = 'Authentication failed. Check the API key.';
+  else if (msg === 'unsupported') text = 'The server does not list its models.';
+  else if (msg === 'empty') text = 'The server lists no models.';
+  else if (msg === 'LLM server returned an HTML response')
+    text = 'The address answered with a web page, not an LLM server.';
+  else if (msg.startsWith(HTTP_STATUS_ERR_PREFIX))
+    text = `The server answered with an error (${msg.slice(HTTP_STATUS_ERR_PREFIX.length)}).`;
   return text;
 }
 
@@ -276,7 +278,7 @@ export class LlmConfigurationFormComponent {
       }
     } catch (e: unknown) {
       this.models.set(null);
-      this.testError.set(describeDiscoveryFailure(e instanceof Error ? e.message : String(e)));
+      this.testError.set(classifyDiscoveryFailure(e instanceof Error ? e.message : String(e)));
     } finally {
       this.testing.set(false);
     }
