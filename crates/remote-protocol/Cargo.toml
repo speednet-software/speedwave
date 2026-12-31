@@ -1,0 +1,19 @@
+[package]
+name = "speedwave-remote-protocol"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Frames, events, pairing and authentication of the Speedwave remote client channel"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+schemars = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+speedwave-secure-channel = { path = "../secure-channel" }
+
+[lints]
+workspace = true

@@ -6716,6 +6716,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "speedwave-remote-protocol"
+version = "0.0.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "speedwave-secure-channel",
+]
+
+[[package]]
 name = "speedwave-runtime"
 version = "0.0.0"
 dependencies = [
