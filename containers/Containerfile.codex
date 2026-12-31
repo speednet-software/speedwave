@@ -1,0 +1,92 @@
+FROM rust:1.101.0-alpine@sha256:8d4d01b8a90fa378730b35ca7a07c6dae02c95a3b4ca5e4905807206f26ae997 AS adapter-builder
+
+RUN apk add --no-cache musl-dev
+
+WORKDIR /build
+
+COPY codex-adapter /build/containers/codex-adapter
+COPY crates/codex-adapter /build/crates/codex-adapter
+COPY crates/harness-protocol /build/crates/harness-protocol
+WORKDIR /build/containers/codex-adapter
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    cargo build --release --locked
+
+FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6
+
+ENV HOME=/home/speedwave
+RUN mkdir -p /home/speedwave && chown 1000:1000 /home/speedwave
+
+RUN printf '%s\n' \
+        'Types: deb' \
+        'URIs: http://deb.debian.org/debian' \
+        'Suites: trixie-backports' \
+        'Components: main' \
+        'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+        > /etc/apt/sources.list.d/trixie-backports.sources && \
+    apt-get update -o Acquire::Retries=3 && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        bash \
+        ca-certificates \
+        curl \
+        jq \
+        ncurses-term \
+        python3 \
+        python3-pip \
+        python3-venv \
+        tzdata \
+        tzdata-legacy \
+        wget \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -t trixie-backports git \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN dpkg --compare-versions "$(dpkg-query -W -f='${Version}' git)" ge 1:2.48 && git --version && jq --version && python3 --version && curl --version >/dev/null
+
+RUN git config --system worktree.useRelativePaths true
+
+RUN mkdir -p /speedwave/resources && \
+    chown -R 1000:1000 /speedwave
+
+RUN mkdir -p /workspace && \
+    chown 1000:1000 /workspace
+
+ARG CODEX_VERSION
+ARG CODEX_SHA256_X86_64=5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008
+ARG CODEX_SHA256_AARCH64=4ed8e88d543f90fb5d695303f739f3ec50a515cf1d8cf04f6c24e3d5c9b7409c
+RUN set -eu; \
+    case "$(uname -m)" in \
+        x86_64) target=x86_64-unknown-linux-musl; sha256="${CODEX_SHA256_X86_64}" ;; \
+        aarch64) target=aarch64-unknown-linux-musl; sha256="${CODEX_SHA256_AARCH64}" ;; \
+        *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    work="$(mktemp -d)"; \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 5 --connect-timeout 10 --max-time 900 \
+        -o "${work}/codex.tar.gz" \
+        "https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-${target}.tar.gz"; \
+    echo "${sha256}  ${work}/codex.tar.gz" | sha256sum -c -; \
+    tar -xzf "${work}/codex.tar.gz" -C "${work}" "codex-${target}"; \
+    install -m 0755 "${work}/codex-${target}" /usr/local/bin/codex; \
+    rm -rf "${work}"
+
+COPY --from=adapter-builder --chmod=755 /build/containers/codex-adapter/target/release/speedwave-codex-adapter /usr/local/bin/speedwave-codex-adapter
+COPY --chmod=644 crates/speedwave-runtime/harnesses/codex/container/prepare.sh /usr/local/lib/speedwave-harness/prepare.sh
+COPY --chmod=644 crates/speedwave-runtime/harnesses/codex/container/setup.sh /usr/local/lib/speedwave-harness/setup.sh
+COPY --chmod=755 osc52-copy.sh /usr/local/bin/osc52-copy.sh
+COPY --chmod=755 git-transport.sh /usr/local/bin/git-transport.sh
+COPY --chmod=755 git-credential-speedwave.sh /usr/local/bin/git-credential-speedwave.sh
+COPY --chmod=644 speedwave-secret-env.sh /usr/local/bin/speedwave-secret-env.sh
+COPY --chmod=755 speedwave-exec.sh /usr/local/bin/speedwave-exec
+RUN ln -s osc52-copy.sh /usr/local/bin/pbcopy && \
+    ln -s osc52-copy.sh /usr/local/bin/xclip && \
+    ln -s osc52-copy.sh /usr/local/bin/xsel && \
+    ln -s osc52-copy.sh /usr/local/bin/wl-copy && \
+    ln -s osc52-copy.sh /usr/local/bin/clip.exe && \
+    ln -s osc52-copy.sh /usr/local/bin/powershell.exe
+
+COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
+
+USER 1000
+WORKDIR /home/speedwave
+
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
