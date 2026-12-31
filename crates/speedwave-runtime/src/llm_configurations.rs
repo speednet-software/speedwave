@@ -496,6 +496,9 @@ impl<'a> Scope<'a> {
             .collect::<Result<Vec<_>, _>>()?;
         writes
             .iter()
+            .try_for_each(|write| ensure_key_fits(configuration.kind, write))?;
+        writes
+            .iter()
             .try_for_each(|write| self.ensure_stored_for(configuration, write.credential))?;
         writes
             .iter()
@@ -736,6 +739,24 @@ fn secret_write(
                 })
             })
             .map_err(invalid),
+    }
+}
+
+fn ensure_key_fits(kind: Kind, write: &SecretWrite) -> Result<(), ConfigurationError> {
+    let too_long = matches!(
+        (kind, write.credential),
+        (Kind::AnthropicApiKey, Credential::Key)
+    ) && write
+        .value
+        .as_ref()
+        .is_some_and(|value| value.len() > crate::consts::MAX_CREDENTIAL_BYTES);
+    if too_long {
+        Err(ConfigurationError::Invalid(format!(
+            "the API key is longer than {} bytes",
+            crate::consts::MAX_CREDENTIAL_BYTES
+        )))
+    } else {
+        Ok(())
     }
 }
 
@@ -1128,6 +1149,49 @@ mod tests {
             Some("sk-first-111")
         );
         assert_eq!(scope(dir.path()).list().unwrap().configurations.len(), 1);
+    }
+
+    #[test]
+    fn an_anthropic_api_key_over_the_credential_limit_is_refused_on_add_and_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        let limit = crate::consts::MAX_CREDENTIAL_BYTES;
+        let at_limit = "k".repeat(limit);
+        let over = "k".repeat(limit + 1);
+
+        let refused_add = scope(dir.path()).add(anthropic_key(&over));
+        scope(dir.path()).add(anthropic_key(&at_limit)).unwrap();
+        let refused_edit = scope(dir.path()).edit(
+            "anthropic-api-key",
+            ConfigurationEdit {
+                api_key: CredentialChange::Replace(over.clone()),
+                ..edit_nothing()
+            },
+        );
+
+        for refused in [refused_add, refused_edit] {
+            assert!(
+                matches!(&refused, Err(ConfigurationError::Invalid(text)) if text.contains("4096 bytes")),
+                "{:?}",
+                refused.map(|_| ())
+            );
+        }
+        assert_eq!(
+            secret_text(dir.path(), SecretName::anthropic_api_key("acme")).map(|key| key.len()),
+            Some(limit)
+        );
+    }
+
+    #[test]
+    fn a_key_of_another_kind_keeps_the_wider_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        let mut new = open_router();
+        new.api_key = Some("k".repeat(crate::consts::MAX_CREDENTIAL_BYTES + 1));
+
+        let view = scope(dir.path()).add(new).unwrap();
+
+        assert!(view.has_api_key);
     }
 
     #[test]
