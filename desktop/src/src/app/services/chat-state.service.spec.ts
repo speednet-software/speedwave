@@ -27,6 +27,7 @@ import { makeRunningPair } from '../testing/chat-pair';
 import { DEFAULT_CONTEXT_TOKENS } from '../models/llm';
 import { SETTLED_PENDING_CHANGES } from '../testing/pending-changes';
 
+const SUBSCRIPTION = 'anthropic_oauth';
 const APPLIED = { status: 'applied', applied: ['claude'], note: null };
 
 describe('ChatStateService', () => {
@@ -3006,7 +3007,7 @@ describe('ChatStateService', () => {
       refusal = null;
       signIn = 'signed_in';
 
-      await service.signInChanged('test');
+      await service.signInChanged('test', 'anthropic_oauth');
 
       expect(first.signInNeeded()).toBeNull();
       expect(callsOf('start_chat', first.tabId)).toHaveLength(started + 1);
@@ -3109,7 +3110,8 @@ describe('ChatStateService', () => {
       await settle();
 
       expect(usageCalls).toBe(1);
-      const windows = TestBed.inject(PlanUsageService).limits('test', NOW)?.windows ?? [];
+      const windows =
+        TestBed.inject(PlanUsageService).limits('test', SUBSCRIPTION, NOW)?.windows ?? [];
       expect(windows.map((w) => [w.key, w.utilization])).toEqual([
         ['five_hour', 15],
         ['seven_day', 70],
@@ -3144,7 +3146,7 @@ describe('ChatStateService', () => {
       service.handleStreamChunk({ chunk_type: 'RateLimit', data: WARNING });
       await settle();
 
-      expect(TestBed.inject(PlanUsageService).lastSignal('test')).toEqual(WARNING);
+      expect(TestBed.inject(PlanUsageService).lastSignal('test', SUBSCRIPTION)).toEqual(WARNING);
       expect(usageCalls).toBe(1);
     });
 
@@ -3155,7 +3157,7 @@ describe('ChatStateService', () => {
       service.handleStreamChunk({ chunk_type: 'RateLimit', data: allowed });
       await settle();
 
-      expect(TestBed.inject(PlanUsageService).lastSignal('test')).toEqual(allowed);
+      expect(TestBed.inject(PlanUsageService).lastSignal('test', SUBSCRIPTION)).toEqual(allowed);
       expect(usageCalls).toBe(1);
     });
 
@@ -3167,8 +3169,8 @@ describe('ChatStateService', () => {
       service.resetForNewConversation();
 
       const planUsage = TestBed.inject(PlanUsageService);
-      expect(planUsage.limits('test', NOW)?.windows.length).toBe(2);
-      expect(planUsage.lastSignal('test')).toEqual(WARNING);
+      expect(planUsage.limits('test', SUBSCRIPTION, NOW)?.windows.length).toBe(2);
+      expect(planUsage.lastSignal('test', SUBSCRIPTION)).toEqual(WARNING);
     });
 
     it('never asks for plan limits with an API key: there are none', async () => {
@@ -3182,8 +3184,8 @@ describe('ChatStateService', () => {
       await settle();
 
       expect(usageCalls).toBe(0);
-      expect(TestBed.inject(PlanUsageService).limits('test', NOW)).toBeNull();
-      expect(TestBed.inject(PlanUsageService).lastSignal('test')).toBeNull();
+      expect(TestBed.inject(PlanUsageService).limits('test', SUBSCRIPTION, NOW)).toBeNull();
+      expect(TestBed.inject(PlanUsageService).lastSignal('test', SUBSCRIPTION)).toBeNull();
     });
 
     it('never asks for plan limits when the harness does not report them', async () => {
@@ -3200,8 +3202,8 @@ describe('ChatStateService', () => {
       await settle();
 
       expect(usageCalls).toBe(0);
-      expect(TestBed.inject(PlanUsageService).limits('test', NOW)).toBeNull();
-      expect(TestBed.inject(PlanUsageService).lastSignal('test')).toBeNull();
+      expect(TestBed.inject(PlanUsageService).limits('test', SUBSCRIPTION, NOW)).toBeNull();
+      expect(TestBed.inject(PlanUsageService).lastSignal('test', SUBSCRIPTION)).toBeNull();
     });
 
     it('never sends a control request for a proxy-routed provider', async () => {
@@ -3221,12 +3223,12 @@ describe('ChatStateService', () => {
       await service.init();
       service.handleStreamChunk({ chunk_type: 'RateLimit', data: WARNING });
       await settle();
-      expect(TestBed.inject(PlanUsageService).limits('test', NOW)).not.toBeNull();
+      expect(TestBed.inject(PlanUsageService).limits('test', SUBSCRIPTION, NOW)).not.toBeNull();
 
-      await service.signInChanged('test');
+      await service.signInChanged('test', SUBSCRIPTION);
 
-      expect(TestBed.inject(PlanUsageService).limits('test', NOW)).toBeNull();
-      expect(TestBed.inject(PlanUsageService).lastSignal('test')).toBeNull();
+      expect(TestBed.inject(PlanUsageService).limits('test', SUBSCRIPTION, NOW)).toBeNull();
+      expect(TestBed.inject(PlanUsageService).lastSignal('test', SUBSCRIPTION)).toBeNull();
     });
 
     it('output tokens accumulate across turns', () => {
@@ -3473,7 +3475,7 @@ describe('ChatStateService', () => {
       });
       await new Promise((r) => setTimeout(r, 0));
 
-      expect(TestBed.inject(PlanUsageService).lastSignal('test')).toEqual(signal);
+      expect(TestBed.inject(PlanUsageService).lastSignal('test', SUBSCRIPTION)).toEqual(signal);
     });
 
     it('SystemInit chunk dispatched between turns updates the model', async () => {

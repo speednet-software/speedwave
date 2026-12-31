@@ -2960,7 +2960,8 @@ describe('ChatComponent', () => {
       const limits = vi.spyOn(TestBed.inject(PlanUsageService), 'limits');
       await ready();
       expect(component.planLimits()).toBeNull();
-      expect(limits).toHaveBeenLastCalledWith('test', expect.any(Number));
+      expect(limits).toHaveBeenLastCalledWith('test', 'anthropic', expect.any(Number));
+      limits.mockClear();
 
       pair = {
         ...pair,
@@ -2970,7 +2971,7 @@ describe('ChatComponent', () => {
       await chatState.refreshChatPair();
 
       expect(component.planLimits()).toBeNull();
-      expect(limits).toHaveBeenLastCalledWith(null, expect.any(Number));
+      expect(limits).not.toHaveBeenCalled();
     });
 
     describe('while a tab waits for a sign-in', () => {

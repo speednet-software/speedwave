@@ -126,15 +126,21 @@ export class ChatComponent implements OnInit, OnDestroy {
   });
 
   readonly usageClock = signal(Date.now());
-  private readonly planProject = computed(() =>
-    this.chat.activeStore().providerKind() === 'anthropic_oauth'
-      ? this.chat.activeTabProject()
-      : null
-  );
-  readonly planLimits = computed(() =>
-    this.planUsage.limits(this.planProject(), this.usageClock())
-  );
-  readonly planLimitSignal = computed(() => this.planUsage.lastSignal(this.planProject()));
+  private readonly planOf = computed(() => {
+    const project = this.chat.activeTabProject();
+    const configuration = this.chatPair()?.configuration;
+    return project && configuration?.kind === 'anthropic_oauth'
+      ? { project, configurationId: configuration.id }
+      : null;
+  });
+  readonly planLimits = computed(() => {
+    const plan = this.planOf();
+    return plan && this.planUsage.limits(plan.project, plan.configurationId, this.usageClock());
+  });
+  readonly planLimitSignal = computed(() => {
+    const plan = this.planOf();
+    return plan && this.planUsage.lastSignal(plan.project, plan.configurationId);
+  });
 
   protected readonly llmPath = computed(() =>
     projectSectionPath(this.chat.activeTabProject(), 'llm')

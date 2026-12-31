@@ -860,7 +860,7 @@ export class ChatSessionStore {
 
   private async goOnSignedIn(needed: SignInNeeded): Promise<void> {
     this._signInNeeded.set(null);
-    this.deps.planUsage.drop(this.project);
+    this.deps.planUsage.drop(this.project, needed.configurationId);
     const sessionId = needed.sessionId ?? this._lastKnownSessionId;
     if (sessionId === null) await this.startChatSession();
     else await this.resumeConversation(sessionId);
@@ -1012,7 +1012,7 @@ export class ChatSessionStore {
     const project = this.project;
     if (project) {
       if (kind === 'anthropic_oauth' && this.deps.harness.reports('plan_limits')) {
-        void this.deps.planUsage.refresh(project, this.tabId);
+        void this.deps.planUsage.refresh(project, this.planOf(), this.tabId);
       }
       if (kind && isAnthropicKind(kind) && this.deps.harness.reports('control_channel')) {
         void this.refreshContextUsage(project);
@@ -1045,6 +1045,10 @@ export class ChatSessionStore {
     this.notifyChange();
   }
 
+  private planOf(): string {
+    return this.chatPair()?.configuration_id ?? '';
+  }
+
   private usesAnthropic(): boolean {
     const kind = this.providerKind();
     return kind !== null && isAnthropicKind(kind);
@@ -1054,7 +1058,7 @@ export class ChatSessionStore {
     const kind = await this.knownProviderKind();
     const project = this.project;
     if (project && kind === 'anthropic_oauth' && this.deps.harness.reports('plan_limits')) {
-      this.deps.planUsage.recordSignal(project, this.tabId, info);
+      this.deps.planUsage.recordSignal(project, this.planOf(), this.tabId, info);
     }
   }
 

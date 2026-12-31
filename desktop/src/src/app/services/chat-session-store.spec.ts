@@ -1452,7 +1452,7 @@ describe('ChatSessionStore', () => {
         await store.refreshControlData();
 
         expect(contextUsage).toHaveBeenCalledWith('test', 'test-tab-id');
-        expect(planUsage).toHaveBeenCalledWith('test', 'test-tab-id');
+        expect(planUsage).toHaveBeenCalledWith('test', 'subscription', 'test-tab-id');
       });
 
       it('asks a routed session nothing while the project default is Anthropic', async () => {

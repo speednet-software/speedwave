@@ -7,6 +7,7 @@ import { ModelPickerService } from '../../services/model-picker.service';
 import { ChatStateService } from '../../services/chat-state.service';
 import { TauriService } from '../../services/tauri.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
+import { makeShownPair } from '../../testing/chat-pair';
 import type { AnthropicModel } from '../../models/llm';
 import type { ModelPicker } from '../../models/model-picker';
 
@@ -62,7 +63,13 @@ describe('ControlChipComponent', () => {
       imports: [ControlChipComponent],
       providers: [
         { provide: TauriService, useValue: mockTauri },
-        { provide: ChatStateService, useValue: { activeTabProject: signal('acme') } },
+        {
+          provide: ChatStateService,
+          useValue: {
+            activeTabProject: signal('acme'),
+            chatPair: signal(makeShownPair('anthropic_oauth', { configuration_id: 'anthropic' })),
+          },
+        },
       ],
     }).compileComponents();
 

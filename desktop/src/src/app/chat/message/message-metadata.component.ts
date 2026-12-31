@@ -48,7 +48,11 @@ export class MessageMetadataComponent {
   readonly precedingEdited = input(false);
 
   readonly modelLabel = computed<string>(() =>
-    this.labels.label(this.entry().meta?.model ?? '', this.chat.activeTabProject())
+    this.labels.label(
+      this.entry().meta?.model ?? '',
+      this.chat.activeTabProject() ?? '',
+      this.chat.chatPair()?.configuration_id ?? ''
+    )
   );
 
   /**

@@ -226,7 +226,7 @@ const STATUS_TEXT: Record<ConfigurationStatus, { text: string; good: boolean }> 
               <app-auth-terminal
                 [project]="project()"
                 [configurationId]="config.id"
-                (done)="onSignInDone()"
+                (done)="onSignInDone(config.id)"
               />
             }
             @if (form(); as open) {
@@ -504,16 +504,16 @@ export class LlmConfigurationsComponent {
     this.signingIn.set(config.id);
   }
 
-  protected async onSignInDone(): Promise<void> {
+  protected async onSignInDone(configurationId: string): Promise<void> {
     this.signingIn.set(null);
-    void this.chatState.signInChanged(this.project());
+    void this.chatState.signInChanged(this.project(), configurationId);
     await this.afterChange();
   }
 
   protected async logOut(config: ConfigurationView): Promise<void> {
     await this.guard(async () => {
       await signOutOfLlmConfiguration(this.tauri, { project: this.project(), id: config.id });
-      void this.chatState.signInChanged(this.project());
+      void this.chatState.signInChanged(this.project(), config.id);
       await this.afterChange();
     });
   }

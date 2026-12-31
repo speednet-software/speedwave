@@ -141,7 +141,7 @@ describe('ModelPickerService', () => {
 
     expect(service.picker('acme', 'subscription')).toBeNull();
     expect(service.rowFor('acme', 'subscription', 'default')).toBeNull();
-    expect(service.label('default', 'acme')).toBe('default');
+    expect(service.label('default', 'acme', 'subscription')).toBe('default');
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
@@ -177,41 +177,48 @@ describe('ModelPickerService', () => {
 
     it('names a catalog model by its family, whatever the spelling', () => {
       for (const id of ['claude-opus-5', 'claude-opus-5[1m]', 'claude-opus-5[1m][1m]']) {
-        expect(service.label(id, 'acme')).toBe('Opus 5');
+        expect(service.label(id, 'acme', 'subscription')).toBe('Opus 5');
       }
-      expect(service.label('claude-haiku-4-5-20251001', null)).toBe('Haiku 4.5');
+      expect(service.label('claude-haiku-4-5-20251001', '', '')).toBe('Haiku 4.5');
     });
 
     it('names a model the catalog lacks by the cleaned name Claude Code lists', async () => {
       await service.refresh('acme', 'subscription', 'tab-1');
 
-      expect(service.label('claude-nova-1[1m]', 'acme')).toBe('Nova 1');
+      expect(service.label('claude-nova-1[1m]', 'acme', 'subscription')).toBe('Nova 1');
     });
 
     it('prettifies an unknown Claude id without the prefix, date and 1M suffix', () => {
-      expect(service.label('claude-opus-9-2[1m]', 'acme')).toBe('opus-9.2');
-      expect(service.label('claude-nova-1-20270101', null)).toBe('nova-1');
+      expect(service.label('claude-opus-9-2[1m]', 'acme', 'subscription')).toBe('opus-9.2');
+      expect(service.label('claude-nova-1-20270101', '', '')).toBe('nova-1');
     });
 
     it('keeps aliases and proxy-routed ids verbatim, minus the 1M suffix', () => {
-      expect(service.label('opus[1m]', 'acme')).toBe('opus');
-      expect(service.label('local/qwen3-2-5', 'acme')).toBe('local/qwen3-2-5');
-      expect(service.label('openrouter/anthropic/claude-sonnet-5', null)).toBe(
+      expect(service.label('opus[1m]', 'acme', 'subscription')).toBe('opus');
+      expect(service.label('local/qwen3-2-5', 'acme', 'subscription')).toBe('local/qwen3-2-5');
+      expect(service.label('openrouter/anthropic/claude-sonnet-5', '', '')).toBe(
         'openrouter/anthropic/claude-sonnet-5'
       );
     });
 
     it('shows the default alias as the account default once the rows are known', async () => {
-      expect(service.label('default', 'acme')).toBe('default');
-      expect(service.label('default', null)).toBe('default');
+      expect(service.label('default', 'acme', 'subscription')).toBe('default');
+      expect(service.label('default', '', '')).toBe('default');
 
       await service.refresh('acme', 'subscription', 'tab-1');
 
-      expect(service.label('default', 'acme')).toBe('Opus 5');
+      expect(service.label('default', 'acme', 'subscription')).toBe('Opus 5');
+    });
+
+    it('never names a model by the rows of another configuration', async () => {
+      await service.refresh('acme', 'subscription', 'tab-1');
+
+      expect(service.label('default', 'acme', 'key')).toBe('default');
+      expect(service.label('claude-nova-1[1m]', 'acme', 'key')).toBe('nova-1');
     });
 
     it('returns an empty label for an empty id', () => {
-      expect(service.label('', 'acme')).toBe('');
+      expect(service.label('', 'acme', 'subscription')).toBe('');
     });
 
     it('never produces a 1M marker', async () => {
@@ -223,7 +230,7 @@ describe('ModelPickerService', () => {
         'opus[1m]',
         'sonnet[1m][1m]',
       ]) {
-        expect(service.label(id, 'acme')).not.toMatch(/\[1m\]|\(1M\)/i);
+        expect(service.label(id, 'acme', 'subscription')).not.toMatch(/\[1m\]|\(1M\)/i);
       }
     });
   });

@@ -58,47 +58,48 @@ describe('PlanUsageService', () => {
     service = TestBed.inject(PlanUsageService);
   });
 
-  it('has no limits before the first read, and none without a project', () => {
-    expect(service.limits('acme', NOW)).toBeNull();
-    expect(service.limits(null, NOW)).toBeNull();
-    expect(service.lastSignal(null)).toBeNull();
+  it('has no limits before the first read', () => {
+    expect(service.limits('acme', 'subscription', NOW)).toBeNull();
   });
 
   it('holds the 5-hour and weekly utilization Claude Code reports', async () => {
-    await service.refresh('acme', 'tab-1');
+    await service.refresh('acme', 'subscription', 'tab-1');
 
     expect(askedTab).toBe('tab-1');
-    const windows = service.limits('acme', NOW)?.windows ?? [];
+    const windows = service.limits('acme', 'subscription', NOW)?.windows ?? [];
     expect(windows.map((w) => [w.key, w.utilization])).toEqual([
       ['five_hour', 15],
       ['seven_day', 70],
     ]);
   });
 
-  it('keeps each project on its own sign-in', async () => {
-    await service.refresh('acme', 'tab-1');
+  it('keeps each configuration of each project on its own sign-in', async () => {
+    await service.refresh('acme', 'subscription', 'tab-1');
 
-    expect(service.limits('other', NOW)).toBeNull();
+    expect(service.limits('other', 'subscription', NOW)).toBeNull();
+    expect(service.limits('acme', 'team', NOW)).toBeNull();
   });
 
   it('stops reporting a window once its reset time passes, without another read', async () => {
-    await service.refresh('acme', 'tab-1');
+    await service.refresh('acme', 'subscription', 'tab-1');
 
     const later = Date.parse('2026-09-18T13:00:00Z');
 
-    expect(service.limits('acme', later)?.windows.map((w) => w.key)).toEqual(['seven_day']);
+    expect(service.limits('acme', 'subscription', later)?.windows.map((w) => w.key)).toEqual([
+      'seven_day',
+    ]);
     expect(usageCalls).toBe(1);
   });
 
-  it('clears the limits when a later read fails', async () => {
-    await service.refresh('acme', 'tab-1');
+  it('keeps the limits when a read of another tab fails', async () => {
+    await service.refresh('acme', 'subscription', 'tab-1');
     usageResult = async () => {
       throw new Error("control request 'get_usage' got no response within 10000 ms");
     };
 
-    await service.refresh('acme', 'tab-1');
+    await service.refresh('acme', 'subscription', 'tab-2');
 
-    expect(service.limits('acme', NOW)).toBeNull();
+    expect(service.limits('acme', 'subscription', NOW)?.windows).toHaveLength(2);
   });
 
   it('is absent for an API-key session', async () => {
@@ -108,50 +109,66 @@ describe('PlanUsageService', () => {
       rate_limits: null,
     });
 
-    await service.refresh('acme', 'tab-1');
+    await service.refresh('acme', 'subscription', 'tab-1');
 
-    expect(service.limits('acme', NOW)).toBeNull();
+    expect(service.limits('acme', 'subscription', NOW)).toBeNull();
   });
 
   it('shares one request between concurrent reads', async () => {
-    await Promise.all([service.refresh('acme', 'tab-1'), service.refresh('acme', 'tab-1')]);
+    await Promise.all([
+      service.refresh('acme', 'subscription', 'tab-1'),
+      service.refresh('acme', 'subscription', 'tab-1'),
+    ]);
 
     expect(usageCalls).toBe(1);
 
-    await service.refresh('acme', 'tab-1');
+    await service.refresh('acme', 'subscription', 'tab-1');
     expect(usageCalls).toBe(2);
   });
 
   it('stores a rate limit warning as the status signal and re-reads the limits', async () => {
-    service.recordSignal('acme', 'tab-1', WARNING);
-    await service.refresh('acme', 'tab-1');
+    service.recordSignal('acme', 'subscription', 'tab-1', WARNING);
+    await service.refresh('acme', 'subscription', 'tab-1');
 
-    expect(service.lastSignal('acme')).toEqual(WARNING);
+    expect(service.lastSignal('acme', 'subscription')).toEqual(WARNING);
     expect(usageCalls).toBe(1);
-    expect(service.limits('acme', NOW)?.windows[0].utilization).toBe(15);
+    expect(service.limits('acme', 'subscription', NOW)?.windows[0].utilization).toBe(15);
   });
 
   it('keeps the status and reset time of an event without a utilization', () => {
     const allowed: RateLimitInfo = { ...WARNING, status: 'allowed', utilization_percent: null };
 
-    service.recordSignal('acme', 'tab-1', allowed);
+    service.recordSignal('acme', 'subscription', 'tab-1', allowed);
 
-    expect(service.lastSignal('acme')).toEqual(allowed);
+    expect(service.lastSignal('acme', 'subscription')).toEqual(allowed);
   });
 
-  it('forgets a project on logout or provider switch', async () => {
-    await service.refresh('acme', 'tab-1');
-    service.recordSignal('acme', 'tab-1', WARNING);
+  it('forgets an account that signed out', async () => {
+    await service.refresh('acme', 'subscription', 'tab-1');
+    service.recordSignal('acme', 'subscription', 'tab-1', WARNING);
 
-    service.drop('acme');
+    service.drop('acme', 'subscription');
 
-    expect(service.limits('acme', NOW)).toBeNull();
-    expect(service.lastSignal('acme')).toBeNull();
+    expect(service.limits('acme', 'subscription', NOW)).toBeNull();
+    expect(service.lastSignal('acme', 'subscription')).toBeNull();
   });
 
-  it('survives a drop of a project it never heard of', () => {
-    service.drop('nobody');
+  it('drops a read of the account that signed out meanwhile', async () => {
+    let answer!: (usage: ClaudePlanUsage) => void;
+    usageResult = () => new Promise((resolve) => (answer = resolve));
+    const read = service.refresh('acme', 'subscription', 'tab-1');
+    await Promise.resolve();
+    service.drop('acme', 'subscription');
 
-    expect(service.limits('nobody', NOW)).toBeNull();
+    answer(USAGE);
+    await read;
+
+    expect(service.limits('acme', 'subscription', NOW)).toBeNull();
+  });
+
+  it('survives a drop of an account it never heard of', () => {
+    service.drop('nobody', 'subscription');
+
+    expect(service.limits('nobody', 'subscription', NOW)).toBeNull();
   });
 });

@@ -288,7 +288,7 @@ describe('LlmConfigurationsComponent', () => {
     fixture.detectChanges();
 
     expect(el.querySelector('app-auth-terminal')).toBeNull();
-    expect(signInChanged).toHaveBeenCalledExactlyOnceWith('proj');
+    expect(signInChanged).toHaveBeenCalledExactlyOnceWith('proj', 'anthropic');
   });
 
   it('groups the add menu and disables a kind with its reason', async () => {

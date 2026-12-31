@@ -986,11 +986,12 @@ export class ChatStateService {
   }
 
   /**
-   * Follows a sign-in or a sign-out in the tabs of a project.
+   * Follows a sign-in or a sign-out of a configuration in the tabs of its project.
    * @param project - The project.
+   * @param configurationId - The configuration.
    */
-  async signInChanged(project: string): Promise<void> {
-    this.planUsage.drop(project);
+  async signInChanged(project: string, configurationId: string): Promise<void> {
+    this.planUsage.drop(project, configurationId);
     await Promise.all(this.storesOf(project).map((store) => store.recheckSignIn()));
   }
 

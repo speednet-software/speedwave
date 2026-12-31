@@ -5,7 +5,7 @@ import type { RateLimitInfo } from '../models/chat';
 import { planLimitsFrom, type PlanLimits } from '../models/plan-limits';
 
 /**
- * Plan usage limits per project, read from Claude Code's `get_usage` on demand (never on a
+ * Plan usage limits per configuration, read from Claude Code's `get_usage` on demand (never on a
  * timer) and kept across conversations; `rate_limit_event` is only a warning signal.
  */
 @Injectable({ providedIn: 'root' })
@@ -17,67 +17,79 @@ export class PlanUsageService {
 
   /**
    * Limits worth showing at `nowMs` (signal read); `null` when Claude Code reports none.
-   * @param project - Project the Anthropic sign-in belongs to.
+   * @param project - Project of the configuration.
+   * @param configurationId - The subscription.
    * @param nowMs - Current time; windows that have reset since the last read are dropped.
    */
-  limits(project: string | null, nowMs: number): PlanLimits | null {
-    if (!project) return null;
-    return planLimitsFrom(this.usage().get(project) ?? null, nowMs);
+  limits(project: string, configurationId: string, nowMs: number): PlanLimits | null {
+    return planLimitsFrom(this.usage().get(keyOf(project, configurationId)) ?? null, nowMs);
   }
 
   /**
-   * Latest `rate_limit_event` of the project (signal read): a warning or rejected status signal.
-   * @param project - Project the Anthropic sign-in belongs to.
+   * Latest `rate_limit_event` of the subscription (signal read): a warning or rejected status signal.
+   * @param project - Project of the configuration.
+   * @param configurationId - The subscription.
    */
-  lastSignal(project: string | null): RateLimitInfo | null {
-    return project ? (this.signals().get(project) ?? null) : null;
+  lastSignal(project: string, configurationId: string): RateLimitInfo | null {
+    return this.signals().get(keyOf(project, configurationId)) ?? null;
   }
 
   /**
-   * Re-reads `get_usage`; concurrent calls share one request, and a failed read clears the limits.
-   * @param project - Project whose limits are read.
+   * Re-reads `get_usage`; concurrent calls share one request, and a failed read keeps the limits.
+   * @param project - Project of the configuration.
+   * @param configurationId - The subscription.
    * @param tabId - Tab whose session answers.
    */
-  refresh(project: string, tabId: string): Promise<void> {
-    const pending = this.inflight.get(project);
+  refresh(project: string, configurationId: string, tabId: string): Promise<void> {
+    const key = keyOf(project, configurationId);
+    const pending = this.inflight.get(key);
     if (pending) return pending;
     const request = this.control
       .planUsage(project, tabId)
-      .then((usage) => this.store(this.usage, project, usage))
-      .finally(() => this.inflight.delete(project));
-    this.inflight.set(project, request);
+      .then((usage) => {
+        if (usage && this.inflight.get(key) === request) this.store(this.usage, key, usage);
+      })
+      .finally(() => {
+        if (this.inflight.get(key) === request) this.inflight.delete(key);
+      });
+    this.inflight.set(key, request);
     return request;
   }
 
   /**
-   * Keeps a `rate_limit_event` as the project's status signal and re-reads the limits.
-   * @param project - Project whose session emitted the event.
-   * @param tabId - Tab of that session.
+   * Keeps a `rate_limit_event` as the status signal of the subscription and re-reads the limits.
+   * @param project - Project of the configuration.
+   * @param configurationId - The subscription.
+   * @param tabId - Tab of the session that emitted the event.
    * @param info - Parsed event; its utilization may be absent.
    */
-  recordSignal(project: string, tabId: string, info: RateLimitInfo): void {
-    this.store(this.signals, project, info);
-    void this.refresh(project, tabId);
+  recordSignal(project: string, configurationId: string, tabId: string, info: RateLimitInfo): void {
+    this.store(this.signals, keyOf(project, configurationId), info);
+    void this.refresh(project, configurationId, tabId);
   }
 
   /**
-   * Forgets everything known about a project's limits (logout, provider switch).
-   * @param project - Project to forget.
+   * Forgets the limits of an account that signed in or out.
+   * @param project - Project of the configuration.
+   * @param configurationId - The subscription.
    */
-  drop(project: string): void {
-    this.store(this.usage, project, null);
-    this.store(this.signals, project, null);
+  drop(project: string, configurationId: string): void {
+    const key = keyOf(project, configurationId);
+    this.inflight.delete(key);
+    this.forget(this.usage, key);
+    this.forget(this.signals, key);
   }
 
-  private store<T>(
-    target: WritableSignal<ReadonlyMap<string, T>>,
-    project: string,
-    value: T | null
-  ): void {
-    if (value === null && !target().has(project)) return;
-    const next = new Map(target());
-    if (value === null) next.delete(project);
-    else next.set(project, value);
-    target.set(next);
+  private store<T>(target: WritableSignal<ReadonlyMap<string, T>>, key: string, value: T): void {
+    target.set(new Map(target()).set(key, value));
   }
+
+  private forget<T>(target: WritableSignal<ReadonlyMap<string, T>>, key: string): void {
+    const next = new Map(target());
+    if (next.delete(key)) target.set(next);
+  }
+}
+
+function keyOf(project: string, configurationId: string): string {
+  return `${project}|${configurationId}`;
 }

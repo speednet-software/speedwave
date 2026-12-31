@@ -82,30 +82,23 @@ export class ModelPickerService {
    * User-visible name of a model: the catalog family, else Claude Code's cleaned display name,
    * else the id without the `claude-` prefix, snapshot date and 1M suffix (signal read).
    * @param modelId - Any spelling of the model id; non-Anthropic ids pass through.
-   * @param project - Project whose picker rows may name a model the catalog lacks.
+   * @param project - Project of the configuration.
+   * @param configurationId - Configuration whose rows may name a model the catalog lacks.
    */
-  label(modelId: string, project: string | null): string {
+  label(modelId: string, project: string, configurationId: string): string {
     if (!modelId) return '';
+    const row = this.rowFor(project, configurationId, modelId);
     if (modelId === DEFAULT_ALIAS) {
-      const row = this.rowOfAny(project, modelId);
-      return row ? this.label(row.id, project) : DEFAULT_ALIAS;
+      return row ? this.label(row.id, project, configurationId) : DEFAULT_ALIAS;
     }
     const family = this.models.familyLabelFor(modelId);
     if (family) return family;
-    const named = this.rowOfAny(project, modelId)?.display_name;
+    const named = row?.display_name;
     if (named) return named;
     if (!modelId.trim().startsWith('claude-')) return withoutOneMillionSuffix(modelId);
     return canonicalModelId(modelId)
       .replace(/^claude-/, '')
       .replace(/-(\d+)-(\d+)$/, '-$1.$2');
-  }
-
-  private rowOfAny(project: string | null, modelId: string): ModelPickerRow | null {
-    const held = project ? this.pickers().get(project)?.values() : undefined;
-    return rowNamed(
-      [...(held ?? [])].flatMap((picker) => picker.rows),
-      modelId
-    );
   }
 }
 

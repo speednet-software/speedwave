@@ -448,7 +448,11 @@ export class ModelSelectorComponent {
   });
 
   protected readonly displayModelLabel = computed<string>(() =>
-    this.picker.label(this.activeOptionId() ?? this.displayModel(), this.projectId())
+    this.picker.label(
+      this.activeOptionId() ?? this.displayModel(),
+      this.projectId(),
+      this.configurationId()
+    )
   );
 
   private lastModelError = '';
@@ -547,7 +551,7 @@ export class ModelSelectorComponent {
   private anthropicOptionsFrom(picker: ModelPicker): ModelOption[] {
     return picker.rows.map((row) => ({
       id: row.id,
-      label: this.picker.label(row.id, this.projectId()),
+      label: this.picker.label(row.id, this.projectId(), this.configurationId()),
       wireId: row.wire_id,
       isDefault: row.is_default,
       contextTokens: null,

@@ -27,7 +27,11 @@ export class ControlChipComponent {
 
   protected readonly shownArgument = computed<string>(() =>
     this.command() === 'model'
-      ? this.labels.label(this.argument(), this.chat.activeTabProject())
+      ? this.labels.label(
+          this.argument(),
+          this.chat.activeTabProject() ?? '',
+          this.chat.chatPair()?.configuration_id ?? ''
+        )
       : this.argument()
   );
 }
