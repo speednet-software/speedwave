@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { clientOf } from './test-helpers.js';
 import { RefreshLock, type ToolsCallResult } from '@speedwave/mcp-shared';
 import type { WebClient } from '@slack/web-api';
 import { createToolDefinitions } from './index.js';
@@ -71,9 +72,8 @@ describe('extended message read', () => {
       user: { token: 'xoxe.test', ...api } as unknown as WebClient,
       tokenState: { accessToken: 'xoxe.test' },
       lock: new RefreshLock(),
-      _tokensStatus: 'present',
     };
-    definitions = createToolDefinitions(clients);
+    definitions = createToolDefinitions(clientOf(clients));
   });
 
   it('returns subtype, app_id, bot_id and blocks_text from a channel read', async () => {

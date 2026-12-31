@@ -10,6 +10,7 @@ import {
   WRITE_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitLabClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -340,13 +341,13 @@ await gitlab.triggerPipeline({
 
 /**
  * Tool handler function
- * @param client - GitLab client instance
+ * @param getClient - Returns the current GitLab client
  */
-export function createPipelineTools(client: GitLabClient | null): ToolDefinition[] {
+export function createPipelineTools(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [
     {
       tool: listPipelineIdsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, ...options } = params as {
           project_id: string | number;
           status?: string;
@@ -367,7 +368,7 @@ export function createPipelineTools(client: GitLabClient | null): ToolDefinition
     },
     {
       tool: getPipelineFullTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, pipeline_id } = params as {
           project_id: string | number;
           pipeline_id: number;
@@ -378,7 +379,7 @@ export function createPipelineTools(client: GitLabClient | null): ToolDefinition
     },
     {
       tool: getJobLogTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, job_id, tail_lines } = params as {
           project_id: string | number;
           job_id: number;
@@ -390,7 +391,7 @@ export function createPipelineTools(client: GitLabClient | null): ToolDefinition
     },
     {
       tool: retryPipelineTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, pipeline_id } = params as {
           project_id: string | number;
           pipeline_id: number;
@@ -401,7 +402,7 @@ export function createPipelineTools(client: GitLabClient | null): ToolDefinition
     },
     {
       tool: triggerPipelineTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, ref, variables } = params as {
           project_id: string | number;
           ref: string;

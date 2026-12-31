@@ -34,7 +34,6 @@ describe('outgoing message footer', () => {
     } as unknown as WebClient,
     tokenState: { accessToken: 'xoxe.test' },
     lock: new RefreshLock(),
-    _tokensStatus: 'present',
   };
 
   beforeEach(async () => {

@@ -35,7 +35,7 @@
 
 - A new harness is a manifest, an adapter and a setup script, with no change to the core, except a new `kind` in the protocol and a line in the trusted list when it needs the subscription route.
 - The protocol version is part of the contract. A change that old adapters cannot read raises `PROTOCOL_VERSION`; the schema file shows the change in review.
-- Two copies of a few harness facts exist on purpose, because the adapter is a standalone crate that cannot depend on the runtime: the discovery marker environment variable lives once in `harness-protocol`, while the offline proxy address the adapter sets for its discovery run is repeated in the adapter.
+- Two copies of a few harness facts exist on purpose, because the adapter is a standalone crate that cannot depend on the runtime: the discovery marker environment variable lives once in `harness-protocol`, while the offline proxy address and the proxy variables the adapter sets for its discovery run are repeated in the adapter.
 - Desktop and CLI show a harness's display name from the manifest. Elements that depend on a capability (plan limits, context categories, the account model picker) are hidden when the harness does not report the capability, as they are today for non-Anthropic providers.
 - The invariants of the local-LLM rules (1 to 7) and the container security checks hold unchanged for every harness container.
 

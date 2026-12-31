@@ -518,17 +518,23 @@ export class ModelSelectorComponent {
   async fetchOptions(force = false): Promise<void> {
     const summary = this.summary();
     if (!summary) return;
+    const project = this.projectId();
     const generation = ++this.fetchGeneration;
+    if (this.summaryProjectId !== project) {
+      this.discoveredOptions.set([]);
+      this.error.set(LOAD_FAILED);
+      this.loading.set(false);
+      return;
+    }
     const latest = (): boolean => generation === this.fetchGeneration;
     this.loading.set(true);
     this.error.set('');
     this.stale.set(false);
     try {
       if (isAnthropicKind(summary.kind)) {
-        const projectId = this.projectId();
-        if (force) await this.control.refreshSessionInfo(projectId);
+        if (force) await this.control.refreshSessionInfo(project);
         await this.anthropicModels.list();
-        const picker = await this.picker.refresh(projectId);
+        const picker = await this.picker.refresh(project);
         if (!latest()) return;
         if (!picker) {
           this.error.set(MODEL_LIST_UNAVAILABLE);
@@ -546,7 +552,7 @@ export class ModelSelectorComponent {
         if (!force && this.probedKey === key && held) {
           this.discoveredOptions.set(this.discoveredOptionsFrom(held));
         } else {
-          const res = await this.discovered.refresh(provider, baseUrl);
+          const res = await this.discovered.refresh(project, provider, baseUrl);
           if (!latest()) return;
           if (!res) {
             this.discoveredOptions.set([]);

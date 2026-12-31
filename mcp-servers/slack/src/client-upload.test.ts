@@ -38,7 +38,6 @@ function uploadClients(): {
     } as unknown as WebClient,
     tokenState: { accessToken: 'xoxe.test' },
     lock: new RefreshLock(),
-    _tokensStatus: 'present',
   };
   return { clients, getUploadURLExternal, completeUploadExternal, list };
 }

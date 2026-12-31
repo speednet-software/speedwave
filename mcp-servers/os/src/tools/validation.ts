@@ -20,7 +20,7 @@ function receivedMapFor(params: Record<string, unknown>, names: string[]): Recor
 }
 
 /**
- * Wraps a tool handler with validation + error handling (JSON via the shared Family-A wrapper).
+ * Wraps a tool handler with validation + error handling (JSON via the shared wrapper).
  * @param handler - Function that executes the tool logic.
  */
 export function withValidation<T>(

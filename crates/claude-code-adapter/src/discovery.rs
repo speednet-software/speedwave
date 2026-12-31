@@ -8,12 +8,20 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const OFFLINE_BASE_URL: &str = "http://127.0.0.1:1";
 const OUTPUT_LINE_LIMIT: usize = 8 * 1024 * 1024;
 const FOUND_FRESH_FOR: Duration = Duration::from_secs(10 * 60);
 const FAILED_FRESH_FOR: Duration = Duration::from_secs(30);
 const EXIT_GRACE: Duration = Duration::from_millis(500);
 const EXIT_POLL: Duration = Duration::from_millis(10);
+
+const CLOSED_PORT: &str = "http://127.0.0.1:1";
+const OFFLINE_ENV: &[(&str, &str)] = &[
+    ("ANTHROPIC_BASE_URL", CLOSED_PORT),
+    ("https_proxy", CLOSED_PORT),
+    ("HTTPS_PROXY", CLOSED_PORT),
+    ("no_proxy", ""),
+    ("NO_PROXY", ""),
+];
 
 const DISCOVERY_ARGS: &[&str] = &[
     "-p",
@@ -103,7 +111,7 @@ fn open_claude(plan: &Discovery) -> Result<(Child, ChildStdout), OperationError>
         .args(DISCOVERY_ARGS)
         .current_dir(&plan.project_dir)
         .env(DISCOVERY_MARKER_ENV, "1")
-        .env("ANTHROPIC_BASE_URL", OFFLINE_BASE_URL)
+        .envs(OFFLINE_ENV.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

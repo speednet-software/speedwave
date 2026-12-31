@@ -4,6 +4,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import { clientOf, unconfiguredClient } from './tools/test-helpers.js';
 import { notConfiguredMessage, withSetupGuidance } from '@speedwave/mcp-shared';
 import { createToolDefinitions } from './tools/index.js';
 import {
@@ -64,7 +65,7 @@ describe('SharePoint handler integration', () => {
   describe('createToolDefinitions', () => {
     it('returns all tool definitions with correct names', () => {
       const client = createMockClient();
-      const tools = createToolDefinitions(client as unknown as SharePointClient);
+      const tools = createToolDefinitions(clientOf(client as unknown as SharePointClient));
 
       const names = tools.map((t) => t.tool.name);
       expect(names).toContain('listFileIds');
@@ -97,7 +98,7 @@ describe('SharePoint handler integration', () => {
     });
 
     it('returns tool definitions even with null client', () => {
-      const tools = createToolDefinitions(null);
+      const tools = createToolDefinitions(unconfiguredClient);
 
       expect(tools.length).toBe(28);
       tools.forEach((t) => {
@@ -107,7 +108,7 @@ describe('SharePoint handler integration', () => {
 
     it('all handlers are callable functions', () => {
       const client = createMockClient();
-      const tools = createToolDefinitions(client as unknown as SharePointClient);
+      const tools = createToolDefinitions(clientOf(client as unknown as SharePointClient));
 
       tools.forEach((t) => {
         expect(t.handler).toBeTypeOf('function');
@@ -117,7 +118,7 @@ describe('SharePoint handler integration', () => {
 
   describe('not configured (null client)', () => {
     it('listFileIds returns NOT_CONFIGURED error', async () => {
-      const tools = createToolDefinitions(null);
+      const tools = createToolDefinitions(unconfiguredClient);
       const listTool = tools.find((t) => t.tool.name === 'listFileIds')!;
 
       const result = await listTool.handler({});
@@ -129,7 +130,7 @@ describe('SharePoint handler integration', () => {
     });
 
     it('getFileFull returns NOT_CONFIGURED error', async () => {
-      const tools = createToolDefinitions(null);
+      const tools = createToolDefinitions(unconfiguredClient);
       const getTool = tools.find((t) => t.tool.name === 'getFileFull')!;
 
       const result = await getTool.handler({ file_id: '123' });
@@ -140,7 +141,7 @@ describe('SharePoint handler integration', () => {
     });
 
     it('downloadFile returns NOT_CONFIGURED error', async () => {
-      const tools = createToolDefinitions(null);
+      const tools = createToolDefinitions(unconfiguredClient);
       const downloadTool = tools.find((t) => t.tool.name === 'downloadFile')!;
 
       const result = await downloadTool.handler({
@@ -154,7 +155,7 @@ describe('SharePoint handler integration', () => {
     });
 
     it('uploadFile returns NOT_CONFIGURED error', async () => {
-      const tools = createToolDefinitions(null);
+      const tools = createToolDefinitions(unconfiguredClient);
       const uploadTool = tools.find((t) => t.tool.name === 'uploadFile')!;
 
       const result = await uploadTool.handler({
@@ -168,7 +169,7 @@ describe('SharePoint handler integration', () => {
     });
 
     it('getCurrentUser returns NOT_CONFIGURED error', async () => {
-      const tools = createToolDefinitions(null);
+      const tools = createToolDefinitions(unconfiguredClient);
       const userTool = tools.find((t) => t.tool.name === 'getCurrentUser')!;
 
       const result = await userTool.handler({});
@@ -563,7 +564,7 @@ describe('SharePoint handler integration', () => {
   describe('withValidation wrapper', () => {
     it('wraps successful results in ToolsCallResult format', async () => {
       const client = createMockClient();
-      const tools = createToolDefinitions(client as unknown as SharePointClient);
+      const tools = createToolDefinitions(clientOf(client as unknown as SharePointClient));
       const userTool = tools.find((t) => t.tool.name === 'getCurrentUser')!;
 
       client.getCurrentUser.mockResolvedValue({
@@ -583,7 +584,7 @@ describe('SharePoint handler integration', () => {
 
     it('wraps error results in ToolsCallResult format with isError flag', async () => {
       const client = createMockClient();
-      const tools = createToolDefinitions(client as unknown as SharePointClient);
+      const tools = createToolDefinitions(clientOf(client as unknown as SharePointClient));
       const userTool = tools.find((t) => t.tool.name === 'getCurrentUser')!;
 
       client.getCurrentUser.mockRejectedValue(new Error('API error'));
@@ -598,7 +599,7 @@ describe('SharePoint handler integration', () => {
 
     it('catches handler exceptions and wraps as HANDLER_ERROR', async () => {
       const client = createMockClient();
-      const tools = createToolDefinitions(client as unknown as SharePointClient);
+      const tools = createToolDefinitions(clientOf(client as unknown as SharePointClient));
       const listTool = tools.find((t) => t.tool.name === 'listFileIds')!;
 
       client.listFiles.mockImplementation(() => {

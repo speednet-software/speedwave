@@ -3,11 +3,14 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+import { MockAgent } from 'undici';
 import { META_KEYS } from '@speedwave/mcp-shared';
 import { createResolveLibraryIdTool, resolveLibraryIdTool } from './resolve_library_id.js';
 import { createQueryDocsTool, queryDocsTool } from './query_docs.js';
-import { Context7Client, Context7Error } from '../client.js';
+import { Context7Client } from '../client.js';
 import { DEFAULT_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS, MAX_SEARCH_RESULTS } from '../consts.js';
+
+const clientOf = (client: Context7Client) => async () => client;
 
 /** Build a stub client whose two API methods are vitest mocks. */
 function makeStubClient(): Context7Client & {
@@ -21,6 +24,16 @@ function makeStubClient(): Context7Client & {
     searchLibraries: ReturnType<typeof vi.fn>;
     getContext: ReturnType<typeof vi.fn>;
   };
+}
+
+function makeRejectedClient(status: number): Context7Client {
+  const agent = new MockAgent();
+  agent.disableNetConnect();
+  agent
+    .get('https://context7.com')
+    .intercept({ path: (path) => path.startsWith('/api/v2/'), method: 'GET' })
+    .reply(status, '');
+  return new Context7Client({ dispatcher: agent });
 }
 
 describe('resolveLibraryId metadata', () => {
@@ -55,7 +68,7 @@ describe('resolveLibraryId metadata', () => {
 describe('resolveLibraryId handler', () => {
   it('rejects missing libraryName with a teaching error', async () => {
     const client = makeStubClient();
-    const { handler } = createResolveLibraryIdTool(client);
+    const { handler } = createResolveLibraryIdTool(clientOf(client));
     const result = await handler({ query: 'q' });
     expect(result.isError).toBe(true);
     const text = result.content[0].text;
@@ -65,7 +78,7 @@ describe('resolveLibraryId handler', () => {
 
   it('rejects missing query with a teaching error', async () => {
     const client = makeStubClient();
-    const { handler } = createResolveLibraryIdTool(client);
+    const { handler } = createResolveLibraryIdTool(clientOf(client));
     const result = await handler({ libraryName: 'react' });
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('query');
@@ -73,7 +86,7 @@ describe('resolveLibraryId handler', () => {
 
   it('rejects empty-string libraryName', async () => {
     const client = makeStubClient();
-    const { handler } = createResolveLibraryIdTool(client);
+    const { handler } = createResolveLibraryIdTool(clientOf(client));
     const result = await handler({ libraryName: '', query: 'q' });
     expect(result.isError).toBe(true);
   });
@@ -94,7 +107,7 @@ describe('resolveLibraryId handler', () => {
       ],
       tier: 'anonymous',
     });
-    const { handler } = createResolveLibraryIdTool(client);
+    const { handler } = createResolveLibraryIdTool(clientOf(client));
     const result = await handler({ libraryName: 'react', query: 'hooks' });
     expect(result.isError).toBeUndefined();
     const body = JSON.parse(result.content[0].text);
@@ -106,28 +119,33 @@ describe('resolveLibraryId handler', () => {
   it('returns helpful text on empty results', async () => {
     const client = makeStubClient();
     client.searchLibraries.mockResolvedValue({ data: [], tier: 'free' });
-    const { handler } = createResolveLibraryIdTool(client);
+    const { handler } = createResolveLibraryIdTool(clientOf(client));
     const result = await handler({ libraryName: 'nonexistent', query: 'q' });
     expect(result.isError).toBeUndefined();
     expect(result.content[0].text).toContain('No matches');
     expect(result.content[0].text).toContain('tier: free');
   });
 
-  it('propagates Context7Error message', async () => {
-    const client = makeStubClient();
-    client.searchLibraries.mockRejectedValue(
-      new Context7Error('rate limited', 429, 'anonymous', false)
-    );
-    const { handler } = createResolveLibraryIdTool(client);
+  it('propagates the message of a Context7 rate limit', async () => {
+    const { handler } = createResolveLibraryIdTool(clientOf(makeRejectedClient(429)));
     const result = await handler({ libraryName: 'react', query: 'q' });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain('rate limited');
+    expect(result.content[0].text).toContain('Rate limit exceeded');
+  });
+
+  it('propagates a thrown non-Error value as text', async () => {
+    const client = makeStubClient();
+    client.searchLibraries.mockRejectedValue('plain failure');
+    const { handler } = createResolveLibraryIdTool(clientOf(client));
+    const result = await handler({ libraryName: 'react', query: 'q' });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('plain failure');
   });
 
   it('propagates plain Error message from unexpected failures', async () => {
     const client = makeStubClient();
     client.searchLibraries.mockRejectedValue(new Error('boom'));
-    const { handler } = createResolveLibraryIdTool(client);
+    const { handler } = createResolveLibraryIdTool(clientOf(client));
     const result = await handler({ libraryName: 'react', query: 'q' });
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('boom');
@@ -139,7 +157,7 @@ describe('resolveLibraryId handler', () => {
       data: [{ id: '/x/y', title: 'X', description: '' }],
       tier: 'unknown',
     });
-    const { handler } = createResolveLibraryIdTool(client);
+    const { handler } = createResolveLibraryIdTool(clientOf(client));
     const result = await handler({ libraryName: 'x', query: 'q' });
     expect(result.isError).toBeUndefined();
     const body = JSON.parse(result.content[0].text);
@@ -163,7 +181,7 @@ describe('queryDocs metadata', () => {
 describe('queryDocs handler', () => {
   it('rejects missing libraryId with a teaching error naming resolveLibraryId', async () => {
     const client = makeStubClient();
-    const { handler } = createQueryDocsTool(client);
+    const { handler } = createQueryDocsTool(clientOf(client));
     const result = await handler({ query: 'q' });
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('libraryId');
@@ -172,7 +190,7 @@ describe('queryDocs handler', () => {
 
   it('rejects missing query', async () => {
     const client = makeStubClient();
-    const { handler } = createQueryDocsTool(client);
+    const { handler } = createQueryDocsTool(clientOf(client));
     const result = await handler({ libraryId: '/x/y' });
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('query');
@@ -181,7 +199,7 @@ describe('queryDocs handler', () => {
   it('uses DEFAULT_OUTPUT_TOKENS when tokens omitted', async () => {
     const client = makeStubClient();
     client.getContext.mockResolvedValue({ data: 'docs body', tier: 'anonymous' });
-    const { handler } = createQueryDocsTool(client);
+    const { handler } = createQueryDocsTool(clientOf(client));
     await handler({ libraryId: '/x/y', query: 'q' });
     expect(client.getContext).toHaveBeenCalledWith('/x/y', 'q', DEFAULT_OUTPUT_TOKENS);
   });
@@ -189,7 +207,7 @@ describe('queryDocs handler', () => {
   it('clamps oversized tokens before calling client', async () => {
     const client = makeStubClient();
     client.getContext.mockResolvedValue({ data: 'docs', tier: 'pro' });
-    const { handler } = createQueryDocsTool(client);
+    const { handler } = createQueryDocsTool(clientOf(client));
     await handler({ libraryId: '/x/y', query: 'q', tokens: 999_999 });
     expect(client.getContext).toHaveBeenCalledWith('/x/y', 'q', MAX_OUTPUT_TOKENS);
   });
@@ -197,28 +215,24 @@ describe('queryDocs handler', () => {
   it('returns structured docs on success', async () => {
     const client = makeStubClient();
     client.getContext.mockResolvedValue({ data: 'docs body', tier: 'pro' });
-    const { handler } = createQueryDocsTool(client);
+    const { handler } = createQueryDocsTool(clientOf(client));
     const result = await handler({ libraryId: '/x/y', query: 'q', tokens: 5000 });
     expect(result.isError).toBeUndefined();
     const body = JSON.parse(result.content[0].text);
     expect(body).toEqual({ tier: 'pro', libraryId: '/x/y', tokens: 5000, docs: 'docs body' });
   });
 
-  it('propagates Context7Error message', async () => {
-    const client = makeStubClient();
-    client.getContext.mockRejectedValue(
-      new Context7Error('library not found', 404, 'unknown', false)
-    );
-    const { handler } = createQueryDocsTool(client);
+  it('propagates the message of an unknown Context7 library', async () => {
+    const { handler } = createQueryDocsTool(clientOf(makeRejectedClient(404)));
     const result = await handler({ libraryId: '/x/y', query: 'q' });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain('library not found');
+    expect(result.content[0].text).toContain('Library not found');
   });
 
   it('propagates plain Error message from unexpected failures', async () => {
     const client = makeStubClient();
     client.getContext.mockRejectedValue(new Error('socket closed'));
-    const { handler } = createQueryDocsTool(client);
+    const { handler } = createQueryDocsTool(clientOf(client));
     const result = await handler({ libraryId: '/x/y', query: 'q' });
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('socket closed');

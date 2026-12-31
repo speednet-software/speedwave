@@ -28,8 +28,9 @@ impl Interactive {
             .map(String::as_str)
             .collect();
         let script = format!(
-            "unset {}; export ANTHROPIC_BASE_URL={}; exec {}",
+            "unset {}; export {}={}; exec {}",
             crate::compose::anthropic_login_unset_keys().join(" "),
+            crate::consts::ANTHROPIC_BASE_URL_ENV,
             crate::compose::PROXY_BASE_URL,
             crate::runtime::shell_quote_argv(&command),
         );

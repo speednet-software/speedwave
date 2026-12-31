@@ -38,6 +38,13 @@
 > (`get_auth_status` in `desktop/src-tauri/src/auth_commands.rs`), and the credentials file is
 > evidence of a past sign-in only.
 
+> **Update (2026-12-31):** Slash discovery no longer keeps its network route: it gets the same closed-port
+> proxy variables as the `auth status` probe. Since the harness plugins
+> ([ADR-143](ADR-143-harness-plugins-and-the-harness-protocol.md)) the probe sets them in
+> `crates/speedwave-runtime/src/harness/auth.rs::probe_argv` and discovery in
+> `crates/claude-code-adapter/src/discovery.rs::OFFLINE_ENV`. The reason is in
+> [ADR-076](ADR-076-mdm-enforceable-otlp-telemetry.md), amendment of the same date.
+
 > **Naming clarification:** an earlier draft called this "Speedwave-native OAuth login flow". That name is wrong and was deliberately dropped: Speedwave does **not** perform OAuth and does **not** handle Anthropic tokens — Claude Code's `/login` owns the entire credential lifecycle. A literally Speedwave-native flow (Speedwave opening `console.anthropic.com/oauth/authorize`, running its own loopback callback, capturing the token) would violate Anthropic's Consumer Terms, which reserve OAuth for Claude Code and Claude.ai (clarified Feb 2026 — see [^5]). This ADR is about a _launch surface_ + a _clipboard bridge_, nothing more.
 
 ## Context

@@ -7,8 +7,9 @@ import { META_KEYS } from '@speedwave/mcp-shared';
 import { createToolDefinitions } from './index.js';
 import { Tool } from '@speedwave/mcp-shared';
 import { TOOL_NAMES } from '../tool-names.js';
+import { unconfiguredClient } from './test-helpers.js';
 
-const ALL_TOOLS: Tool[] = createToolDefinitions(null).map((td) => td.tool);
+const ALL_TOOLS: Tool[] = createToolDefinitions(unconfiguredClient).map((td) => td.tool);
 
 const EXPECTED_TOOL_NAMES = [
   'getCurrentUser',

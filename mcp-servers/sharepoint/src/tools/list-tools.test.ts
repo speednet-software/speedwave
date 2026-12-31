@@ -3,6 +3,7 @@
  * Metadata, site-policy-by-omission (no site_id), happy/error paths, column type enum.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 import { ToolsCallResult } from '@speedwave/mcp-shared';
 import { SharePointClient, GraphApiError } from '../client.js';
 import { createListTools, LIST_TOOL_SCHEMAS } from './list-tools.js';
@@ -108,7 +109,7 @@ describe('list-tools handlers — happy paths', () => {
         { id: 'L2', displayName: 'Docs', webUrl: 'https://s/Docs' },
       ],
     });
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const out = parseContent(await tools.find((t) => t.tool.name === 'listLists')!.handler({})) as {
       lists: Array<{ id: string }>;
     };
@@ -118,7 +119,7 @@ describe('list-tools handlers — happy paths', () => {
 
   it('getList expands columns', async () => {
     graph.mockResolvedValueOnce({ id: 'L1', columns: [{ id: 'C1', name: 'Title' }] });
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const out = parseContent(
       await tools.find((t) => t.tool.name === 'getList')!.handler({ listId: 'L1' })
     ) as { list: { columns: unknown[] } };
@@ -128,7 +129,7 @@ describe('list-tools handlers — happy paths', () => {
 
   it('createList POSTs with displayName and default template', async () => {
     graph.mockResolvedValueOnce({ id: 'L-new', webUrl: 'https://s/L-new' });
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const out = parseContent(
       await tools.find((t) => t.tool.name === 'createList')!.handler({ displayName: 'Tasks' })
     ) as { listId: string; webUrl: string };
@@ -144,7 +145,7 @@ describe('list-tools handlers — happy paths', () => {
 
   it('createList returns empty strings (not undefined) when Graph response omits id/webUrl', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const out = parseContent(
       await tools.find((t) => t.tool.name === 'createList')!.handler({ displayName: 'Tasks' })
     ) as { listId: string; webUrl: string };
@@ -153,7 +154,7 @@ describe('list-tools handlers — happy paths', () => {
 
   it('updateList PATCHes only the fields provided', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     await tools
       .find((t) => t.tool.name === 'updateList')!
       .handler({ listId: 'L1', displayName: 'Renamed' });
@@ -163,14 +164,14 @@ describe('list-tools handlers — happy paths', () => {
 
   it('deleteList DELETEs the list', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     await tools.find((t) => t.tool.name === 'deleteList')!.handler({ listId: 'L1' });
     expect(graph).toHaveBeenCalledWith('DELETE', `/sites/${MOCK_SITE_ID}/lists/L1`);
   });
 
   it('addListColumn builds type-specific payload for choice', async () => {
     graph.mockResolvedValueOnce({ id: 'C-new' });
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const out = parseContent(
       await tools
         .find((t) => t.tool.name === 'addListColumn')!
@@ -190,7 +191,7 @@ describe('list-tools handlers — happy paths', () => {
 
   it('addListColumn builds lookup payload', async () => {
     graph.mockResolvedValueOnce({ id: 'C-l' });
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     await tools
       .find((t) => t.tool.name === 'addListColumn')!
       .handler({
@@ -206,7 +207,7 @@ describe('list-tools handlers — happy paths', () => {
 
   it('addListColumn falls back to defaults for text type', async () => {
     graph.mockResolvedValueOnce({ id: 'C-t' });
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     await tools
       .find((t) => t.tool.name === 'addListColumn')!
       .handler({
@@ -225,7 +226,7 @@ describe('list-tools handlers — happy paths', () => {
     ['dateTime', 'dateTime'],
   ] as const)('addListColumn builds %s payload', async (type, bodyKey) => {
     graph.mockResolvedValueOnce({ id: 'C-x' });
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     await tools
       .find((t) => t.tool.name === 'addListColumn')!
       .handler({ listId: 'L1', name: 'F', type });
@@ -235,7 +236,7 @@ describe('list-tools handlers — happy paths', () => {
 
   it('addListColumn returns empty columnId when Graph response omits id', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const out = parseContent(
       await tools
         .find((t) => t.tool.name === 'addListColumn')!
@@ -246,7 +247,7 @@ describe('list-tools handlers — happy paths', () => {
 
   it('removeListColumn DELETEs the column', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     await tools
       .find((t) => t.tool.name === 'removeListColumn')!
       .handler({ listId: 'L1', columnId: 'C1' });
@@ -260,7 +261,7 @@ describe('list-tools handlers — happy paths', () => {
         { id: '2', fields: { Title: 'B' } },
       ],
     });
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const out = parseContent(
       await tools.find((t) => t.tool.name === 'listItems')!.handler({ listId: 'L1' })
     ) as { items: Array<{ id: string }> };
@@ -270,7 +271,7 @@ describe('list-tools handlers — happy paths', () => {
 
   it('listItems returns an empty items array when Graph response omits value', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const out = parseContent(
       await tools.find((t) => t.tool.name === 'listItems')!.handler({ listId: 'L1' })
     ) as { items: unknown[] };
@@ -279,7 +280,7 @@ describe('list-tools handlers — happy paths', () => {
 
   it('listItems appends $filter and $top when provided', async () => {
     graph.mockResolvedValueOnce({ value: [] });
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     await tools
       .find((t) => t.tool.name === 'listItems')!
       .handler({ listId: 'L1', filter: "fields/Status eq 'Open'", top: 5 });
@@ -290,7 +291,7 @@ describe('list-tools handlers — happy paths', () => {
 
   it('getItem fetches one item with fields', async () => {
     graph.mockResolvedValueOnce({ id: '1', fields: { Title: 'A' } });
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const out = parseContent(
       await tools.find((t) => t.tool.name === 'getItem')!.handler({ listId: 'L1', itemId: '1' })
     ) as { item: { id: string } };
@@ -300,7 +301,7 @@ describe('list-tools handlers — happy paths', () => {
 
   it('createItem POSTs { fields }', async () => {
     graph.mockResolvedValueOnce({ id: '42' });
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const out = parseContent(
       await tools
         .find((t) => t.tool.name === 'createItem')!
@@ -314,7 +315,7 @@ describe('list-tools handlers — happy paths', () => {
 
   it('createItem returns empty itemId when Graph response omits id', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const out = parseContent(
       await tools
         .find((t) => t.tool.name === 'createItem')!
@@ -325,7 +326,7 @@ describe('list-tools handlers — happy paths', () => {
 
   it('updateItem PATCHes /fields with the field map directly', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     await tools
       .find((t) => t.tool.name === 'updateItem')!
       .handler({ listId: 'L1', itemId: '1', fields: { Status: 'Done' } });
@@ -337,21 +338,21 @@ describe('list-tools handlers — happy paths', () => {
 
   it('deleteItem DELETEs the item', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     await tools.find((t) => t.tool.name === 'deleteItem')!.handler({ listId: 'L1', itemId: '1' });
     expect(graph).toHaveBeenCalledWith('DELETE', `/sites/${MOCK_SITE_ID}/lists/L1/items/1`);
   });
 
   it('deletePage DELETEs the page', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     await tools.find((t) => t.tool.name === 'deletePage')!.handler({ pageId: 'P1' });
     expect(graph).toHaveBeenCalledWith('DELETE', `/sites/${MOCK_SITE_ID}/pages/P1`);
   });
 
   it('createList accepts initial columns and template', async () => {
     graph.mockResolvedValueOnce({ id: 'L-x' });
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     await tools
       .find((t) => t.tool.name === 'createList')!
       .handler({
@@ -369,7 +370,7 @@ describe('list-tools handlers — error paths', () => {
   it('listLists surfaces Graph errors with LIST_LISTS_FAILED', async () => {
     const graph = vi.fn().mockRejectedValueOnce(new Error('Graph 500'));
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const result = await tools.find((t) => t.tool.name === 'listLists')!.handler({});
     expect(result.isError).toBe(true);
     const parsed = parseContent(result) as { code: string };
@@ -392,7 +393,7 @@ describe('list-tools handlers — error paths', () => {
   ] as const)('%s surfaces Graph errors with %s', async (toolName, params, code) => {
     const graph = vi.fn().mockRejectedValueOnce(new Error('Graph 500'));
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const result = await tools.find((t) => t.tool.name === toolName)!.handler(params);
     expect(result.isError).toBe(true);
     expect((parseContent(result) as { code: string }).code).toBe(code);
@@ -401,7 +402,7 @@ describe('list-tools handlers — error paths', () => {
   it('listItems appends a single-quote hint on a 400 when filter contains a double quote', async () => {
     const graph = vi.fn().mockRejectedValueOnce(new GraphApiError('400 Bad Request', 400));
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const result = await tools
       .find((t) => t.tool.name === 'listItems')!
       .handler({ listId: 'L1', filter: 'fields/Status eq "Open"' });
@@ -415,7 +416,7 @@ describe('list-tools handlers — error paths', () => {
   it('listItems does not append the quote hint when filter has no double quote', async () => {
     const graph = vi.fn().mockRejectedValueOnce(new GraphApiError('400 Bad Request', 400));
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const result = await tools
       .find((t) => t.tool.name === 'listItems')!
       .handler({ listId: 'L1', filter: "fields/Status eq 'Open'" });
@@ -426,7 +427,7 @@ describe('list-tools handlers — error paths', () => {
   it('listItems does not append the misleading quote hint when a double quote is nested inside an already-correct single-quoted literal', async () => {
     const graph = vi.fn().mockRejectedValueOnce(new GraphApiError('400 Bad Request', 400));
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const result = await tools
       .find((t) => t.tool.name === 'listItems')!
       .handler({ listId: 'L1', filter: `fields/Title eq 'Say "Hi"'` });
@@ -439,7 +440,7 @@ describe('list-tools handlers — error paths', () => {
     async (status) => {
       const graph = vi.fn().mockRejectedValueOnce(new GraphApiError('Graph failure', status));
       const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-      const tools = createListTools(client);
+      const tools = createListTools(clientOf(client));
       const result = await tools
         .find((t) => t.tool.name === 'listItems')!
         .handler({ listId: 'L1', filter: 'fields/Status eq "Open"' });
@@ -452,7 +453,7 @@ describe('list-tools handlers — error paths', () => {
   it('updateList errors when description is provided alone', async () => {
     const graph = vi.fn().mockResolvedValueOnce(undefined);
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     await tools
       .find((t) => t.tool.name === 'updateList')!
       .handler({ listId: 'L1', description: 'new desc' });
@@ -463,7 +464,7 @@ describe('list-tools handlers — error paths', () => {
   it('createList omits description when not provided', async () => {
     const graph = vi.fn().mockResolvedValueOnce({ id: 'L-new' });
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     await tools.find((t) => t.tool.name === 'createList')!.handler({ displayName: 'X' });
     const [, , body] = graph.mock.calls[0] as [string, string, Record<string, unknown>];
     expect(body).not.toHaveProperty('description');
@@ -497,7 +498,7 @@ describe('list-tools handlers — error paths', () => {
   ] as const)('%s rejects malformed id with INVALID_ID', async (toolName, params) => {
     const graph = vi.fn();
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const result = await tools.find((t) => t.tool.name === toolName)!.handler(params);
     expect(result.isError).toBe(true);
     expect((parseContent(result) as { code: string }).code).toBe('INVALID_ID');
@@ -513,7 +514,7 @@ describe('list-tools handlers — error paths', () => {
     async (toolName, params, sourceTool) => {
       const graph = vi.fn();
       const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-      const tools = createListTools(client);
+      const tools = createListTools(clientOf(client));
       const result = await tools.find((t) => t.tool.name === toolName)!.handler(params);
       const parsed = parseContent(result) as { code: string; message: string };
       expect(parsed.code).toBe('INVALID_ID');
@@ -524,7 +525,7 @@ describe('list-tools handlers — error paths', () => {
   it('listItems passes through optional filter and top', async () => {
     const graph = vi.fn().mockResolvedValueOnce({ value: [] });
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     await tools
       .find((t) => t.tool.name === 'listItems')!
       .handler({ listId: 'L1', filter: "fields/Title eq 'X'", top: 25 });
@@ -537,7 +538,7 @@ describe('list-tools handlers — error paths', () => {
   it('rejects path-traversal listId with INVALID_ID before any Graph call', async () => {
     const graph = vi.fn();
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const getList = tools.find((t) => t.tool.name === 'getList')!;
     const result = await getList.handler({ listId: 'L1/../../drives' });
     expect(result.isError).toBe(true);
@@ -549,7 +550,7 @@ describe('list-tools handlers — error paths', () => {
   it('rejects query-injection itemId with INVALID_ID', async () => {
     const graph = vi.fn();
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createListTools(client);
+    const tools = createListTools(clientOf(client));
     const updateItem = tools.find((t) => t.tool.name === 'updateItem')!;
     const result = await updateItem.handler({
       listId: 'L1',
@@ -561,7 +562,7 @@ describe('list-tools handlers — error paths', () => {
   });
 
   it('null client → NOT_CONFIGURED for every tool', async () => {
-    const tools = createListTools(null);
+    const tools = createListTools(unconfiguredClient);
     for (const t of tools) {
       const result = await t.handler({
         listId: 'L1',

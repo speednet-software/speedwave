@@ -8,6 +8,7 @@ import {
   jsonResult,
   READ_ONLY_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitLabClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -155,13 +156,13 @@ const getBlameTool: Tool = {
 
 /**
  * Tool handler function
- * @param client - GitLab client instance
+ * @param getClient - Returns the current GitLab client
  */
-export function createRepositoryTools(client: GitLabClient | null): ToolDefinition[] {
+export function createRepositoryTools(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [
     {
       tool: getTreeTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, ...options } = params as {
           project_id: string | number;
           path?: string;
@@ -175,7 +176,7 @@ export function createRepositoryTools(client: GitLabClient | null): ToolDefiniti
     },
     {
       tool: getFileTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, file_path, ref } = params as {
           project_id: string | number;
           file_path: string;
@@ -187,7 +188,7 @@ export function createRepositoryTools(client: GitLabClient | null): ToolDefiniti
     },
     {
       tool: getBlameTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, file_path, ref } = params as {
           project_id: string | number;
           file_path: string;

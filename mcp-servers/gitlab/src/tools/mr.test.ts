@@ -7,7 +7,12 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage } from '@speedwave/mcp-shared';
 import { createMrTools } from './mr-tools.js';
 import { GitLabClient } from '../client.js';
-import { expectEmittedKeysDeclared, type SchemaNode } from './test-helpers.js';
+import {
+  expectEmittedKeysDeclared,
+  type SchemaNode,
+  clientOf,
+  unconfiguredClient,
+} from './test-helpers.js';
 
 type MockClient = {
   listMergeRequests: Mock;
@@ -46,7 +51,7 @@ describe('MR Tools', () => {
       ];
       mockClient.listMergeRequests.mockResolvedValue(mockMRs);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const listTool = tools.find((t) => t.tool.name === 'listMrIds');
       const result = await listTool!.handler({ project_id: 123 });
 
@@ -74,7 +79,7 @@ describe('MR Tools', () => {
     it('should filter merge requests by state', async () => {
       mockClient.listMergeRequests.mockResolvedValue([]);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const listTool = tools.find((t) => t.tool.name === 'listMrIds');
       await listTool!.handler({ project_id: 123, state: 'opened' });
 
@@ -84,7 +89,7 @@ describe('MR Tools', () => {
     it('should filter merge requests by author username', async () => {
       mockClient.listMergeRequests.mockResolvedValue([]);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const listTool = tools.find((t) => t.tool.name === 'listMrIds');
       await listTool!.handler({ project_id: 'group/project', author_username: 'johndoe' });
 
@@ -96,7 +101,7 @@ describe('MR Tools', () => {
     it('should filter merge requests by reviewer username', async () => {
       mockClient.listMergeRequests.mockResolvedValue([]);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const listTool = tools.find((t) => t.tool.name === 'listMrIds');
       await listTool!.handler({ project_id: 123, reviewer_username: 'janedoe' });
 
@@ -108,7 +113,7 @@ describe('MR Tools', () => {
     it('should filter merge requests by labels', async () => {
       mockClient.listMergeRequests.mockResolvedValue([]);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const listTool = tools.find((t) => t.tool.name === 'listMrIds');
       await listTool!.handler({ project_id: 123, labels: 'bug,urgent' });
 
@@ -118,7 +123,7 @@ describe('MR Tools', () => {
     it('should filter merge requests by identity scope without a username ("my MRs")', async () => {
       mockClient.listMergeRequests.mockResolvedValue([]);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const listTool = tools.find((t) => t.tool.name === 'listMrIds');
       await listTool!.handler({ project_id: 123, scope: 'assigned_to_me' });
 
@@ -126,7 +131,7 @@ describe('MR Tools', () => {
     });
 
     it('should declare reviewer_username, labels, and scope in the input schema', () => {
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const listTool = tools.find((t) => t.tool.name === 'listMrIds');
 
       expect(listTool?.tool.inputSchema.properties).toHaveProperty('reviewer_username');
@@ -142,7 +147,7 @@ describe('MR Tools', () => {
       ];
       mockClient.listMergeRequests.mockResolvedValue(mockMRs);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const listTool = tools.find((t) => t.tool.name === 'listMrIds');
       await listTool!.handler({ project_id: 123, limit: 10 });
 
@@ -152,7 +157,7 @@ describe('MR Tools', () => {
     it('should combine multiple filter options', async () => {
       mockClient.listMergeRequests.mockResolvedValue([]);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const listTool = tools.find((t) => t.tool.name === 'listMrIds');
       await listTool!.handler({
         project_id: 123,
@@ -171,7 +176,7 @@ describe('MR Tools', () => {
     it('should work with project path string', async () => {
       mockClient.listMergeRequests.mockResolvedValue([]);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const listTool = tools.find((t) => t.tool.name === 'listMrIds');
       await listTool!.handler({ project_id: 'my-group/my-project' });
 
@@ -181,7 +186,7 @@ describe('MR Tools', () => {
     it('should handle empty result set', async () => {
       mockClient.listMergeRequests.mockResolvedValue([]);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const listTool = tools.find((t) => t.tool.name === 'listMrIds');
       const result = await listTool!.handler({ project_id: 123 });
 
@@ -199,7 +204,7 @@ describe('MR Tools', () => {
       mockClient.listMergeRequests.mockRejectedValue(new Error('API error'));
       vi.spyOn(GitLabClient, 'formatError').mockReturnValue('Formatted error message');
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const listTool = tools.find((t) => t.tool.name === 'listMrIds');
       const result = await listTool!.handler({ project_id: 123 });
 
@@ -214,7 +219,7 @@ describe('MR Tools', () => {
         { iid: 7, title: 'Only MR', state: 'opened', author: { username: 'dev' } },
       ]);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const listTool = tools.find((t) => t.tool.name === 'listMrIds')!;
       const props = listTool.tool.outputSchema!.properties as Record<string, SchemaNode>;
 
@@ -248,7 +253,7 @@ describe('MR Tools', () => {
       };
       mockClient.showMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const getTool = tools.find((t) => t.tool.name === 'getMrFull');
       const result = await getTool!.handler({ project_id: 123, mr_iid: 10 });
 
@@ -262,7 +267,7 @@ describe('MR Tools', () => {
       const mockMR = { id: 1, iid: 10, title: 'Test' };
       mockClient.showMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const getTool = tools.find((t) => t.tool.name === 'getMrFull');
       await getTool!.handler({ project_id: 'group/project', mr_iid: 10 });
 
@@ -273,7 +278,7 @@ describe('MR Tools', () => {
       mockClient.showMergeRequest.mockRejectedValue(new Error('Not found'));
       vi.spyOn(GitLabClient, 'formatError').mockReturnValue('Resource not found in GitLab.');
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const getTool = tools.find((t) => t.tool.name === 'getMrFull');
       const result = await getTool!.handler({ project_id: 123, mr_iid: 999 });
 
@@ -287,7 +292,7 @@ describe('MR Tools', () => {
       const mockMR = { id: 1, iid: 10, title: 'Test' };
       mockClient.showMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const getTool = tools.find((t) => t.tool.name === 'getMrFull');
       await getTool!.handler({ project_id: 123, mr_iid: '10' });
 
@@ -298,7 +303,7 @@ describe('MR Tools', () => {
       const mockMR = { id: 1, iid: 10, title: 'Test' };
       mockClient.showMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const getTool = tools.find((t) => t.tool.name === 'getMrFull');
       await getTool!.handler({ project_id: 123, mr_iid: '#10' });
 
@@ -306,7 +311,7 @@ describe('MR Tools', () => {
     });
 
     it('should return a teaching error for a non-numeric mr_iid without calling the client', async () => {
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const getTool = tools.find((t) => t.tool.name === 'getMrFull');
       const result = await getTool!.handler({ project_id: 123, mr_iid: 'not-a-number' });
 
@@ -332,7 +337,7 @@ describe('MR Tools', () => {
       };
       mockClient.createMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const createTool = tools.find((t) => t.tool.name === 'createMergeRequest');
       const result = await createTool!.handler({
         project_id: 123,
@@ -367,7 +372,7 @@ describe('MR Tools', () => {
       };
       mockClient.createMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const createTool = tools.find((t) => t.tool.name === 'createMergeRequest');
       await createTool!.handler({
         project_id: 123,
@@ -393,7 +398,7 @@ describe('MR Tools', () => {
       const mockMR = { id: 1, iid: 10, title: 'Test' };
       mockClient.createMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const createTool = tools.find((t) => t.tool.name === 'createMergeRequest');
       await createTool!.handler({
         project_id: 'group/project',
@@ -413,7 +418,7 @@ describe('MR Tools', () => {
       mockClient.createMergeRequest.mockRejectedValue(new Error('Branch not found'));
       vi.spyOn(GitLabClient, 'formatError').mockReturnValue('Resource not found in GitLab.');
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const createTool = tools.find((t) => t.tool.name === 'createMergeRequest');
       const result = await createTool!.handler({
         project_id: 123,
@@ -433,7 +438,7 @@ describe('MR Tools', () => {
     it('should approve a merge request', async () => {
       mockClient.approveMergeRequest.mockResolvedValue(undefined);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const approveTool = tools.find((t) => t.tool.name === 'approveMergeRequest');
       const result = await approveTool!.handler({ project_id: 123, mr_iid: 10 });
 
@@ -451,7 +456,7 @@ describe('MR Tools', () => {
     it('should work with project path string', async () => {
       mockClient.approveMergeRequest.mockResolvedValue(undefined);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const approveTool = tools.find((t) => t.tool.name === 'approveMergeRequest');
       await approveTool!.handler({ project_id: 'group/project', mr_iid: 10 });
 
@@ -464,7 +469,7 @@ describe('MR Tools', () => {
         'Permission denied. Your GitLab token may not have sufficient permissions.'
       );
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const approveTool = tools.find((t) => t.tool.name === 'approveMergeRequest');
       const result = await approveTool!.handler({ project_id: 123, mr_iid: 10 });
 
@@ -482,7 +487,7 @@ describe('MR Tools', () => {
     it('should accept a "#"-prefixed mr_iid', async () => {
       mockClient.approveMergeRequest.mockResolvedValue(undefined);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const approveTool = tools.find((t) => t.tool.name === 'approveMergeRequest');
       await approveTool!.handler({ project_id: 123, mr_iid: '#10' });
 
@@ -490,14 +495,14 @@ describe('MR Tools', () => {
     });
 
     it('should state in its description that approval is identity-bound to the token owner', () => {
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const approveTool = tools.find((t) => t.tool.name === 'approveMergeRequest');
 
       expect(approveTool?.tool.description).toContain('authenticated GitLab user');
     });
 
     it('should return a teaching error and skip the client call for an invalid mr_iid', async () => {
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const approveTool = tools.find((t) => t.tool.name === 'approveMergeRequest');
       const result = await approveTool!.handler({ project_id: 123, mr_iid: 'abc' });
 
@@ -522,7 +527,7 @@ describe('MR Tools', () => {
       };
       mockClient.mergeMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const mergeTool = tools.find((t) => t.tool.name === 'mergeMergeRequest');
       const result = await mergeTool!.handler({ project_id: 123, mr_iid: 10 });
 
@@ -543,7 +548,7 @@ describe('MR Tools', () => {
       };
       mockClient.mergeMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const mergeTool = tools.find((t) => t.tool.name === 'mergeMergeRequest');
       await mergeTool!.handler({
         project_id: 123,
@@ -566,7 +571,7 @@ describe('MR Tools', () => {
       const mockMR = { id: 1, iid: 10, state: 'merged' };
       mockClient.mergeMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const mergeTool = tools.find((t) => t.tool.name === 'mergeMergeRequest');
       await mergeTool!.handler({ project_id: 'group/project', mr_iid: 10 });
 
@@ -577,7 +582,7 @@ describe('MR Tools', () => {
       const mockMR = { id: 1, iid: 10, state: 'merged' };
       mockClient.mergeMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const mergeTool = tools.find((t) => t.tool.name === 'mergeMergeRequest');
       await mergeTool!.handler({ project_id: 123, mr_iid: 10, squash: true });
 
@@ -588,7 +593,7 @@ describe('MR Tools', () => {
       mockClient.mergeMergeRequest.mockRejectedValue(new Error('Cannot merge'));
       vi.spyOn(GitLabClient, 'formatError').mockReturnValue('GitLab API error');
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const mergeTool = tools.find((t) => t.tool.name === 'mergeMergeRequest');
       const result = await mergeTool!.handler({ project_id: 123, mr_iid: 10 });
 
@@ -601,7 +606,7 @@ describe('MR Tools', () => {
     it('should accept a numeric-string mr_iid', async () => {
       mockClient.mergeMergeRequest.mockResolvedValue({ id: 1, iid: 10, state: 'merged' });
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const mergeTool = tools.find((t) => t.tool.name === 'mergeMergeRequest');
       await mergeTool!.handler({ project_id: 123, mr_iid: '10' });
 
@@ -609,7 +614,7 @@ describe('MR Tools', () => {
     });
 
     it('should return a teaching error and skip the client call for an invalid mr_iid', async () => {
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const mergeTool = tools.find((t) => t.tool.name === 'mergeMergeRequest');
       const result = await mergeTool!.handler({ project_id: 123, mr_iid: 'abc' });
 
@@ -634,7 +639,7 @@ describe('MR Tools', () => {
       };
       mockClient.updateMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const updateTool = tools.find((t) => t.tool.name === 'updateMergeRequest');
       const result = await updateTool!.handler({
         project_id: 123,
@@ -662,7 +667,7 @@ describe('MR Tools', () => {
       };
       mockClient.updateMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const updateTool = tools.find((t) => t.tool.name === 'updateMergeRequest');
       await updateTool!.handler({
         project_id: 123,
@@ -687,7 +692,7 @@ describe('MR Tools', () => {
       const mockMR = { id: 1, iid: 10, title: 'Updated' };
       mockClient.updateMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const updateTool = tools.find((t) => t.tool.name === 'updateMergeRequest');
       await updateTool!.handler({
         project_id: 'group/project',
@@ -704,7 +709,7 @@ describe('MR Tools', () => {
       const mockMR = { id: 1, iid: 10, description: 'New description' };
       mockClient.updateMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const updateTool = tools.find((t) => t.tool.name === 'updateMergeRequest');
       await updateTool!.handler({
         project_id: 123,
@@ -721,7 +726,7 @@ describe('MR Tools', () => {
       const mockMR = { id: 1, iid: 10, state: 'closed' };
       mockClient.updateMergeRequest.mockResolvedValue(mockMR);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const updateTool = tools.find((t) => t.tool.name === 'updateMergeRequest');
       await updateTool!.handler({
         project_id: 123,
@@ -738,7 +743,7 @@ describe('MR Tools', () => {
       mockClient.updateMergeRequest.mockRejectedValue(new Error('Update failed'));
       vi.spyOn(GitLabClient, 'formatError').mockReturnValue('GitLab API error');
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const updateTool = tools.find((t) => t.tool.name === 'updateMergeRequest');
       const result = await updateTool!.handler({
         project_id: 123,
@@ -755,7 +760,7 @@ describe('MR Tools', () => {
     it('should accept a "#"-prefixed mr_iid', async () => {
       mockClient.updateMergeRequest.mockResolvedValue({ id: 1, iid: 10 });
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const updateTool = tools.find((t) => t.tool.name === 'updateMergeRequest');
       await updateTool!.handler({ project_id: 123, mr_iid: '#10', title: 'New Title' });
 
@@ -765,7 +770,7 @@ describe('MR Tools', () => {
     });
 
     it('should return a teaching error and skip the client call for an invalid mr_iid', async () => {
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const updateTool = tools.find((t) => t.tool.name === 'updateMergeRequest');
       const result = await updateTool!.handler({
         project_id: 123,
@@ -798,7 +803,7 @@ describe('MR Tools', () => {
       ];
       mockClient.getMrChanges.mockResolvedValue(mockDiffs);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const changesTool = tools.find((t) => t.tool.name === 'getMrChanges');
       const result = await changesTool!.handler({ project_id: 123, mr_iid: 10 });
 
@@ -812,7 +817,7 @@ describe('MR Tools', () => {
       const mockDiffs = [];
       mockClient.getMrChanges.mockResolvedValue(mockDiffs);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const changesTool = tools.find((t) => t.tool.name === 'getMrChanges');
       await changesTool!.handler({ project_id: 'group/project', mr_iid: 10 });
 
@@ -822,7 +827,7 @@ describe('MR Tools', () => {
     it('should handle empty changes', async () => {
       mockClient.getMrChanges.mockResolvedValue([]);
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const changesTool = tools.find((t) => t.tool.name === 'getMrChanges');
       const result = await changesTool!.handler({ project_id: 123, mr_iid: 10 });
 
@@ -835,7 +840,7 @@ describe('MR Tools', () => {
       mockClient.getMrChanges.mockRejectedValue(new Error('Changes not available'));
       vi.spyOn(GitLabClient, 'formatError').mockReturnValue('GitLab API error');
 
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const changesTool = tools.find((t) => t.tool.name === 'getMrChanges');
       const result = await changesTool!.handler({ project_id: 123, mr_iid: 10 });
 
@@ -846,7 +851,7 @@ describe('MR Tools', () => {
     });
 
     it('should return a teaching error for a non-numeric mr_iid', async () => {
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       const changesTool = tools.find((t) => t.tool.name === 'getMrChanges');
       const result = await changesTool!.handler({ project_id: 123, mr_iid: 'nope' });
 
@@ -857,7 +862,7 @@ describe('MR Tools', () => {
 
   describe('unconfigured client', () => {
     it('should return error for list_mr_ids when client is null', async () => {
-      const tools = createMrTools(null);
+      const tools = createMrTools(unconfiguredClient);
       const listTool = tools.find((t) => t.tool.name === 'listMrIds');
       const result = await listTool!.handler({ project_id: 123 });
 
@@ -873,7 +878,7 @@ describe('MR Tools', () => {
     });
 
     it('should return error for get_mr_full when client is null', async () => {
-      const tools = createMrTools(null);
+      const tools = createMrTools(unconfiguredClient);
       const getTool = tools.find((t) => t.tool.name === 'getMrFull');
       const result = await getTool!.handler({ project_id: 123, mr_iid: 10 });
 
@@ -889,7 +894,7 @@ describe('MR Tools', () => {
     });
 
     it('should return error for create_merge_request when client is null', async () => {
-      const tools = createMrTools(null);
+      const tools = createMrTools(unconfiguredClient);
       const createTool = tools.find((t) => t.tool.name === 'createMergeRequest');
       const result = await createTool!.handler({
         project_id: 123,
@@ -910,7 +915,7 @@ describe('MR Tools', () => {
     });
 
     it('should return error for approve_merge_request when client is null', async () => {
-      const tools = createMrTools(null);
+      const tools = createMrTools(unconfiguredClient);
       const approveTool = tools.find((t) => t.tool.name === 'approveMergeRequest');
       const result = await approveTool!.handler({ project_id: 123, mr_iid: 10 });
 
@@ -926,7 +931,7 @@ describe('MR Tools', () => {
     });
 
     it('should return error for merge_merge_request when client is null', async () => {
-      const tools = createMrTools(null);
+      const tools = createMrTools(unconfiguredClient);
       const mergeTool = tools.find((t) => t.tool.name === 'mergeMergeRequest');
       const result = await mergeTool!.handler({ project_id: 123, mr_iid: 10 });
 
@@ -942,7 +947,7 @@ describe('MR Tools', () => {
     });
 
     it('should return error for update_merge_request when client is null', async () => {
-      const tools = createMrTools(null);
+      const tools = createMrTools(unconfiguredClient);
       const updateTool = tools.find((t) => t.tool.name === 'updateMergeRequest');
       const result = await updateTool!.handler({
         project_id: 123,
@@ -962,7 +967,7 @@ describe('MR Tools', () => {
     });
 
     it('should return error for get_mr_changes when client is null', async () => {
-      const tools = createMrTools(null);
+      const tools = createMrTools(unconfiguredClient);
       const changesTool = tools.find((t) => t.tool.name === 'getMrChanges');
       const result = await changesTool!.handler({ project_id: 123, mr_iid: 10 });
 
@@ -978,7 +983,7 @@ describe('MR Tools', () => {
     });
 
     it('should have all 7 tools when client is null', () => {
-      const tools = createMrTools(null);
+      const tools = createMrTools(unconfiguredClient);
       expect(tools).toHaveLength(7);
       expect(tools.map((t) => t.tool.name)).toEqual([
         'listMrIds',
@@ -992,7 +997,7 @@ describe('MR Tools', () => {
     });
 
     it('should have all 7 tools when client is configured', () => {
-      const tools = createMrTools(mockClient as unknown as GitLabClient);
+      const tools = createMrTools(clientOf(mockClient));
       expect(tools).toHaveLength(7);
       expect(tools.map((t) => t.tool.name)).toEqual([
         'listMrIds',

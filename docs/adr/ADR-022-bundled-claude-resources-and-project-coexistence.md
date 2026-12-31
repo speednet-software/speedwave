@@ -30,7 +30,7 @@ Everything runs inside the hardened container (read-only root, `cap_drop: ALL`, 
 
 Claude Code has five settings scopes, highest precedence first:[^4]
 
-1. **Managed** — `/etc/claude-code/managed-settings.json`, cannot be overridden by anything
+1. **Managed** — `/etc/claude-code/managed-settings.json`, cannot be overridden by anything (the amendment of 2026-12-31 in [ADR-076](ADR-076-mdm-enforceable-otlp-telemetry.md) describes the case where the settings of the claude.ai console rank above it)
 2. **CLI flags**
 3. **Local** — `.claude/settings.local.json`
 4. **Project** — `.claude/settings.json` (team, via git)

@@ -80,6 +80,7 @@ pub(crate) const PROJECT_DATA_ROOTS: &[ProjectDataRoot] = &[
 ];
 
 pub(crate) const MANAGED_SETTINGS_FILE: &str = "managed-settings.json";
+pub(crate) const PROXY_ADDRESS_FILE: &str = "proxy-address.json";
 pub(crate) const MANAGED_CONFIG_VENDOR_DIR: &str = "Speedwave";
 const MANAGED_CONFIG_FILE_STEM: &str = "managed-config";
 /// CLI binary name.
@@ -141,9 +142,8 @@ pub const SPEEDWAVE_EXEC_WRAPPER: &str = "/usr/local/bin/speedwave-exec";
 /// Claude Code env switch that turns off background prefetches, telemetry and update checks.
 pub const CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV: &str =
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
-/// Proxy URL with no listener (closed local port): short-lived Claude Code invocations get it as
-/// `https_proxy`/`HTTPS_PROXY` so a startup OAuth refresh cannot leave the container (ADR-052).
-pub const CLAUDE_OFFLINE_HTTPS_PROXY: &str = "http://127.0.0.1:1";
+pub(crate) const ANTHROPIC_BASE_URL_ENV: &str = "ANTHROPIC_BASE_URL";
+pub(crate) const CLAUDE_OFFLINE_HTTPS_PROXY: &str = "http://127.0.0.1:1";
 
 /// Upper bound for one in-container exec probe (`true`, `claude auth status`): a stalled container
 /// runtime surfaces as an error instead of freezing the caller (measured stalls: ~10 min).
@@ -1046,7 +1046,6 @@ pub(crate) const BUILT_IN_SERVICE_IDS: &[&str] = &[
 
 pub(crate) const RESERVED_ENV_KEYS: &[&str] = &[
     "PORT",
-    "SPW_CREDENTIALS_DIGEST",
     "SPW_PLUGIN_DIGESTS",
     "SPEEDWAVE_VERSION",
     "SPEEDWAVE_BUNDLED_PLUGINS",
@@ -1443,7 +1442,7 @@ mod tests {
 
     #[test]
     fn test_reserved_env_keys_complete_and_uppercase() {
-        assert_eq!(RESERVED_ENV_KEYS.len(), 21);
+        assert_eq!(RESERVED_ENV_KEYS.len(), 20);
         for &k in RESERVED_ENV_KEYS {
             assert_eq!(
                 k,
@@ -1453,7 +1452,6 @@ mod tests {
         }
         for required in [
             "PORT",
-            "SPW_CREDENTIALS_DIGEST",
             "SPW_PLUGIN_DIGESTS",
             "SPEEDWAVE_VERSION",
             "LD_PRELOAD",

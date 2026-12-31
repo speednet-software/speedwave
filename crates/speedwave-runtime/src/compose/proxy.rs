@@ -219,7 +219,7 @@ pub(super) fn collect_proxy_digest(
     hasher.update(content.as_bytes());
     hasher.update(b"\0");
     let salt = store
-        .derive_existing_token(super::workers::DIGEST_PURPOSE, project, "proxy")?
+        .derive_existing_token(super::inputs::DIGEST_PURPOSE, project, "proxy")?
         .map(|token| token.to_string())
         .unwrap_or_default();
     hasher.update(salt.as_bytes());

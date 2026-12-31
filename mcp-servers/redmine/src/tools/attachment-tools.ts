@@ -2,16 +2,15 @@ import {
   Tool,
   ToolDefinition,
   jsonResult,
-  errorResult,
-  notConfiguredMessage,
   WRITE_ANNOTATIONS,
   WORKSPACE_WRITE_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
   META_KEYS,
   MAX_WORKSPACE_FILES,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { RedmineClient } from '../client.js';
-import { withRedmineErrors } from './error-handling.js';
+import { withRedmineErrors, withClient } from './error-handling.js';
 import { resolveAttachmentFiles } from './attachment-files.js';
 import { successResultSchema } from './schema-helpers.js';
 
@@ -135,22 +134,13 @@ const deleteAttachmentTool: Tool = {
 
 /**
  * Attachment tool definitions.
- * @param client - Redmine client instance
+ * @param getClient - Returns the current Redmine client
  */
-export function createAttachmentTools(client: RedmineClient | null): ToolDefinition[] {
-  const unconfigured = async () => errorResult(notConfiguredMessage('Redmine'));
-  if (!client) {
-    return [
-      { tool: addAttachmentTool, handler: unconfigured },
-      { tool: downloadAttachmentTool, handler: unconfigured },
-      { tool: deleteAttachmentTool, handler: unconfigured },
-    ];
-  }
-
+export function createAttachmentTools(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [
     {
       tool: addAttachmentTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { issue_id, file_paths, notes } = params as {
           issue_id: number;
           file_paths: unknown;
@@ -162,26 +152,26 @@ export function createAttachmentTools(client: RedmineClient | null): ToolDefinit
           const result = await client.addAttachments(issue_id, resolved.files, notes);
           return jsonResult(result);
         });
-      },
+      }),
     },
     {
       tool: downloadAttachmentTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { issue_id, attachment_id } = params as { issue_id: number; attachment_id: number };
         return withRedmineErrors({ issue_id, attachment_id }, async () =>
           jsonResult(await client.downloadAttachment(issue_id, attachment_id))
         );
-      },
+      }),
     },
     {
       tool: deleteAttachmentTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { issue_id, attachment_id } = params as { issue_id: number; attachment_id: number };
         return withRedmineErrors({ issue_id, attachment_id }, async () => {
           await client.deleteAttachment(issue_id, attachment_id);
           return jsonResult({ deleted_attachment_id: attachment_id });
         });
-      },
+      }),
     },
   ];
 }

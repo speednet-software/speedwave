@@ -4,6 +4,7 @@ import {
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { withValidation, withClients, failureResult, ToolResult } from './validation.js';
 import type { SlackClients } from '../client.js';
@@ -198,10 +199,10 @@ const deleteScheduledMessageTool: Tool = {
 
 /**
  * Scheduled-message tool definitions.
- * @param clients - Slack client instances.
+ * @param getClient - Returns the Slack client container for one call
  */
-export function createScheduledTools(clients: SlackClients): ToolDefinition[] {
-  const gate = withClients(clients);
+export function createScheduledTools(getClient: GetClient<SlackClients>): ToolDefinition[] {
+  const gate = withClients(getClient);
 
   return [
     {

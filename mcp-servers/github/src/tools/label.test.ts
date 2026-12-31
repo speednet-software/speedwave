@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage, META_KEYS } from '@speedwave/mcp-shared';
 import { createLabelTools } from './label-tools.js';
 import type { GitHubClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   listLabels: Mock;
@@ -35,11 +36,14 @@ describe('label-tools', () => {
   });
 
   it('exposes exactly listLabels and createLabel', () => {
-    expect(createLabelTools(null).map((t) => t.tool.name)).toEqual(['listLabels', 'createLabel']);
+    expect(createLabelTools(unconfiguredClient).map((t) => t.tool.name)).toEqual([
+      'listLabels',
+      'createLabel',
+    ]);
   });
 
   it('eagerly loads listLabels and defers createLabel', () => {
-    const tools = createLabelTools(null);
+    const tools = createLabelTools(unconfiguredClient);
     expect(tools.find((t) => t.tool.name === 'listLabels')!.tool._meta).toEqual({
       [META_KEYS.DEFER_LOADING]: false,
     });
@@ -50,13 +54,13 @@ describe('label-tools', () => {
 
   describe('unconfigured client', () => {
     it('returns not-configured error for listLabels', async () => {
-      const handler = findHandler(createLabelTools(null), 'listLabels');
+      const handler = findHandler(createLabelTools(unconfiguredClient), 'listLabels');
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
       expect(result).toEqual(notConfigured);
     });
 
     it('returns not-configured error for createLabel', async () => {
-      const handler = findHandler(createLabelTools(null), 'createLabel');
+      const handler = findHandler(createLabelTools(unconfiguredClient), 'createLabel');
       const result = await handler({
         owner: 'octocat',
         repo: 'hello-world',
@@ -74,10 +78,7 @@ describe('label-tools', () => {
         { id: 1, name: 'bug', color: 'd73a4a', description: "Something isn't working" },
         { id: 2, name: 'docs', color: '0075ca', description: undefined },
       ]);
-      const handler = findHandler(
-        createLabelTools(client as unknown as GitHubClient),
-        'listLabels'
-      );
+      const handler = findHandler(createLabelTools(clientOf(client)), 'listLabels');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
 
@@ -98,10 +99,7 @@ describe('label-tools', () => {
     it('forwards the limit option', async () => {
       const client = createMockClient();
       client.listLabels.mockResolvedValue([]);
-      const handler = findHandler(
-        createLabelTools(client as unknown as GitHubClient),
-        'listLabels'
-      );
+      const handler = findHandler(createLabelTools(clientOf(client)), 'listLabels');
 
       await handler({ owner: 'octocat', repo: 'hello-world', limit: 10 });
 
@@ -111,10 +109,7 @@ describe('label-tools', () => {
     it('returns an empty list with count 0', async () => {
       const client = createMockClient();
       client.listLabels.mockResolvedValue([]);
-      const handler = findHandler(
-        createLabelTools(client as unknown as GitHubClient),
-        'listLabels'
-      );
+      const handler = findHandler(createLabelTools(clientOf(client)), 'listLabels');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
 
@@ -124,10 +119,7 @@ describe('label-tools', () => {
     it('returns an error result when the client throws', async () => {
       const client = createMockClient();
       client.listLabels.mockRejectedValue(new Error('label list fail'));
-      const handler = findHandler(
-        createLabelTools(client as unknown as GitHubClient),
-        'listLabels'
-      );
+      const handler = findHandler(createLabelTools(clientOf(client)), 'listLabels');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
 
@@ -140,10 +132,7 @@ describe('label-tools', () => {
     it('maps a 404 error via the client formatter', async () => {
       const client = createMockClient();
       client.listLabels.mockRejectedValue({ status: 404 });
-      const handler = findHandler(
-        createLabelTools(client as unknown as GitHubClient),
-        'listLabels'
-      );
+      const handler = findHandler(createLabelTools(clientOf(client)), 'listLabels');
 
       const result = await handler({ owner: 'octocat', repo: 'missing' });
 
@@ -161,10 +150,7 @@ describe('label-tools', () => {
         color: 'FF0000',
         description: undefined,
       });
-      const handler = findHandler(
-        createLabelTools(client as unknown as GitHubClient),
-        'createLabel'
-      );
+      const handler = findHandler(createLabelTools(clientOf(client)), 'createLabel');
 
       const result = await handler({
         owner: 'octocat',
@@ -188,10 +174,7 @@ describe('label-tools', () => {
         color: 'FFA500',
         description: 'Docs',
       });
-      const handler = findHandler(
-        createLabelTools(client as unknown as GitHubClient),
-        'createLabel'
-      );
+      const handler = findHandler(createLabelTools(clientOf(client)), 'createLabel');
 
       await handler({
         owner: 'octocat',
@@ -211,10 +194,7 @@ describe('label-tools', () => {
     it('returns an error result on a 422 validation error', async () => {
       const client = createMockClient();
       client.createLabel.mockRejectedValue({ status: 422, message: 'already_exists' });
-      const handler = findHandler(
-        createLabelTools(client as unknown as GitHubClient),
-        'createLabel'
-      );
+      const handler = findHandler(createLabelTools(clientOf(client)), 'createLabel');
 
       const result = await handler({
         owner: 'octocat',

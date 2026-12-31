@@ -16,6 +16,7 @@ import { META_KEYS, type ToolsCallResult } from '@speedwave/mcp-shared';
 import { createJiraIssueTools } from './jira-issue-tools.js';
 import { schemaKeys } from './jira-test-helpers.js';
 import type { AtlassianClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 const client = {
   jiraProjectKeys: [] as string[],
@@ -26,7 +27,7 @@ const client = {
   uploadAttachment: vi.fn(),
   downloadAttachmentContent: vi.fn(),
 };
-const CLIENT = client as unknown as AtlassianClient;
+const CLIENT = clientOf(client);
 
 const RAW_ISSUE = {
   key: 'PROJ-7',
@@ -72,7 +73,7 @@ const LINK_TYPES = {
   issueLinkTypes: [{ id: '1', name: 'Blocks', inward: 'is blocked by', outward: 'blocks' }],
 };
 
-function defs(c: AtlassianClient | null = CLIENT) {
+function defs(c: GetClient<AtlassianClient> = CLIENT) {
   return createJiraIssueTools(c);
 }
 
@@ -235,29 +236,32 @@ describe('definitions', () => {
 });
 
 describe('declared-parameter guard', () => {
-  describe.each(defs(null).map((d) => [d.tool.name, d] as const))('%s', (_name, def) => {
-    it('rejects an undeclared argument before anything is sent', async () => {
-      for (const d of [def, defs().find((x) => x.tool.name === def.tool.name)!]) {
-        const result = await d.handler({ not_a_declared_param: 1 });
-        expect(result.isError).toBe(true);
-        expect(textOf(result)).toContain(`${def.tool.name} does not accept this parameter`);
-      }
-      for (const m of [client.get, client.post, client.put, client.del]) {
-        expect(m).not.toHaveBeenCalled();
-      }
-    });
+  describe.each(defs(unconfiguredClient).map((d) => [d.tool.name, d] as const))(
+    '%s',
+    (_name, def) => {
+      it('rejects an undeclared argument before anything is sent', async () => {
+        for (const d of [def, defs().find((x) => x.tool.name === def.tool.name)!]) {
+          const result = await d.handler({ not_a_declared_param: 1 });
+          expect(result.isError).toBe(true);
+          expect(textOf(result)).toContain(`${def.tool.name} does not accept this parameter`);
+        }
+        for (const m of [client.get, client.post, client.put, client.del]) {
+          expect(m).not.toHaveBeenCalled();
+        }
+      });
 
-    it('declares every argument its input examples use', async () => {
-      const declared = Object.keys(def.tool.inputSchema.properties);
-      for (const example of def.tool.inputExamples ?? []) {
-        expect(declared, example.description).toEqual(
-          expect.arrayContaining(Object.keys(example.input))
-        );
-        const result = await def.handler(example.input);
-        expect(textOf(result), example.description).toMatch(/not configured/i);
-      }
-    });
-  });
+      it('declares every argument its input examples use', async () => {
+        const declared = Object.keys(def.tool.inputSchema.properties);
+        for (const example of def.tool.inputExamples ?? []) {
+          expect(declared, example.description).toEqual(
+            expect.arrayContaining(Object.keys(example.input))
+          );
+          const result = await def.handler(example.input);
+          expect(textOf(result), example.description).toMatch(/not configured/i);
+        }
+      });
+    }
+  );
 
   it('rejects an old camelCase parameter instead of dropping it', async () => {
     const result = await run('getIssue', { issueIdOrKey: 'PROJ-1' });

@@ -3,6 +3,7 @@ use super::secret_slots::{
     enabled_builtin_workers, enabled_plugin_workers, CLAUDE_SERVICE, HUB_SERVICE, PROXY_SERVICE,
 };
 use super::{llm, oauth_compat, proxy, workers, HostBridgesInfo, IMAGE_PLACEHOLDERS};
+use crate::claude_managed::{proxy_address, ProxyAddress};
 use crate::config::{ResolvedClaudeConfig, ResolvedIntegrationsConfig};
 use crate::plugin::{self, PluginManifest};
 use crate::resources::ContainerResources;
@@ -10,6 +11,8 @@ use crate::{build, bundle};
 use speedwave_secret_store::{SecretName, SecretStore};
 use std::collections::BTreeMap;
 use std::path::Path;
+
+pub(super) const DIGEST_PURPOSE: &str = "digest";
 
 #[derive(Clone, Copy)]
 pub(super) struct Request<'a> {
@@ -39,7 +42,6 @@ pub(super) struct ComposeInputs<'a> {
     pub(super) browser_port: Option<u16>,
     pub(super) oauth_compat_ids: Vec<String>,
     pub(super) plugin_bearers: BTreeMap<String, String>,
-    pub(super) credentials_digests: BTreeMap<String, String>,
     pub(super) values: InputValues,
 }
 
@@ -97,13 +99,6 @@ pub(super) fn collect(request: Request<'_>) -> anyhow::Result<ComposeInputs<'_>>
         workers::collect_plugin_bearers(&store, project, integrations, &plugin_manifests)?;
 
     let worker_services = worker_services(integrations, &plugin_manifests);
-    let credentials_digests = workers::collect_credentials_digests(
-        &store,
-        project,
-        &super::resolve_tokens_dir_in(data_dir, project),
-        &worker_services,
-        &plugin_manifests,
-    )?;
 
     let mut inputs = ComposeInputs {
         request,
@@ -124,7 +119,6 @@ pub(super) fn collect(request: Request<'_>) -> anyhow::Result<ComposeInputs<'_>>
         browser_port,
         oauth_compat_ids,
         plugin_bearers,
-        credentials_digests,
         values: InputValues::default(),
     };
     inputs.values = input_values(&inputs, &store, &worker_services)?;
@@ -133,7 +127,7 @@ pub(super) fn collect(request: Request<'_>) -> anyhow::Result<ComposeInputs<'_>>
 
 pub(super) fn salt(store: &SecretStore, project: &str) -> anyhow::Result<String> {
     Ok(store
-        .derive_existing_token(workers::DIGEST_PURPOSE, project, "fingerprint")?
+        .derive_existing_token(DIGEST_PURPOSE, project, "fingerprint")?
         .map(|token| token.to_string())
         .unwrap_or_default())
 }
@@ -172,6 +166,12 @@ fn input_values(
     shared(fp::CLAUDE_ENV, sorted_pairs(&resolved.env).into_bytes());
     shared(fp::TELEMETRY, vec![u8::from(resolved.telemetry.any_locked)]);
     shared(
+        fp::ORGANIZATION_SETTINGS,
+        vec![u8::from(
+            proxy_address(resolved) == ProxyAddress::ManagedSettings,
+        )],
+    );
+    shared(
         fp::RESOURCES,
         resources(&inputs.claude_resources).into_bytes(),
     );
@@ -204,9 +204,6 @@ fn input_values(
     }
     for service in worker_services {
         values.add_service(service);
-        if let Some(digest) = inputs.credentials_digests.get(service) {
-            values.add_owned(service, fp::CREDENTIALS, digest.as_bytes());
-        }
     }
     add_plugin_inputs(&mut values, inputs);
     Ok(values)

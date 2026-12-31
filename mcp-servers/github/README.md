@@ -58,7 +58,7 @@ github/
 ├── vitest.config.ts        # coverage thresholds (lines 100 / functions 100 / branches 90 / statements 100)
 └── src/
     ├── index.ts            # MCP server bootstrap (auth, tool registration, health check)
-    ├── client.ts           # GitHubClient class — @octokit/rest wrapper + initializeGitHubClient()
+    ├── client.ts           # GitHubClient class — @octokit/rest wrapper + createGitHubClient()
     ├── types.ts            # GitHub API type definitions
     └── tools/              # Tool definitions with handlers (per domain) + validation.ts
 ```
@@ -77,7 +77,7 @@ github_pat_xxxxxxxxxxxxxxxxxxxx              # fine-grained PAT (advanced)
 ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx    # classic PAT (advanced)
 ```
 
-OAuth scopes requested by the Speedwave OAuth App: `repo read:user` (covers private/public repo R/W, issues, pulls, releases, Actions, and `GET /user` for the connection test).
+OAuth scopes requested by the Speedwave OAuth App: `repo read:user` (covers private/public repo R/W, issues, pulls, releases, Actions, and `GET /user` for `getCurrentUser`).
 
 The worker uses github.com (`https://api.github.com`) by default. GitHub Enterprise Server is not supported in v1.
 

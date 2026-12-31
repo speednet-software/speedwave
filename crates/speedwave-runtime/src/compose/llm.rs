@@ -63,7 +63,7 @@ fn ensure_llm_selected(llm: &LlmConfig) -> anyhow::Result<()> {
     }
 }
 
-enum LlmRoute {
+pub(crate) enum LlmRoute {
     NoProvider,
     Proxy,
     Direct,
@@ -71,7 +71,7 @@ enum LlmRoute {
 
 const NO_PROVIDER_MODEL: &str = "none/none";
 
-fn llm_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
+pub(crate) fn llm_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
     if llm.is_unconfigured() {
         Ok(LlmRoute::NoProvider)
     } else {
@@ -91,12 +91,7 @@ fn configured_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
             );
         }
     }
-    let needs_direct = active
-        .is_some_and(|entry| entry.kind == LlmProviderKind::Local && entry.has_custom_headers);
-    if proxied && needs_direct {
-        log::info!("custom headers configured, using the direct (non-proxy) path");
-    }
-    let route = if proxied && active.is_some() && !needs_direct {
+    let route = if proxied && active.is_some() && !custom_headers_skip_proxy(llm) {
         LlmRoute::Proxy
     } else {
         LlmRoute::Direct
@@ -119,6 +114,9 @@ pub(super) fn claude_llm_env_in(
 pub(super) fn claude_llm_plain_env(
     llm: &LlmConfig,
 ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+    if custom_headers_skip_proxy(llm) {
+        log::info!("custom headers configured, using the direct (non-proxy) path");
+    }
     match llm_route(llm)? {
         LlmRoute::NoProvider => Ok(no_provider_llm_env().plain),
         LlmRoute::Proxy => proxy_llm_env(llm).map(|env| env.plain),
@@ -126,10 +124,17 @@ pub(super) fn claude_llm_plain_env(
     }
 }
 
+fn custom_headers_skip_proxy(llm: &LlmConfig) -> bool {
+    llm.proxy_enabled.unwrap_or(true)
+        && llm
+            .active_provider()
+            .is_some_and(|entry| entry.kind == LlmProviderKind::Local && entry.has_custom_headers)
+}
+
 fn no_provider_llm_env() -> ClaudeLlmEnv {
     let mut plain = std::collections::HashMap::from([
         (
-            "ANTHROPIC_BASE_URL".to_string(),
+            consts::ANTHROPIC_BASE_URL_ENV.to_string(),
             super::PROXY_BASE_URL.to_string(),
         ),
         (
@@ -167,7 +172,7 @@ fn proxy_llm_env(llm: &LlmConfig) -> anyhow::Result<ClaudeLlmEnv> {
         LlmProviderKind::AnthropicOauth | LlmProviderKind::AnthropicApiKey => {
             extra_env.extend(crate::defaults::anthropic_default_models_env());
             extra_env.insert(
-                "ANTHROPIC_BASE_URL".to_string(),
+                consts::ANTHROPIC_BASE_URL_ENV.to_string(),
                 super::PROXY_BASE_URL.to_string(),
             );
         }
@@ -182,7 +187,7 @@ fn proxy_llm_env(llm: &LlmConfig) -> anyhow::Result<ClaudeLlmEnv> {
             }
             let routed_model = crate::model_id::wire_model_id(entry.kind, &entry.id, &model);
             extra_env.insert(
-                "ANTHROPIC_BASE_URL".to_string(),
+                consts::ANTHROPIC_BASE_URL_ENV.to_string(),
                 super::PROXY_BASE_URL.to_string(),
             );
             auth_token = Some(NO_KEY_REQUIRED_TOKEN.to_string());
@@ -274,7 +279,7 @@ fn legacy_plain_env(llm: &LlmConfig) -> anyhow::Result<std::collections::HashMap
     })?;
 
     let mut env = std::collections::HashMap::from([
-        ("ANTHROPIC_BASE_URL".to_string(), base_url),
+        (consts::ANTHROPIC_BASE_URL_ENV.to_string(), base_url),
         ("ANTHROPIC_MODEL".to_string(), model.to_string()),
         (
             "ANTHROPIC_CUSTOM_MODEL_OPTION".to_string(),

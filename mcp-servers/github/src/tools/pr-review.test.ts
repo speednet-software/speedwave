@@ -5,6 +5,7 @@ import { notConfiguredMessage, META_KEYS } from '@speedwave/mcp-shared';
 import { createPrReviewTools } from './pr-review-tools.js';
 import { createToolDefinitions } from './index.js';
 import type { GitHubClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   listPrCommits: Mock;
@@ -98,7 +99,7 @@ describe('PR Review Tools', () => {
 
   describe('unconfigured client', () => {
     it('returns 6 tools when client is null', () => {
-      const tools = createPrReviewTools(null);
+      const tools = createPrReviewTools(unconfiguredClient);
       expect(tools).toHaveLength(6);
       expect(tools.map((t) => t.tool.name)).toEqual(ALL_TOOL_NAMES);
     });
@@ -114,7 +115,7 @@ describe('PR Review Tools', () => {
         { owner: 'o', repo: 'r', number: 1, body: 'b', commit_id: 'c', path: 'p', line: 1 },
       ],
     ])('returns error for %s when client is null', async (name, args) => {
-      const tools = createPrReviewTools(null);
+      const tools = createPrReviewTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === name)?.handler;
       expect(handler).toBeDefined();
       expect(await handler!(args)).toEqual(NOT_CONFIGURED);
@@ -123,7 +124,7 @@ describe('PR Review Tools', () => {
 
   describe('tool definitions', () => {
     it('returns 6 tools, all deferLoading: true', () => {
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       expect(tools.map((t) => t.tool.name)).toEqual(ALL_TOOL_NAMES);
       for (const t of tools) {
         expect(t.tool._meta?.[META_KEYS.DEFER_LOADING]).toBe(true);
@@ -131,7 +132,7 @@ describe('PR Review Tools', () => {
     });
 
     it('create* tools are writes, list* tools are read-only', () => {
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       for (const name of ['createPrReview', 'createPrComment', 'createPrReviewComment']) {
         expect(tools.find((t) => t.tool.name === name)?.tool.annotations).toMatchObject({
           readOnlyHint: false,
@@ -158,7 +159,7 @@ describe('PR Review Tools', () => {
       ];
       mockClient.listPrCommits.mockResolvedValue(commits);
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPrCommits')?.handler;
       const result = await handler!({ owner: 'octocat', repo: 'hello-world', number: 42 });
 
@@ -189,7 +190,7 @@ describe('PR Review Tools', () => {
       const commits = [{ sha: 's', commit: { message: 'm' }, html_url: 'u' }];
       mockClient.listPrCommits.mockResolvedValue(commits);
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPrCommits')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 1 });
 
@@ -205,7 +206,7 @@ describe('PR Review Tools', () => {
     it('forwards limit', async () => {
       mockClient.listPrCommits.mockResolvedValue([]);
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPrCommits')?.handler;
       await handler!({ owner: 'o', repo: 'r', number: 1, limit: 5 });
 
@@ -215,7 +216,7 @@ describe('PR Review Tools', () => {
     it('returns error on failure', async () => {
       mockClient.listPrCommits.mockRejectedValue(new Error('Not Found'));
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPrCommits')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 1 });
 
@@ -231,7 +232,7 @@ describe('PR Review Tools', () => {
       ];
       mockClient.listPrReviews.mockResolvedValue(reviews);
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPrReviews')?.handler;
       const result = await handler!({ owner: 'octocat', repo: 'hello-world', number: 42 });
 
@@ -244,7 +245,7 @@ describe('PR Review Tools', () => {
     it('forwards limit and returns empty list', async () => {
       mockClient.listPrReviews.mockResolvedValue([]);
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPrReviews')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 1, limit: 3 });
 
@@ -257,7 +258,7 @@ describe('PR Review Tools', () => {
     it('returns error on failure', async () => {
       mockClient.listPrReviews.mockRejectedValue(new Error('Forbidden'));
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPrReviews')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 1 });
 
@@ -270,7 +271,7 @@ describe('PR Review Tools', () => {
       const review = makeReview();
       mockClient.createPrReview.mockResolvedValue(review);
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createPrReview')?.handler;
       const result = await handler!({
         owner: 'octocat',
@@ -294,7 +295,7 @@ describe('PR Review Tools', () => {
       mockClient.createPrReview.mockResolvedValue(review);
 
       const comments = [{ path: 'src/index.ts', line: 12, body: 'extract this' }];
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createPrReview')?.handler;
       await handler!({
         owner: 'o',
@@ -317,7 +318,7 @@ describe('PR Review Tools', () => {
         makeReview({ state: 'COMMENTED', body: undefined })
       );
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createPrReview')?.handler;
       await handler!({ owner: 'o', repo: 'r', number: 1, event: 'COMMENT' });
 
@@ -327,7 +328,7 @@ describe('PR Review Tools', () => {
     it('returns error on failure', async () => {
       mockClient.createPrReview.mockRejectedValue(new Error('Validation Failed'));
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createPrReview')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 1, event: 'APPROVE' });
 
@@ -340,7 +341,7 @@ describe('PR Review Tools', () => {
       const comments = [makeComment(), makeComment({ id: 2, body: 'thanks' })];
       mockClient.listPrComments.mockResolvedValue(comments);
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPrComments')?.handler;
       const result = await handler!({ owner: 'octocat', repo: 'hello-world', number: 42 });
 
@@ -353,7 +354,7 @@ describe('PR Review Tools', () => {
     it('forwards limit and returns empty list', async () => {
       mockClient.listPrComments.mockResolvedValue([]);
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPrComments')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 1, limit: 20 });
 
@@ -366,7 +367,7 @@ describe('PR Review Tools', () => {
     it('returns error on failure', async () => {
       mockClient.listPrComments.mockRejectedValue(new Error('Not Found'));
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPrComments')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 1 });
 
@@ -377,7 +378,7 @@ describe('PR Review Tools', () => {
       const comments = [makeComment({ id: 9, body: 'on the issue' })];
       mockClient.listPrComments.mockResolvedValue(comments);
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPrComments')?.handler;
       const result = await handler!({ owner: 'octocat', repo: 'hello-world', number: 7 });
 
@@ -388,7 +389,7 @@ describe('PR Review Tools', () => {
     });
 
     it('documents that the number may be an issue number', () => {
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listPrComments')?.tool;
 
       expect(tool?.description).toContain('issue');
@@ -401,7 +402,7 @@ describe('PR Review Tools', () => {
       const comment = makeComment({ body: 'Looks good' });
       mockClient.createPrComment.mockResolvedValue(comment);
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createPrComment')?.handler;
       const result = await handler!({
         owner: 'octocat',
@@ -425,7 +426,7 @@ describe('PR Review Tools', () => {
       const comment = makeComment({ body: '' });
       mockClient.createPrComment.mockResolvedValue(comment);
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createPrComment')?.handler;
       await handler!({ owner: 'o', repo: 'r', number: 1, body: '' });
 
@@ -435,7 +436,7 @@ describe('PR Review Tools', () => {
     it('returns error on failure', async () => {
       mockClient.createPrComment.mockRejectedValue(new Error('Forbidden'));
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createPrComment')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 1, body: 'x' });
 
@@ -446,7 +447,7 @@ describe('PR Review Tools', () => {
       const comment = makeComment({ id: 11, body: 'Reproduced on main' });
       mockClient.createPrComment.mockResolvedValue(comment);
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createPrComment')?.handler;
       const result = await handler!({
         owner: 'octocat',
@@ -467,7 +468,7 @@ describe('PR Review Tools', () => {
     });
 
     it('documents that the number may be an issue number', () => {
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createPrComment')?.tool;
 
       expect(tool?.description).toContain('issue');
@@ -481,7 +482,7 @@ describe('PR Review Tools', () => {
       const reviewComment = makeReviewComment();
       mockClient.createPrReviewComment.mockResolvedValue(reviewComment);
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createPrReviewComment')?.handler;
       const result = await handler!({
         owner: 'octocat',
@@ -507,7 +508,7 @@ describe('PR Review Tools', () => {
     it('forgives a string `line` (schema-driven numeric forgiveness at registration)', async () => {
       mockClient.createPrReviewComment.mockResolvedValue(makeReviewComment());
 
-      const tools = createToolDefinitions(mockClient as unknown as GitHubClient);
+      const tools = createToolDefinitions(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createPrReviewComment')?.handler;
       await handler!({
         owner: 'octocat',
@@ -530,7 +531,7 @@ describe('PR Review Tools', () => {
     it('returns error on failure', async () => {
       mockClient.createPrReviewComment.mockRejectedValue(new Error('Validation Failed'));
 
-      const tools = createPrReviewTools(mockClient as unknown as GitHubClient);
+      const tools = createPrReviewTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createPrReviewComment')?.handler;
       const result = await handler!({
         owner: 'o',

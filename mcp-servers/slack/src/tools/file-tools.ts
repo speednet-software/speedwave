@@ -9,6 +9,7 @@ import {
   WORKSPACE_WRITE_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { withValidation, withClients, failureResult, ToolResult } from './validation.js';
 import {
@@ -240,10 +241,10 @@ export async function handleUploadFile(
 
 /**
  * Tool factory.
- * @param clients - Slack client instances
+ * @param getClient - Returns the Slack client container for one call
  */
-export function createFileTools(clients: SlackClients): ToolDefinition[] {
-  const gate = withClients(clients);
+export function createFileTools(getClient: GetClient<SlackClients>): ToolDefinition[] {
+  const gate = withClients(getClient);
 
   return [
     {

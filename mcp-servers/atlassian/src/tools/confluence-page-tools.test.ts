@@ -17,8 +17,9 @@ vi.mock('../domains/confluence-pages.js', () => ({ createConfluencePagesClient: 
 
 import { createConfluencePageTools } from './confluence-page-tools.js';
 import type { AtlassianClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
-const FAKE_CLIENT = {} as AtlassianClient;
+const FAKE_CLIENT = clientOf({});
 function handlerFor(name: string) {
   const def = createConfluencePageTools(FAKE_CLIENT).find((d) => d.tool.name === name);
   if (!def) throw new Error(`tool ${name} not found`);
@@ -54,7 +55,7 @@ describe('definitions', () => {
 
 describe('unconfigured', () => {
   it('lists all tools but every handler errors', async () => {
-    for (const { handler } of createConfluencePageTools(null))
+    for (const { handler } of createConfluencePageTools(unconfiguredClient))
       expect((await handler({} as never)).isError).toBe(true);
   });
 });

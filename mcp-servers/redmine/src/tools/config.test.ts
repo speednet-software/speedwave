@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage } from '@speedwave/mcp-shared';
 import { createConfigTools } from './config-tools.js';
 import { RedmineClient, RedmineMappings } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   getMappings: Mock;
@@ -28,9 +29,9 @@ describe('Config Tools', () => {
     });
   });
 
-  describe('when client is null', () => {
+  describe('when the credentials are not configured', () => {
     it('should return unconfigured error for get_mappings', async () => {
-      const tools = createConfigTools(null);
+      const tools = createConfigTools(unconfiguredClient);
       const getMappingsTool = tools.find((t) => t.tool.name === 'getMappings');
       expect(getMappingsTool).toBeDefined();
 
@@ -47,7 +48,7 @@ describe('Config Tools', () => {
     });
 
     it('should return unconfigured error for get_config', async () => {
-      const tools = createConfigTools(null);
+      const tools = createConfigTools(unconfiguredClient);
       const getConfigTool = tools.find((t) => t.tool.name === 'getConfig');
       expect(getConfigTool).toBeDefined();
 
@@ -69,7 +70,7 @@ describe('Config Tools', () => {
       const emptyMappings: RedmineMappings = {};
       mockClient.getMappings.mockReturnValue(emptyMappings);
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getMappingsTool = tools.find((t) => t.tool.name === 'getMappings');
 
       const result = await getMappingsTool!.handler({});
@@ -91,7 +92,7 @@ describe('Config Tools', () => {
       };
       mockClient.getMappings.mockReturnValue(statusMappings);
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getMappingsTool = tools.find((t) => t.tool.name === 'getMappings');
 
       const result = await getMappingsTool!.handler({});
@@ -111,7 +112,7 @@ describe('Config Tools', () => {
       };
       mockClient.getMappings.mockReturnValue(priorityMappings);
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getMappingsTool = tools.find((t) => t.tool.name === 'getMappings');
 
       const result = await getMappingsTool!.handler({});
@@ -130,7 +131,7 @@ describe('Config Tools', () => {
       };
       mockClient.getMappings.mockReturnValue(trackerMappings);
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getMappingsTool = tools.find((t) => t.tool.name === 'getMappings');
 
       const result = await getMappingsTool!.handler({});
@@ -153,7 +154,7 @@ describe('Config Tools', () => {
       };
       mockClient.getMappings.mockReturnValue(activityMappings);
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getMappingsTool = tools.find((t) => t.tool.name === 'getMappings');
 
       const result = await getMappingsTool!.handler({});
@@ -191,7 +192,7 @@ describe('Config Tools', () => {
       };
       mockClient.getMappings.mockReturnValue(completeMappings);
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getMappingsTool = tools.find((t) => t.tool.name === 'getMappings');
 
       const result = await getMappingsTool!.handler({});
@@ -209,7 +210,7 @@ describe('Config Tools', () => {
       };
       mockClient.getMappings.mockReturnValue(partialMappings);
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getMappingsTool = tools.find((t) => t.tool.name === 'getMappings');
 
       const result = await getMappingsTool!.handler({});
@@ -224,7 +225,7 @@ describe('Config Tools', () => {
         throw new Error('Failed to load mappings');
       });
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getMappingsTool = tools.find((t) => t.tool.name === 'getMappings');
 
       const result = await getMappingsTool!.handler({});
@@ -243,7 +244,7 @@ describe('Config Tools', () => {
       };
       mockClient.getConfig.mockReturnValue(config);
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getConfigTool = tools.find((t) => t.tool.name === 'getConfig');
 
       const result = await getConfigTool!.handler({});
@@ -261,7 +262,7 @@ describe('Config Tools', () => {
       };
       mockClient.getConfig.mockReturnValue(config);
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getConfigTool = tools.find((t) => t.tool.name === 'getConfig');
 
       const result = await getConfigTool!.handler({});
@@ -279,7 +280,7 @@ describe('Config Tools', () => {
       };
       mockClient.getConfig.mockReturnValue(config);
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getConfigTool = tools.find((t) => t.tool.name === 'getConfig');
 
       const result = await getConfigTool!.handler({});
@@ -297,7 +298,7 @@ describe('Config Tools', () => {
       };
       mockClient.getConfig.mockReturnValue(config);
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getConfigTool = tools.find((t) => t.tool.name === 'getConfig');
 
       const result = await getConfigTool!.handler({});
@@ -315,7 +316,7 @@ describe('Config Tools', () => {
       };
       mockClient.getConfig.mockReturnValue(config);
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getConfigTool = tools.find((t) => t.tool.name === 'getConfig');
 
       const result = await getConfigTool!.handler({});
@@ -336,7 +337,7 @@ describe('Config Tools', () => {
       for (const config of configs) {
         mockClient.getConfig.mockReturnValue(config);
 
-        const tools = createConfigTools(mockClient as unknown as RedmineClient);
+        const tools = createConfigTools(clientOf(mockClient));
         const getConfigTool = tools.find((t) => t.tool.name === 'getConfig');
 
         const result = await getConfigTool!.handler({});
@@ -352,7 +353,7 @@ describe('Config Tools', () => {
         throw new Error('Failed to load config');
       });
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getConfigTool = tools.find((t) => t.tool.name === 'getConfig');
 
       const result = await getConfigTool!.handler({});
@@ -368,7 +369,7 @@ describe('Config Tools', () => {
         throw new Error('Unexpected error occurred');
       });
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getConfigTool = tools.find((t) => t.tool.name === 'getConfig');
 
       const result = await getConfigTool!.handler({});
@@ -387,7 +388,7 @@ describe('Config Tools', () => {
       };
       mockClient.getConfig.mockReturnValue(config);
 
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getConfigTool = tools.find((t) => t.tool.name === 'getConfig');
 
       const result = await getConfigTool!.handler({});
@@ -404,7 +405,7 @@ describe('Config Tools', () => {
 
   describe('getMappings outputSchema', () => {
     it('declares all 8 activity_* keys RedmineMappings defines', () => {
-      const tools = createConfigTools(mockClient as unknown as RedmineClient);
+      const tools = createConfigTools(clientOf(mockClient));
       const getMappingsTool = tools.find((t) => t.tool.name === 'getMappings')!;
       const properties = getMappingsTool.tool.outputSchema!.properties as Record<string, unknown>;
 

@@ -61,6 +61,10 @@ fn discover(config: &Value, args: &[String]) {
         "args": args,
         "marker": std::env::var("SPW_SESSION_DISCOVERY").ok(),
         "base_url": std::env::var("ANTHROPIC_BASE_URL").ok(),
+        "https_proxy": std::env::var("https_proxy").ok(),
+        "HTTPS_PROXY": std::env::var("HTTPS_PROXY").ok(),
+        "no_proxy": std::env::var("no_proxy").ok(),
+        "NO_PROXY": std::env::var("NO_PROXY").ok(),
     });
     writeln!(runs, "{run}").unwrap();
     let plan = &config["discovery"];

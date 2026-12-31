@@ -616,6 +616,17 @@ fn commands_are_listed_before_any_session_and_the_second_list_is_cached() {
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0]["marker"], "1");
     assert_eq!(runs[0]["base_url"], "http://127.0.0.1:1");
+    for (name, value) in [
+        ("https_proxy", "http://127.0.0.1:1"),
+        ("HTTPS_PROXY", "http://127.0.0.1:1"),
+        ("no_proxy", ""),
+        ("NO_PROXY", ""),
+    ] {
+        assert_eq!(
+            runs[0][name], value,
+            "an address from the managed settings must not reach a model either: {name}"
+        );
+    }
     let args: Vec<&str> = runs[0]["args"]
         .as_array()
         .unwrap()

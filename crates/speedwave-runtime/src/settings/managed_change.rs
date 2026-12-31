@@ -306,7 +306,7 @@ mod tests {
     fn a_change_from_the_organization_recreates_its_services_and_a_user_change_elsewhere_waits() {
         let mut fixture = settled("mdm-apply", &["redmine"], Managed::default());
         fixture.organization = read_only_policy();
-        fixture.write_credential("redmine", "host_url", "https://one.example");
+        fixture.rebuild_image(crate::build::IMAGE_MCP_REDMINE);
 
         let (done, handles) = apply_change(&fixture, true);
 
@@ -331,8 +331,8 @@ mod tests {
 
     #[test]
     fn a_change_of_the_user_alone_is_not_applied_by_itself() {
-        let fixture = settled("mdm-user", &["redmine"], read_only_policy());
-        fixture.write_credential("redmine", "host_url", "https://one.example");
+        let mut fixture = settled("mdm-user", &["redmine"], read_only_policy());
+        fixture.rebuild_image(crate::build::IMAGE_MCP_REDMINE);
 
         let (done, handles) = apply_change(&fixture, true);
 
@@ -443,7 +443,7 @@ mod tests {
         assert!(first.is_err());
         assert_eq!(recreated(&handles).len(), 1);
 
-        fixture.write_credential("redmine", "host_url", "https://one.example");
+        fixture.rebuild_image(crate::build::IMAGE_MCP_REDMINE);
         let again = apply_with_runtime(&fixture, &rt, start);
 
         assert!(again.is_err());

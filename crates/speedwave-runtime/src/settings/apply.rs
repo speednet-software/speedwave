@@ -391,9 +391,8 @@ fn render_checked(
             .iter()
             .map(|verified| verified.manifest().clone())
             .collect::<Vec<_>>();
-    let expected_paths = SecurityExpectedPaths::compute(&inputs.dir)
-        .map_err(ApplyError::Prepare)?
-        .with_telemetry_locked(inputs.resolved.telemetry.any_locked);
+    let expected_paths = SecurityExpectedPaths::compute(&inputs.dir, &inputs.resolved)
+        .map_err(ApplyError::Prepare)?;
     let violations = SecurityCheck::run_with_data_dir(
         &rendered.yaml,
         project,
@@ -1001,9 +1000,9 @@ mod tests {
 
     #[test]
     fn a_change_without_claude_recreates_each_changed_service_alone_and_never_runs_a_full_up() {
-        let fixture = settled_stack("apply-alone", &["redmine", "slack"]);
-        fixture.write_credential("redmine", "host_url", "https://one.example");
-        fixture.write_credential("slack", "team_id", "T1");
+        let mut fixture = settled_stack("apply-alone", &["redmine", "slack"]);
+        fixture.rebuild_image(crate::build::IMAGE_MCP_REDMINE);
+        fixture.rebuild_image(crate::build::IMAGE_MCP_SLACK);
         let (rt, handles) = fixture.runtime();
 
         let result = fixture.run(&rt, &Intent::Converge, None, true).unwrap();
@@ -1035,9 +1034,9 @@ mod tests {
 
     #[test]
     fn a_failed_up_keeps_what_started_marks_the_rest_and_rolls_nothing_back() {
-        let fixture = settled_stack("apply-partial", &["redmine", "slack"]);
-        fixture.write_credential("redmine", "host_url", "https://one.example");
-        fixture.write_credential("slack", "team_id", "T1");
+        let mut fixture = settled_stack("apply-partial", &["redmine", "slack"]);
+        fixture.rebuild_image(crate::build::IMAGE_MCP_REDMINE);
+        fixture.rebuild_image(crate::build::IMAGE_MCP_SLACK);
         let (rt, handles) = MockRuntimeBuilder::new()
             .with_data_dir(fixture.data.path())
             .with_image_exists_default(true)
@@ -1121,7 +1120,7 @@ mod tests {
 
     #[test]
     fn a_pending_network_migration_falls_back_to_one_full_start() {
-        let fixture = Fixture::new("apply-migrate", &["redmine", "office"]);
+        let mut fixture = Fixture::new("apply-migrate", &["redmine", "office"]);
         let elsewhere = tempfile::tempdir().unwrap();
         let (setup, _) = MockRuntimeBuilder::new()
             .with_data_dir(elsewhere.path())
@@ -1132,7 +1131,7 @@ mod tests {
             "apply-migrate",
             &compose::egress_less_network_names("apply-migrate")[0],
         );
-        fixture.write_credential("redmine", "host_url", "https://one.example");
+        fixture.rebuild_image(crate::build::IMAGE_MCP_REDMINE);
         let (rt, handles) = MockRuntimeBuilder::new()
             .with_data_dir(fixture.data.path())
             .with_image_exists_default(true)
@@ -1418,15 +1417,23 @@ mod tests {
     #[test]
     fn a_change_the_first_check_missed_is_refused_after_the_render() {
         let fixture = settled_stack("apply-recheck", &["redmine"]);
-        fixture.write_credential("redmine", "host_url", "https://one.example");
+        crate::settings::update_in(fixture.data.path(), "apply-recheck", |settings| {
+            settings.claude.as_mut().unwrap().env =
+                Some([("SW_PROBE".to_string(), "value-one".to_string())].into());
+        })
+        .unwrap();
         let (rt, _) = fixture.runtime();
         fixture.run(&rt, &Intent::Converge, None, true).unwrap();
         let expected = fixture.computed().id;
-        let file = compose::resolve_tokens_dir_in(fixture.data.path(), "apply-recheck")
-            .join("redmine")
-            .join("host_url");
+        let file = crate::settings::io::project_path(fixture.data.path(), "apply-recheck").unwrap();
         let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
-        std::fs::write(&file, "https://two.example").unwrap();
+        std::fs::write(
+            &file,
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .replace("value-one", "value-two"),
+        )
+        .unwrap();
         std::fs::File::options()
             .write(true)
             .open(&file)
@@ -1470,7 +1477,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("Containerfile"), "FROM scratch").unwrap();
-        super::super::update_in(fixture.data.path(), &fixture.project, |settings| {
+        crate::settings::update_in(fixture.data.path(), &fixture.project, |settings| {
             let mut integrations = settings.integrations.take().unwrap_or_default();
             integrations.set_plugin_enabled("example-plugin", true);
             settings.integrations = Some(integrations);
@@ -1656,11 +1663,11 @@ mod tests {
 
     #[test]
     fn a_selected_claude_up_records_the_user_changes_the_plain_up_recreated_with_it() {
-        let fixture = Fixture::new("apply-claude-up", &["redmine"]);
+        let mut fixture = Fixture::new("apply-claude-up", &["redmine"]);
         let (rt, handles) = fixture.runtime();
         fixture.run(&rt, &Intent::Converge, None, true).unwrap();
         fixture.enable(&["redmine", "slack"]);
-        fixture.write_credential("redmine", "host_url", "https://one.example");
+        fixture.rebuild_image(crate::build::IMAGE_MCP_REDMINE);
 
         let result = fixture
             .run(
@@ -1687,11 +1694,11 @@ mod tests {
     #[test]
     fn a_plain_up_records_every_pending_service_also_one_whose_definition_an_earlier_single_up_saved(
     ) {
-        let fixture = Fixture::new("apply-earlier-save", &["redmine"]);
+        let mut fixture = Fixture::new("apply-earlier-save", &["redmine"]);
         let (rt, handles) = fixture.runtime();
         fixture.run(&rt, &Intent::Converge, None, true).unwrap();
         fixture.enable(&["redmine", "slack"]);
-        fixture.write_credential("redmine", "host_url", "https://one.example");
+        fixture.rebuild_image(crate::build::IMAGE_MCP_REDMINE);
         fixture
             .run(
                 &rt,
@@ -1722,7 +1729,7 @@ mod tests {
 
     #[test]
     fn the_legacy_network_fallback_records_every_pending_service() {
-        let fixture = Fixture::new("apply-legacy-all", &["redmine", "office"]);
+        let mut fixture = Fixture::new("apply-legacy-all", &["redmine", "office"]);
         let elsewhere = tempfile::tempdir().unwrap();
         let (setup, _) = MockRuntimeBuilder::new()
             .with_data_dir(elsewhere.path())
@@ -1734,7 +1741,7 @@ mod tests {
             &compose::egress_less_network_names("apply-legacy-all")[0],
         );
         fixture.enable(&["redmine", "office", "slack"]);
-        fixture.write_credential("redmine", "host_url", "https://one.example");
+        fixture.rebuild_image(crate::build::IMAGE_MCP_REDMINE);
         let (rt, _) = MockRuntimeBuilder::new()
             .with_data_dir(fixture.data.path())
             .with_image_exists_default(true)

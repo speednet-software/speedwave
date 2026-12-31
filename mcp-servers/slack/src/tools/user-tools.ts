@@ -2,7 +2,13 @@
  * User Tools - Tools for Slack user operations
  */
 
-import { Tool, ToolDefinition, READ_ONLY_ANNOTATIONS, META_KEYS } from '@speedwave/mcp-shared';
+import {
+  Tool,
+  ToolDefinition,
+  READ_ONLY_ANNOTATIONS,
+  META_KEYS,
+  type GetClient,
+} from '@speedwave/mcp-shared';
 import { withValidation, withClients, failureResult, ToolResult } from './validation.js';
 import { SlackClients, getUsers, getCurrentUser } from '../client.js';
 import { searchUsers } from '../user-directory.js';
@@ -191,11 +197,10 @@ export async function handleGetCurrentUser(
 
 /**
  * Tool factory.
- * @param clients - Slack client instances (always non-null; checks
- *   `_tokensStatus === 'missing'` to surface the configuration error).
+ * @param getClient - Returns the Slack client container for one call
  */
-export function createUserTools(clients: SlackClients): ToolDefinition[] {
-  const gate = withClients(clients);
+export function createUserTools(getClient: GetClient<SlackClients>): ToolDefinition[] {
+  const gate = withClients(getClient);
 
   return [
     { tool: getUsersTool, handler: withValidation<GetUsersParams>(gate(handleGetUsers)) },

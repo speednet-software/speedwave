@@ -3,6 +3,7 @@ import { META_KEYS, type ToolsCallResult } from '@speedwave/mcp-shared';
 import { createJiraAgileTools } from './jira-agile-tools.js';
 import { declaredFields } from './jira-test-helpers.js';
 import type { AtlassianClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 const client = {
   get: vi.fn(),
@@ -13,7 +14,7 @@ const client = {
   confluenceSpaceKeys: [] as string[],
 };
 
-const asClient = () => client as unknown as AtlassianClient;
+const asClient = () => clientOf(client);
 
 function handlerFor(name: string) {
   const def = createJiraAgileTools(asClient()).find((d) => d.tool.name === name);
@@ -104,7 +105,7 @@ describe('definitions', () => {
 
 describe('unconfigured', () => {
   it('lists all tools but every handler errors', async () => {
-    for (const { tool, handler } of createJiraAgileTools(null)) {
+    for (const { tool, handler } of createJiraAgileTools(unconfiguredClient)) {
       const result = await handler(tool.inputExamples![0].input);
       expect(result.isError, tool.name).toBe(true);
       expect(textOf(result), tool.name).toContain('not configured');
@@ -112,7 +113,7 @@ describe('unconfigured', () => {
   });
 
   it('rejects an undeclared parameter before reporting the missing configuration', async () => {
-    const result = await createJiraAgileTools(null)[1].handler({ boardId: 1 });
+    const result = await createJiraAgileTools(unconfiguredClient)[1].handler({ boardId: 1 });
     expect(textOf(result)).toContain('getBoard does not accept this parameter');
   });
 });

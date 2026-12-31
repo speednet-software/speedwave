@@ -89,6 +89,7 @@ describe('UsageViewComponent', () => {
 
     await choose(fixture, 'resql');
 
+    expect(el(fixture).querySelector('select[data-project="resql"]')).not.toBeNull();
     expect(el(fixture).querySelectorAll('app-llm-usage')).toHaveLength(1);
     expect(el(fixture).querySelector('[data-testid="usage-project-heading"]')).toBeNull();
   });
