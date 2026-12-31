@@ -669,6 +669,8 @@ export class ChatSessionStore {
    */
   chooseSelection(selection: ChatSelection): void {
     this._selection.set(selection);
+    this._tabModel.set(selection.model ?? DEFAULT_ALIAS);
+    this._pickedModel.set('');
   }
 
   /** Reads the pair of this tab. */

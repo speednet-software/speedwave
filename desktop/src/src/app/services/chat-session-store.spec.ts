@@ -656,6 +656,42 @@ describe('ChatSessionStore', () => {
       expect(store.launchModel()).toBe('claude-haiku-5');
     });
 
+    it('starts on the model of a pair picked from another configuration, over the earlier tab model', async () => {
+      const spy = vi.spyOn(mockTauri, 'invoke');
+      mockTauri.invokeHandler = handlerWithPin(() => null);
+      setTabModel('claude-haiku-5');
+      const selection = { harness: 'claude-code', model: 'qwen', configuration_id: 'local' };
+
+      store.chooseSelection(selection);
+      await store.init();
+      await settle();
+
+      expect(spy).toHaveBeenCalledWith('start_chat', {
+        project: 'test',
+        tabId: 'test-tab-id',
+        model: 'qwen',
+        selection,
+      });
+    });
+
+    it('starts on the account default when the picked pair names no model', async () => {
+      const spy = vi.spyOn(mockTauri, 'invoke');
+      mockTauri.invokeHandler = handlerWithPin(() => null);
+      setTabModel('claude-haiku-5');
+      const selection = { harness: 'claude-code', model: null, configuration_id: 'anthropic-2' };
+
+      store.chooseSelection(selection);
+      await store.init();
+      await settle();
+
+      expect(spy).toHaveBeenCalledWith('start_chat', {
+        project: 'test',
+        tabId: 'test-tab-id',
+        model: 'default',
+        selection,
+      });
+    });
+
     it('records the account default when the project has no pin', async () => {
       mockTauri.invokeHandler = handlerWithPin(() => null);
 
