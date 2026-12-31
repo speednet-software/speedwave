@@ -19,6 +19,7 @@ use super::types::{OpenError, OperationError, OperationFailure, SessionError, Se
 
 use crate::config::LlmProviderKind;
 
+use crate::llm_selection::LaunchSelection;
 use crate::log_file;
 
 use serde_json::Value;
@@ -79,6 +80,8 @@ pub struct SessionRequest {
     pub project: String,
     /// Model chosen for this tab, over the project's pin.
     pub model_override: Option<String>,
+    /// The harness, model and configuration the session starts from; none starts from the project's default.
+    pub selection: Option<LaunchSelection>,
     /// Conversation to resume.
     pub resume: Option<Resume>,
     /// Totals of the conversation to resume, read from its transcript.

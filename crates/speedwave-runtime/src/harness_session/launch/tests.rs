@@ -6,6 +6,7 @@
 use super::super::session::{InstanceSlot, Resume, SessionRequest};
 use super::*;
 use crate::config::LlmProviderKind;
+use crate::llm_selection::LaunchSelection;
 
 fn provider(kind: LlmProviderKind) -> Provider {
     Provider {
@@ -34,6 +35,7 @@ fn request() -> SessionRequest {
     SessionRequest {
         project: "acme".to_string(),
         model_override: None,
+        selection: None,
         resume: None,
         resume_snapshot: None,
         launch_args: Vec::new(),
@@ -160,4 +162,63 @@ fn a_message_id_to_resume_from_is_a_short_word_of_letters_digits_dash_and_unders
         assert!(validate_message_id(refused).is_err(), "{refused:?}");
     }
     assert!(validate_message_id(&"a".repeat(129)).is_err());
+}
+
+fn selection(harness: &str, model: Option<&str>, configuration: &str) -> LaunchSelection {
+    LaunchSelection {
+        harness: harness.to_string(),
+        model: model.map(str::to_string),
+        configuration_id: configuration.to_string(),
+    }
+}
+
+#[test]
+fn the_migrated_default_pair_starts_exactly_as_a_request_without_a_selection() {
+    let mut selecting = request();
+    selecting.selection = Some(selection("claude-code", None, "anthropic"));
+
+    let with = start_of(assemble(&selecting, inputs()).expect("a plan"));
+    let without = start_of(assemble(&request(), inputs()).expect("a plan"));
+
+    assert_eq!(with, without);
+}
+
+#[test]
+fn a_selected_model_launches_the_session_unless_the_tab_chose_another() {
+    let mut selecting = request();
+    selecting.selection = Some(selection("claude-code", Some("sonnet"), "anthropic"));
+    assert_eq!(
+        start_of(assemble(&selecting, inputs()).expect("a plan"))["model"],
+        "sonnet"
+    );
+
+    selecting.model_override = Some("haiku".to_string());
+    assert_eq!(
+        start_of(assemble(&selecting, inputs()).expect("a plan"))["model"],
+        "haiku"
+    );
+}
+
+#[test]
+fn a_selection_of_another_harness_is_refused() {
+    let mut selecting = request();
+    selecting.selection = Some(selection("codex", None, "chatgpt"));
+
+    let Err(error) = assemble(&selecting, inputs()) else {
+        panic!("refused");
+    };
+
+    assert!(error.to_string().contains("cannot start sessions yet"));
+}
+
+#[test]
+fn a_selection_of_a_configuration_the_project_has_not_applied_is_refused() {
+    let mut selecting = request();
+    selecting.selection = Some(selection("claude-code", None, "openrouter"));
+
+    let Err(error) = assemble(&selecting, inputs()) else {
+        panic!("refused");
+    };
+
+    assert!(error.to_string().contains("apply"));
 }

@@ -184,6 +184,7 @@ impl ChatSession {
         let request = SessionRequest {
             project: self.project_name.clone(),
             model_override: model_override.map(str::to_string),
+            selection: None,
             resume: resume_session_id.map(|id| Resume {
                 session_id: id.to_string(),
                 at_message: resume_at_uuid.map(str::to_string),

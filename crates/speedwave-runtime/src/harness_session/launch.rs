@@ -3,12 +3,15 @@ use super::OpenError;
 use crate::config::{self, LlmProviderKind};
 use crate::defaults::{DEFAULT_FLAGS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS};
 use crate::harness::claude_code;
+use crate::llm_selection::LaunchSelection;
 use speedwave_claude_code_adapter::CONTAINER_PROJECT_DIR;
 use speedwave_harness_protocol::{CoreMessage, ResumeSnapshot};
 
 const MAX_MESSAGE_ID_LEN: usize = 128;
 
 const COMPOSE_MODEL_ENV: &str = "ANTHROPIC_MODEL";
+
+const CLAUDE_CODE_SLUG: &str = "claude-code";
 
 pub(super) struct Provider {
     pub(super) kind: LlmProviderKind,
@@ -79,17 +82,18 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
             validate_message_id(message).map_err(refused)?;
         }
     }
+    if let Some(selection) = &request.selection {
+        check_selection(selection, &inputs.provider).map_err(refused)?;
+    }
+    let model_override = request.model_override.as_deref().or(request
+        .selection
+        .as_ref()
+        .and_then(|selection| selection.model.as_deref()));
     let is_anthropic = inputs.provider.kind.is_anthropic();
     let model = if is_anthropic {
-        Some(
-            launch_model_id(
-                inputs.model_pin.as_deref(),
-                request.model_override.as_deref(),
-            )
-            .map_err(refused)?,
-        )
+        Some(launch_model_id(inputs.model_pin.as_deref(), model_override).map_err(refused)?)
     } else {
-        if let Some(model) = &request.model_override {
+        if let Some(model) = model_override {
             log::info!(
                 "ignoring the tab model override {model}: the active provider is not Anthropic"
             );
@@ -136,6 +140,22 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
         provider: inputs.provider,
         spawn_impose,
     })
+}
+
+fn check_selection(selection: &LaunchSelection, provider: &Provider) -> Result<(), String> {
+    if selection.harness != CLAUDE_CODE_SLUG {
+        return Err(format!(
+            "the harness '{}' cannot start sessions yet",
+            selection.harness
+        ));
+    }
+    if selection.configuration_id != provider.entry_id {
+        return Err(format!(
+            "the configuration '{}' is not the one applied to the project; apply the change first",
+            selection.configuration_id
+        ));
+    }
+    Ok(())
 }
 
 fn without_default_flags(flags: Vec<String>) -> Vec<String> {
