@@ -12,6 +12,7 @@ import { ProjectStateService } from '../services/project-state.service';
       <select
         class="mono rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-2 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-3)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
         data-testid="project-filter"
+        [attr.data-project]="selected()"
         aria-label="Filter by project"
         (change)="onChange($event)"
       >
