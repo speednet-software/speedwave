@@ -182,7 +182,12 @@ impl Pairs {
     /// Whether the project can start `pair`. A pair without a model matches any model of its
     /// harness and configuration.
     pub fn contains(&self, pair: &DefaultPair) -> bool {
-        self.pairs.iter().any(|candidate| {
+        self.matching(pair).is_some()
+    }
+
+    /// The first pair `pair` names, with the configuration name the person sees.
+    pub fn matching(&self, pair: &DefaultPair) -> Option<&Pair> {
+        self.pairs.iter().find(|candidate| {
             candidate.harness == pair.harness
                 && candidate.configuration_id == pair.configuration_id
                 && (pair.model.is_none() || candidate.model == pair.model)
@@ -586,6 +591,25 @@ mod tests {
         assert!(!found.contains(&pair("claude-code", Some("gpt-5.5"), "anthropic")));
         assert!(!found.contains(&pair("claude-code", None, "chatgpt")));
         assert!(!found.contains(&pair("codex", None, "chatgpt")));
+    }
+
+    #[test]
+    fn a_default_names_the_pair_with_the_configuration_name() {
+        let found = pairs(true);
+        let default = DefaultPair {
+            harness: "codex".to_string(),
+            model: Some("gpt-5.5".to_string()),
+            configuration_id: "chatgpt".to_string(),
+        };
+        let unlisted = DefaultPair {
+            model: Some("nothing".to_string()),
+            ..default.clone()
+        };
+
+        let named = found.matching(&default).map(|pair| pair.configuration_name.clone());
+
+        assert_eq!(named, Some("ChatGPT subscription".to_string()));
+        assert_eq!(found.matching(&unlisted), None);
     }
 
     #[test]
