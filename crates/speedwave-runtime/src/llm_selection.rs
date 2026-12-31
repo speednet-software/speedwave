@@ -296,15 +296,13 @@ impl<'a> Project<'a> {
             model: named.filter(|model| model != DEFAULT_MODEL_ALIAS || pairs.can_run(&asked.pair)),
             ..asked.pair.clone()
         };
-        if pairs.can_run(&candidate) {
-            self.pair_to_run(&pairs, Some(candidate.clone()))
-                .map(|pair| ConversationPair {
-                    pair: pair.unwrap_or(candidate),
-                    ..asked.clone()
-                })
-        } else {
-            Err(SelectionError::NotAvailable)
-        }
+        self.pair_to_run(&pairs, Some(candidate))?
+            .filter(|pair| pairs.can_run(pair))
+            .map(|pair| ConversationPair {
+                pair,
+                context_tokens: asked.context_tokens,
+            })
+            .ok_or(SelectionError::NotAvailable)
     }
 
     fn tab_start(&self, asked: Option<&ConversationPair>) -> Result<TabStart, SelectionError> {
@@ -1213,6 +1211,10 @@ mod tests {
                 expected
             );
             assert_eq!(refusal(project.tab_start(None)), expected);
+            assert_eq!(
+                refusal(project.tab_start(Some(&pair(Some(model), configuration).into()))),
+                expected
+            );
             let choices = project.harness_choices().unwrap();
             assert!(choices[0].models.iter().all(|m| {
                 m.unavailable
