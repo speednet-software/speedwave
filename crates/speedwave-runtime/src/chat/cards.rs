@@ -89,16 +89,21 @@ pub(crate) fn set_active_card(open: &mut OpenCards, tab_id: &str) -> Result<bool
 }
 
 pub(crate) fn reorder_cards(open: &mut OpenCards, order: &[String]) -> Result<bool, String> {
-    if order.len() > open.cards.len() {
-        return Err(MSG_TOO_MANY_CARD_IDS.to_string());
-    }
-    for (at, id) in order.iter().enumerate() {
-        if !open.cards.iter().any(|card| card.card_id == *id) {
-            return Err(MSG_UNKNOWN_CARD.to_string());
-        }
-        if order[..at].contains(id) {
-            return Err(MSG_REPEATED_CARD_ID.to_string());
-        }
+    let rejected = if order.len() > open.cards.len() {
+        Some(MSG_TOO_MANY_CARD_IDS)
+    } else {
+        order.iter().enumerate().find_map(|(at, id)| {
+            if !open.cards.iter().any(|card| card.card_id == *id) {
+                Some(MSG_UNKNOWN_CARD)
+            } else if order[..at].contains(id) {
+                Some(MSG_REPEATED_CARD_ID)
+            } else {
+                None
+            }
+        })
+    };
+    if let Some(message) = rejected {
+        return Err(message.to_string());
     }
     let rank = |card: &OpenCard| {
         order

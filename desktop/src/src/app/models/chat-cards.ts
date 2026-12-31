@@ -44,7 +44,7 @@ export interface ChatSnapshot {
   tabs: TabSnapshot[];
 }
 
-/** The number the backend gives an event of a card; old payloads carry none. */
+/** The number the backend gives an event of a card, if any. */
 export interface EventNumber {
   seq?: number;
 }
