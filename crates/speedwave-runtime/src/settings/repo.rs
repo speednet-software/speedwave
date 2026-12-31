@@ -55,7 +55,9 @@ fn restrict(raw: &Value) -> Value {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect::<Map<String, Value>>()
         });
-    let model = raw.pointer("/claude/llm/model");
+    let model = raw
+        .pointer("/claude/llm/model")
+        .filter(|model| !names_no_model(model));
     let mut integrations = raw
         .get("integrations")
         .map_or(Value::Null, enabled_flags_only);
@@ -66,6 +68,17 @@ fn restrict(raw: &Value) -> Value {
         "claude": { "env": env, "llm": { "model": model } },
         "integrations": integrations,
     })
+}
+
+fn names_no_model(suggested: &Value) -> bool {
+    let refused = suggested
+        .as_str()
+        .map(str::trim)
+        .is_some_and(|model| !model.is_empty() && !speedwave_llm_config::is_valid_model(model));
+    if refused {
+        log::warn!("ignoring claude.llm.model of {REPO_FILE}: it is not a model id");
+    }
+    refused
 }
 
 fn repo_env_key_is_denied(key: &str) -> bool {
@@ -189,6 +202,23 @@ mod tests {
             layer.pointer("/integrations/plugins/jira/enabled"),
             Some(&json!(true))
         );
+    }
+
+    #[test]
+    fn a_model_of_the_repo_that_is_no_model_id_is_dropped_and_the_rest_stays() {
+        for model in ["x$(id)", "a b", "`id`", "-x", "a;b", "a\\nb"] {
+            let layer = layer_of(&format!(
+                r#"{{"claude": {{"env": {{"KEEP": "1"}}, "llm": {{"model": "{model}"}}}}}}"#
+            ))
+            .unwrap();
+
+            assert_eq!(
+                layer.pointer("/claude/llm/model"),
+                Some(&Value::Null),
+                "{model}"
+            );
+            assert_eq!(layer.pointer("/claude/env/KEEP"), Some(&json!("1")));
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use super::llm::{self, ClaudeLlmEnv, LlmRoute};
 use crate::config::{LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind};
 use crate::model_id::wire_model_id;
-use speedwave_llm_config::ConversationPair;
+use speedwave_llm_config::{is_valid_model, ConversationPair};
 
 const AUTH_TOKEN_ENV: &str = "ANTHROPIC_AUTH_TOKEN";
 
@@ -28,6 +28,7 @@ pub(crate) enum SwitchRefusal {
     DefaultBypassesProxy(String),
     CustomHeaders(String),
     AnthropicRoute(String),
+    InvalidModel(String),
     Unusable(String),
 }
 
@@ -55,6 +56,10 @@ impl std::fmt::Display for SwitchRefusal {
             Self::AnthropicRoute(id) => write!(
                 f,
                 "an Anthropic subscription and an Anthropic API key share one proxy route, which the project renders for its default configuration, so a session starts on '{id}' only while it is the default configuration"
+            ),
+            Self::InvalidModel(id) => write!(
+                f,
+                "the model stored in the configuration '{id}' is not a model id, so no session starts on it; choose another model in the configuration"
             ),
             Self::Unusable(reason) => f.write_str(reason),
         }
@@ -154,6 +159,8 @@ fn refusal_of(applied: &LlmConfig, target: &LlmProviderEntry) -> Option<SwitchRe
         Some(SwitchRefusal::CustomHeaders(target.id.clone()))
     } else if target.kind.is_anthropic() && target.kind != llm::anthropic_route_kind(applied) {
         Some(SwitchRefusal::AnthropicRoute(target.id.clone()))
+    } else if routed_model(target).is_some_and(|model| !is_valid_model(&model)) {
+        Some(SwitchRefusal::InvalidModel(target.id.clone()))
     } else {
         None
     }
@@ -577,6 +584,17 @@ mod tests {
             SwitchRefusal::NoDefault.to_string(),
             "the project has no default configuration, so no session starts on a chosen one"
         );
+    }
+
+    #[test]
+    fn a_stored_model_that_is_no_model_id_never_reaches_the_arguments_of_a_session() {
+        let mut applied = project("anthropic");
+        applied.providers[1].model = Some("vendor/$(id)".into());
+
+        let refusal = session_switch(&applied, &conversation("openrouter", None)).unwrap_err();
+
+        assert_eq!(refusal, SwitchRefusal::InvalidModel("openrouter".into()));
+        assert!(!refusal.to_string().contains("$("), "{refusal}");
     }
 
     #[test]

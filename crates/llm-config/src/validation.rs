@@ -4,6 +4,8 @@ use std::collections::HashSet;
 
 const NAME_MAX_CHARS: usize = 64;
 
+const MODEL_PUNCTUATION: &str = "._:/@+-~[],=";
+
 #[derive(Clone, Copy)]
 struct Rules {
     one_entry_per_kind: bool,
@@ -26,7 +28,7 @@ pub enum ValidationError {
     DuplicateKind(Kind),
     /// A name is empty, too long, padded or holds a control character.
     InvalidName(String),
-    /// A model starts with `-` or holds a control character.
+    /// A model is no word a provider can name a model with.
     InvalidModel(String),
     /// A context window is zero.
     ZeroContextTokens(String),
@@ -122,8 +124,13 @@ fn check<'a>(
     }
 }
 
-pub(crate) fn is_valid_model(model: &str) -> bool {
-    !model.trim().is_empty() && !model.starts_with('-') && !model.chars().any(char::is_control)
+/// Whether `model` is one word a provider can name a model with.
+pub fn is_valid_model(model: &str) -> bool {
+    !model.is_empty() && !model.starts_with('-') && model.chars().all(is_model_character)
+}
+
+fn is_model_character(character: char) -> bool {
+    character.is_alphanumeric() || MODEL_PUNCTUATION.contains(character)
 }
 
 fn is_valid_name(name: &str) -> bool {
@@ -234,11 +241,31 @@ mod tests {
     }
 
     #[test]
-    fn a_model_with_a_dash_inside_or_none_passes() {
-        let mut entry = config("one", Kind::OpenRouter);
-        entry.model = Some("vendor/model-1".to_string());
+    fn a_model_a_shell_would_read_as_more_than_a_word_is_refused() {
+        for character in "'\"`$;&|<>()\\*?!#%^{} \u{a0}".chars() {
+            let model = format!("vendor/a{character}b");
 
-        assert_eq!(validate(&[entry]), Ok(()));
+            assert!(!is_valid_model(&model), "{model:?}");
+        }
+    }
+
+    #[test]
+    fn the_ids_providers_use_and_no_model_pass() {
+        for model in [
+            "vendor/model-1",
+            "anthropic/claude-sonnet-5:free",
+            "~vendor/latest",
+            "qwen3@q4_k_m",
+            "claude-opus-4-8[1m]",
+            "Qwen2.5-Coder-32B-Instruct.gguf",
+            "a+b,c",
+            "modèle",
+        ] {
+            let mut entry = config("one", Kind::OpenRouter);
+            entry.model = Some(model.to_string());
+
+            assert_eq!(validate(&[entry]), Ok(()), "{model:?}");
+        }
         assert_eq!(validate(&[config("two", Kind::OpenRouter)]), Ok(()));
     }
 

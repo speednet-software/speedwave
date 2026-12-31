@@ -617,6 +617,29 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_model_that_is_no_model_id_keeps_the_project_readable_and_starts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        settings::migrate_project_file(dir.path(), "acme", |file| {
+            file["llm"]["configurations"][1]["model"] = "vendor/$(id)".into();
+            true
+        })
+        .unwrap();
+
+        let choices = harness_choices_in(dir.path(), "acme").unwrap();
+
+        let stored = choices[0]
+            .models
+            .iter()
+            .find(|choice| choice.configuration_id == "openrouter")
+            .unwrap();
+        assert!(stored
+            .unavailable
+            .as_ref()
+            .is_some_and(|why| why.reason.contains("is not a model id")));
+    }
+
+    #[test]
     fn a_project_without_configurations_lists_nothing() {
         let dir = tempfile::tempdir().unwrap();
         registered_project(dir.path());
