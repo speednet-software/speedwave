@@ -74,11 +74,8 @@ fn store_effort_pin(project_name: &str, level: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) fn get_model_hint(project_id: String) -> Result<Option<String>, String> {
-    let project_name = resolve_project_name(&project_id)?;
-    Ok(speedwave_runtime::api::llm_selection::saved_model(
-        &project_name,
-    ))
+pub(crate) fn list_effort_levels() -> &'static [&'static str] {
+    speedwave_runtime::api::defaults::EFFORT_LEVELS
 }
 
 #[cfg(test)]
@@ -113,12 +110,6 @@ mod tests {
     #[test]
     fn set_effort_pin_rejects_invalid_project() {
         let res = set_effort_pin(String::new(), "low".to_string());
-        assert!(res.is_err());
-    }
-
-    #[test]
-    fn get_model_hint_rejects_invalid_project() {
-        let res = get_model_hint(String::new());
         assert!(res.is_err());
     }
 

@@ -59,7 +59,7 @@ describe('ChatComponent', () => {
           return undefined;
         case 'send_message':
           return undefined;
-        case 'get_active_provider_summary':
+        case 'list_effort_levels':
           return { provider_id: 'anthropic', kind: 'anthropic_oauth', model: '', base_url: null };
         default:
           return undefined;
@@ -2799,7 +2799,7 @@ describe('ChatComponent', () => {
         model: 'opus',
         configuration_id: 'anthropic',
         context_tokens: null,
-        of_session: true,
+        state: 'running',
         configuration: anthropic,
       };
       calls = [];

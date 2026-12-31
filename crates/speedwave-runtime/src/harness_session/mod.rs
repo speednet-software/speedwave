@@ -16,7 +16,7 @@ pub use events::{StreamEvent, ToolInput};
 pub use launch::{check_start, validate_message_id, validate_session_id, CheckedStart};
 pub use listing::{invalidate_commands, list_commands_without_session};
 pub use picker::{AccountInfo, ModelRow, SessionInfo};
-pub use session::{open, HarnessSession, InstanceSlot, Resume, SessionLog, SessionRequest};
+pub use session::{open, HarnessSession, InstanceSlot, SessionLog, SessionRequest};
 pub use shared::PendingTitle;
 pub use speedwave_harness_protocol::{
     HistoryBlock, HistoryMessage, HistoryRole, NormalizedToolInput, ResumeSnapshot, SubagentCall,
@@ -24,7 +24,7 @@ pub use speedwave_harness_protocol::{
     MAX_MODEL_LEN,
 };
 pub use types::{
-    OpenError, OperationError, OperationFailure, SessionEnd, SessionError, SessionEvent,
+    OpenError, OperationError, OperationFailure, RunningOn, SessionEnd, SessionError, SessionEvent,
     SessionEvents,
 };
 

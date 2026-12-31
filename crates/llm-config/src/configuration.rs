@@ -71,20 +71,64 @@ pub struct DefaultPair {
 /// The pair one conversation runs on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationPair {
-    /// The pair.
-    #[serde(flatten)]
-    pub pair: DefaultPair,
-    /// Context window of the model.
+    harness: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_tokens: Option<u32>,
+    model: Option<String>,
+    configuration_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_tokens: Option<u32>,
+}
+
+/// The pair of a conversation that starts on the default pair.
+pub fn conversation_on(pair: DefaultPair) -> ConversationPair {
+    ConversationPair {
+        harness: pair.harness,
+        model: pair.model,
+        configuration_id: pair.configuration_id,
+        context_tokens: None,
+    }
 }
 
 impl ConversationPair {
+    /// Slug of the harness plugin.
+    pub fn harness(&self) -> &str {
+        &self.harness
+    }
+
+    /// The model.
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
+    /// The configuration the harness runs on.
+    pub fn configuration_id(&self) -> &str {
+        &self.configuration_id
+    }
+
+    /// Context window of the model.
+    pub fn context_tokens(&self) -> Option<u32> {
+        self.context_tokens
+    }
+
     /// Whether every field of the pair is valid.
     pub fn is_well_formed(&self) -> bool {
-        !self.pair.harness.is_empty()
-            && !self.pair.configuration_id.is_empty()
-            && self.pair.model.as_deref().is_none_or(is_valid_model)
+        !self.harness.is_empty()
+            && !self.configuration_id.is_empty()
+            && self.model().is_none_or(is_valid_model)
+    }
+
+    /// The model to pass on the command line.
+    pub fn model_to_pass(&self, kind: Kind) -> Option<&str> {
+        self.model().filter(|_| kind.is_anthropic())
+    }
+
+    /// The pair on another model and window of its configuration.
+    pub fn with_model(&self, model: Option<String>, context_tokens: Option<u32>) -> Self {
+        Self {
+            model,
+            context_tokens,
+            ..self.clone()
+        }
     }
 
     /// The pair after a switch of its session.
@@ -94,24 +138,12 @@ impl ConversationPair {
         model: &str,
         context_tokens: Option<u32>,
     ) -> Self {
-        let pair = DefaultPair {
-            harness: self.pair.harness.clone(),
+        let same = self.model() == Some(model) && self.configuration_id == configuration_id;
+        Self {
+            harness: self.harness.clone(),
             model: Some(model.to_string()),
             configuration_id: configuration_id.to_string(),
-        };
-        let kept_window = self.context_tokens.filter(|_| pair == self.pair);
-        Self {
-            pair,
-            context_tokens: context_tokens.or(kept_window),
-        }
-    }
-}
-
-impl From<DefaultPair> for ConversationPair {
-    fn from(pair: DefaultPair) -> Self {
-        Self {
-            pair,
-            context_tokens: None,
+            context_tokens: context_tokens.or(self.context_tokens.filter(|_| same)),
         }
     }
 }
@@ -122,11 +154,9 @@ mod tests {
 
     fn conversation(model: Option<&str>, context_tokens: Option<u32>) -> ConversationPair {
         ConversationPair {
-            pair: DefaultPair {
-                harness: "claude-code".to_string(),
-                model: model.map(str::to_string),
-                configuration_id: "any".to_string(),
-            },
+            harness: "claude-code".to_string(),
+            model: model.map(str::to_string),
+            configuration_id: "any".to_string(),
             context_tokens,
         }
     }
@@ -145,8 +175,40 @@ mod tests {
         );
         assert_eq!(started.on_model("any", "vendor/x", None), started);
         let elsewhere = started.on_model("other", "vendor/x", None);
-        assert_eq!(elsewhere.pair.configuration_id, "other");
-        assert_eq!(elsewhere.context_tokens, None);
+        assert_eq!(elsewhere.configuration_id(), "other");
+        assert_eq!(elsewhere.context_tokens(), None);
+    }
+
+    #[test]
+    fn a_conversation_on_the_default_pair_keeps_its_harness_model_and_configuration() {
+        let default = DefaultPair {
+            harness: "claude-code".to_string(),
+            model: Some("vendor/x".to_string()),
+            configuration_id: "any".to_string(),
+        };
+
+        assert_eq!(
+            conversation_on(default),
+            conversation(Some("vendor/x"), None)
+        );
+    }
+
+    #[test]
+    fn only_an_anthropic_conversation_passes_its_model() {
+        let on_opus = conversation(Some("opus"), None);
+
+        for (kind, passed) in [
+            (Kind::AnthropicSubscription, Some("opus")),
+            (Kind::AnthropicApiKey, Some("opus")),
+            (Kind::OpenRouter, None),
+            (Kind::LocalServer, None),
+        ] {
+            assert_eq!(on_opus.model_to_pass(kind), passed, "{kind:?}");
+        }
+        assert_eq!(
+            conversation(None, None).model_to_pass(Kind::AnthropicSubscription),
+            None
+        );
     }
 
     #[test]

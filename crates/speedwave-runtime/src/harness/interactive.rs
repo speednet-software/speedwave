@@ -129,18 +129,18 @@ mod tests {
     #[test]
     fn a_session_on_another_configuration_sets_its_environment_before_the_command() {
         let applied = crate::compose::session_env_test_support::project("anthropic");
-        let switch = crate::compose::session_switch(
+        let served = crate::compose::session_provider(
             &applied,
+            &crate::compose::Container::AsConfigured,
             &crate::compose::session_env_test_support::conversation("openrouter", None),
         )
-        .unwrap()
         .unwrap();
-        let interactive =
-            Interactive::session_on(claude_code(), &switch.env, &["--flag".to_string()]);
+        let own = served.env.as_ref().unwrap();
+        let interactive = Interactive::session_on(claude_code(), own, &["--flag".to_string()]);
 
         let argv = executed(&interactive);
 
-        let env = switch.env.exec_argv();
+        let env = own.exec_argv();
         assert_eq!(
             argv[1],
             format!("{SESSION_INSTANCE_ENV}={}", interactive.instance_id)

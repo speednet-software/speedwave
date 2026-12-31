@@ -36,6 +36,7 @@ pub use types::{
     TelemetryLayers,
 };
 
+use crate::compose::AppliedLlm;
 use crate::config::{IntegrationsConfig, ManagedTelemetryConfig};
 use legacy::LegacyConfig;
 use managed::Managed;
@@ -77,6 +78,12 @@ pub fn load_telemetry() -> Result<TelemetryLayers, SettingsError> {
 /// Loads the limits.
 pub fn limits() -> Result<Limits, SettingsError> {
     limits_in(crate::consts::data_dir())
+}
+
+pub(crate) fn applied_llm_in(data_dir: &Path, project: &str) -> Option<AppliedLlm> {
+    applied::read(data_dir, project)
+        .map(|state| state.llm)
+        .filter(AppliedLlm::is_complete)
 }
 
 /// Whether the machine file exists.

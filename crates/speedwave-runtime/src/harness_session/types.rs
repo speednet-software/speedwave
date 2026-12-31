@@ -1,14 +1,27 @@
 use super::events::StreamEvent;
+use crate::config::LlmProviderKind;
 use speedwave_harness_protocol::VersionError;
 use speedwave_harness_protocol::{OperationError as WireOperationError, OperationErrorCode};
+use speedwave_llm_config::ConversationPair;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
+
+/// What a session runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningOn {
+    /// The pair.
+    pub pair: ConversationPair,
+    /// The kind of its configuration.
+    pub kind: LlmProviderKind,
+}
 
 /// Something that happened in the session.
 #[derive(Debug, Clone)]
 pub enum SessionEvent {
     /// An event of the conversation.
     Stream(Box<StreamEvent>),
+    /// The session runs on another pair since a switch.
+    Switched(RunningOn),
     /// Switching the model Speedwave imposes on the session did not work.
     ModelSwitchFailed {
         /// Model Speedwave tried to switch to.

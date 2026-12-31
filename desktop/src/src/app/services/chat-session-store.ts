@@ -624,7 +624,11 @@ export class ChatSessionStore {
     try {
       const pair = named
         ? await this.describePair(named)
-        : ((await getChatPair<ChatPair | null>(this.deps.tauri, { project, tabId })) ?? null);
+        : ((await getChatPair<ChatPair | null>(this.deps.tauri, {
+            project,
+            tabId,
+            sessionId: this._lastKnownSessionId,
+          })) ?? null);
       if (request === this._pairRequest && !this._disposed) {
         this._chatPair.set(pair);
         const settled =
@@ -660,17 +664,17 @@ export class ChatSessionStore {
       project: this.project,
     });
     return {
+      state: 'next_new_chat',
       harness: pair.harness,
       model: pair.model ?? null,
       configuration_id: pair.configuration_id,
       context_tokens: pair.context_tokens ?? null,
-      of_session: false,
       configuration: list?.configurations.find((c) => c.id === pair.configuration_id) ?? null,
     };
   }
 
   private takeSettledPair(pair: ChatPair | null): void {
-    if (pair?.of_session) this._conversationPair.set(selectionOf(pair));
+    if (pair && pair.state !== 'next_new_chat') this._conversationPair.set(selectionOf(pair));
     const window = this.configuredWindow();
     if (window && !this._sessionStats()?.usage) this._contextWindowSize = window;
   }
@@ -1457,7 +1461,7 @@ export class ChatSessionStore {
 
   private async showLaunchedPair(newestPick: number): Promise<void> {
     await this.refreshChatPair();
-    if (this._chatPair()?.of_session && newestPick === this._modelRequest) {
+    if (this._chatPair()?.state === 'running' && newestPick === this._modelRequest) {
       this._pickedModel.set('');
     }
   }

@@ -1,4 +1,6 @@
-use crate::chat_registry::SharedChatSessions;
+use crate::chat::TabPair;
+use crate::chat_registry::{SharedChatSessions, TabEntry};
+use crate::chat_session_cmd::recorded_conversation;
 use crate::llm_cmd::discovery::{
     discover_llm_models_with_fallback, DiscoverResult, OPENAI_PROVIDER,
 };
@@ -8,7 +10,9 @@ use speedwave_runtime::api::llm_configurations::{
     self, ConfigurationEdit, ConfigurationError, ConfigurationList, ConfigurationView,
     CredentialChange, Kind, KindOption, NewConfiguration,
 };
-use speedwave_runtime::api::llm_selection::{self, ConversationPair, DefaultPair, HarnessChoice};
+use speedwave_runtime::api::llm_selection::{
+    self, ConversationPair, DefaultPair, HarnessChoice, LeftPair,
+};
 
 const MSG_TEST_UNSUPPORTED: &str =
     "a connection test exists only for a server you run, for OpenRouter and for an OpenAI key";
@@ -20,14 +24,40 @@ pub(crate) struct LlmConfigurationChange {
     restage_error: Option<String>,
 }
 
-#[derive(Serialize, Debug, Clone)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub(crate) struct ChatPair {
     harness: String,
     model: Option<String>,
     configuration_id: String,
     context_tokens: Option<u32>,
-    of_session: bool,
     configuration: Option<ConfigurationView>,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub(crate) struct StartedOn {
+    #[serde(flatten)]
+    pair: ChatPair,
+    left: Option<LeftPair>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum TabPairAnswer {
+    Running {
+        session_id: Option<String>,
+        #[serde(flatten)]
+        pair: ChatPair,
+    },
+    Ended {
+        session_id: String,
+        #[serde(flatten)]
+        pair: ChatPair,
+    },
+    NextNewChat {
+        #[serde(flatten)]
+        pair: ChatPair,
+        saved_model: Option<String>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -165,38 +195,93 @@ pub(crate) async fn list_llm_pairs(project: String) -> Result<Vec<HarnessChoice>
 pub(crate) async fn get_chat_pair(
     project: String,
     tab_id: String,
+    session_id: Option<String>,
     state: tauri::State<'_, SharedChatSessions>,
-) -> Result<Option<ChatPair>, String> {
+) -> Result<Option<TabPairAnswer>, String> {
     check_project(&project)?;
     crate::chat_registry::validate_tab_id(&tab_id)?;
     let registry = state.inner().clone();
     blocking(move || {
-        let ran_on = registry
+        let entry = registry
             .entry(&tab_id)
-            .filter(|entry| entry.project == project)
-            .and_then(|entry| entry.ran_on())
-            .map(|ran| ran.pair);
-        let default = llm_selection::default_pair(&project).map_err(|e| e.to_string())?;
-        Ok(
-            pair_for_tab(ran_on, default).map(|(conversation, of_session)| {
-                let ConversationPair {
-                    pair,
-                    context_tokens,
-                } = conversation;
-                let configuration =
-                    llm_configurations::configuration(&project, &pair.configuration_id).ok();
-                ChatPair {
-                    harness: pair.harness,
-                    model: pair.model,
-                    configuration_id: pair.configuration_id,
-                    context_tokens,
-                    of_session,
-                    configuration,
-                }
-            }),
-        )
+            .filter(|entry| entry.project == project);
+        let of_the_tab = entry.as_ref().and_then(TabEntry::tab_pair);
+        let known = match (of_the_tab, session_id) {
+            (Some(running @ TabPair::Running { .. }), _) => Some(running),
+            (_, Some(session_id)) => recorded_conversation(&project, entry.as_ref(), &session_id)?
+                .pair()
+                .cloned()
+                .map(|pair| TabPair::Ended { session_id, pair }),
+            (ended, None) => ended,
+        };
+        match known {
+            Some(known) => Ok(Some(TabPairAnswer::of(&project, known))),
+            None => next_new_chat(&project),
+        }
     })
     .await
+}
+
+impl StartedOn {
+    pub(crate) fn of(project: &str, pair: &ConversationPair, left: Option<LeftPair>) -> Self {
+        Self {
+            pair: ChatPair::of(project, pair),
+            left,
+        }
+    }
+}
+
+impl TabPairAnswer {
+    fn of(project: &str, known: TabPair) -> Self {
+        match known {
+            TabPair::Running { session_id, pair } => Self::Running {
+                session_id,
+                pair: ChatPair::of(project, &pair),
+            },
+            TabPair::Ended { session_id, pair } => Self::Ended {
+                session_id,
+                pair: ChatPair::of(project, &pair),
+            },
+        }
+    }
+}
+
+impl ChatPair {
+    fn of(project: &str, pair: &ConversationPair) -> Self {
+        Self {
+            harness: pair.harness().to_string(),
+            model: pair.model().map(str::to_string),
+            configuration_id: pair.configuration_id().to_string(),
+            context_tokens: pair.context_tokens(),
+            configuration: described(project, pair.configuration_id()),
+        }
+    }
+
+    fn of_the_default(project: &str, pair: DefaultPair) -> Self {
+        Self {
+            configuration: described(project, &pair.configuration_id),
+            harness: pair.harness,
+            model: pair.model,
+            configuration_id: pair.configuration_id,
+            context_tokens: None,
+        }
+    }
+}
+
+fn described(project: &str, configuration_id: &str) -> Option<ConfigurationView> {
+    llm_configurations::configuration(project, configuration_id).ok()
+}
+
+fn next_new_chat(project: &str) -> Result<Option<TabPairAnswer>, String> {
+    let default = llm_selection::default_pair(project).map_err(|e| e.to_string())?;
+    Ok(default.map(|pair| TabPairAnswer::NextNewChat {
+        saved_model: pair
+            .model
+            .is_none()
+            .then(|| llm_selection::saved_model(project))
+            .flatten(),
+        pair: ChatPair::of_the_default(project, pair),
+    }))
 }
 
 async fn blocking<T: Send + 'static>(
@@ -297,57 +382,82 @@ fn probe_key(
         .ok_or_else(|| MSG_TEST_WITHOUT_KEY.to_string())
 }
 
-fn pair_for_tab(
-    ran_on: Option<ConversationPair>,
-    default: Option<DefaultPair>,
-) -> Option<(ConversationPair, bool)> {
-    match ran_on {
-        Some(pair) => Some((pair, true)),
-        None => default.map(|pair| (pair.into(), false)),
-    }
-}
-
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
 
-    fn selection() -> DefaultPair {
-        DefaultPair {
+    fn chat_pair() -> ChatPair {
+        ChatPair {
             harness: "claude-code".into(),
-            model: Some("opus".into()),
-            configuration_id: "anthropic".into(),
-        }
-    }
-
-    fn default() -> DefaultPair {
-        DefaultPair {
-            harness: "claude-code".into(),
-            model: None,
+            model: Some("vendor/x".into()),
             configuration_id: "openrouter".into(),
+            context_tokens: Some(8_192),
+            configuration: None,
         }
     }
 
-    #[test]
-    fn a_tab_that_ran_a_session_shows_its_pair_instead_of_the_default() {
-        let ran_on = ConversationPair::from(selection());
-
-        let shown = pair_for_tab(Some(ran_on.clone()), Some(default()));
-
-        assert_eq!(shown, Some((ran_on, true)));
+    fn wire(value: impl Serialize, extra: serde_json::Value) -> bool {
+        let mut expected = serde_json::json!({
+            "harness": "claude-code",
+            "model": "vendor/x",
+            "configuration_id": "openrouter",
+            "context_tokens": 8192,
+            "configuration": null,
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            expected[key] = value.clone();
+        }
+        serde_json::to_value(value).unwrap() == expected
     }
 
     #[test]
-    fn a_tab_that_ran_no_session_shows_the_default_pair() {
-        assert_eq!(
-            pair_for_tab(None, Some(default())),
-            Some((default().into(), false))
-        );
+    fn the_answer_about_a_tab_says_which_question_it_answers() {
+        assert!(wire(
+            TabPairAnswer::Running {
+                session_id: None,
+                pair: chat_pair(),
+            },
+            serde_json::json!({"state": "running", "session_id": null})
+        ));
+        assert!(wire(
+            TabPairAnswer::Ended {
+                session_id: "s-1".into(),
+                pair: chat_pair(),
+            },
+            serde_json::json!({"state": "ended", "session_id": "s-1"})
+        ));
+        assert!(wire(
+            TabPairAnswer::NextNewChat {
+                pair: chat_pair(),
+                saved_model: Some("opus".into()),
+            },
+            serde_json::json!({"state": "next_new_chat", "saved_model": "opus"})
+        ));
     }
 
     #[test]
-    fn a_project_without_a_pair_shows_none() {
-        assert!(pair_for_tab(None, None).is_none());
+    fn a_start_answers_the_pair_it_runs_on_and_why_it_left_the_one_asked_for() {
+        let started = |left| StartedOn {
+            pair: chat_pair(),
+            left,
+        };
+        let reason = || "gone".to_string();
+
+        assert!(wire(started(None), serde_json::json!({"left": null})));
+        for (left, kind) in [
+            (LeftPair::KeptEarlier { reason: reason() }, "kept_earlier"),
+            (LeftPair::OnDefault { reason: reason() }, "on_default"),
+        ] {
+            assert!(wire(
+                started(Some(left)),
+                serde_json::json!({"left": {"kind": kind, "reason": "gone"}})
+            ));
+        }
+        assert!(wire(
+            started(Some(LeftPair::NeverRecorded)),
+            serde_json::json!({"left": {"kind": "never_recorded"}})
+        ));
     }
 
     #[test]

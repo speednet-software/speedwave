@@ -5,7 +5,8 @@ use super::applied::{self, AppliedState};
 use super::error::SettingsError;
 use super::plan::{self, Env, ProjectInputs, RuntimeProbe, StackProbe};
 use crate::compose::{
-    self, Fingerprints, HostBridgesInfo, SecurityCheck, SecurityExpectedPaths, SecurityViolation,
+    self, AppliedLlm, Fingerprints, HostBridgesInfo, SecurityCheck, SecurityExpectedPaths,
+    SecurityViolation,
 };
 use crate::os_prereqs::PrereqViolation;
 use crate::runtime::LockedRuntime;
@@ -314,7 +315,7 @@ fn start(
     let stopped = stop_stack(rt, project, input.stop)?;
     validate_rendered(rt, project, saved, stopped)?;
     let outcome = bring_up(rt, project, &input.intent, &targets, &swept);
-    let known = Known::Rendered(&rendered.fingerprints, influence.as_ref());
+    let known = Known::Rendered(&rendered, influence.as_ref());
     record(env.data_dir, project, known, state, outcome, stopped).map(|applied| Applied {
         images_built,
         ..applied
@@ -733,21 +734,28 @@ fn merge(mut done: Vec<String>, outcome: UpOutcome) -> UpOutcome {
 }
 
 enum Known<'a> {
-    Rendered(&'a Fingerprints, Option<&'a plan::Influence>),
+    Rendered(&'a compose::Rendered, Option<&'a plan::Influence>),
     Provided(&'a [String]),
 }
 
 impl Known<'_> {
     fn contains(&self, service: &str) -> bool {
         match self {
-            Known::Rendered(current, _) => current.contains_key(service),
+            Known::Rendered(current, _) => current.fingerprints.contains_key(service),
             Known::Provided(names) => names.iter().any(|name| name == service),
         }
     }
 
     fn inputs(&self, service: &str) -> Option<&BTreeMap<String, String>> {
         match self {
-            Known::Rendered(current, _) => current.get(service),
+            Known::Rendered(current, _) => current.fingerprints.get(service),
+            Known::Provided(_) => None,
+        }
+    }
+
+    fn llm(&self) -> Option<&AppliedLlm> {
+        match self {
+            Known::Rendered(current, _) => Some(&current.llm),
             Known::Provided(_) => None,
         }
     }
@@ -783,7 +791,9 @@ fn record(
         .into_iter()
         .filter(|(name, _)| known.contains(name))
         .collect();
+    let mut llm = previous.llm;
     for name in &outcome.done {
+        llm.take(name, known.llm());
         match known.inputs(name) {
             Some(inputs) => {
                 services.insert(name.clone(), inputs.clone());
@@ -817,6 +827,7 @@ fn record(
             services,
             failures,
             managed,
+            llm,
         },
     );
     if let (Err(error), Known::Provided(_)) = (&written, &known) {
@@ -876,6 +887,73 @@ mod tests {
         );
         assert!(state.failures.is_empty());
         assert!(fixture.compose_file().is_file());
+    }
+
+    fn recorded_llm(fixture: &Fixture) -> serde_json::Value {
+        serde_json::to_value(fixture.state().unwrap().llm).unwrap()
+    }
+
+    #[test]
+    fn each_service_keeps_the_llm_settings_it_was_last_started_with() {
+        let fixture = Fixture::new("apply-llm", &[]);
+        let (rt, _) = fixture.runtime();
+        fixture.run(&rt, &Intent::Start, None, true).unwrap();
+        let on_the_subscription = recorded_llm(&fixture);
+        super::super::update_in(fixture.data.path(), &fixture.project, |settings| {
+            settings.set_llm_view(&crate::compose::session_env_test_support::project(
+                "openrouter",
+            ));
+        })
+        .unwrap();
+
+        let proxy_only = Intent::Service("proxy".to_string());
+        fixture.run(&rt, &proxy_only, None, true).unwrap();
+        let after_the_proxy = recorded_llm(&fixture);
+        fixture.run(&rt, &Intent::Start, None, true).unwrap();
+        let after_both = recorded_llm(&fixture);
+
+        assert_eq!(
+            on_the_subscription,
+            serde_json::json!({
+                "claude": {
+                    "provider": {"configuration_id": "anthropic", "kind": "anthropic_oauth"},
+                    "proxied": true,
+                },
+                "proxy": {"anthropic": "anthropic_oauth"},
+            })
+        );
+        assert_eq!(after_the_proxy["claude"], on_the_subscription["claude"]);
+        assert_eq!(
+            after_the_proxy["proxy"]["configurations"],
+            serde_json::json!(["openrouter", "local"])
+        );
+        assert_eq!(
+            after_both["claude"]["provider"],
+            serde_json::json!({
+                "configuration_id": "openrouter",
+                "kind": "open_router",
+                "model": "vendor/x",
+            })
+        );
+    }
+
+    #[test]
+    fn a_restored_compose_file_leaves_no_record_of_its_llm_settings() {
+        let fixture = Fixture::new("apply-llm-restore", &[]);
+        let (rt, _) = fixture.runtime();
+        fixture.run(&rt, &Intent::Start, None, true).unwrap();
+        let compose = std::fs::read_to_string(fixture.compose_file()).unwrap();
+
+        run_provided(
+            fixture.data.path(),
+            &rt,
+            &fixture.project,
+            &ApplyInput::restoring(&compose),
+            &compose,
+        )
+        .unwrap();
+
+        assert!(fixture.state().unwrap().llm.is_empty());
     }
 
     #[test]

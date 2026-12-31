@@ -11,7 +11,7 @@ mod selection;
 mod validation;
 
 pub use compatibility::{EnabledHarnesses, HarnessDescription};
-pub use configuration::{Configuration, ConversationPair, DefaultPair};
+pub use configuration::{conversation_on, Configuration, ConversationPair, DefaultPair};
 pub use credential::Credential;
 pub use kind::{AccessClass, Kind, KindGroup, WireFormat, CLAUDE_CODE_HARNESS};
 pub use migration::{migrate_providers, LegacyActive, LegacyProvider, Migrated};

@@ -2,17 +2,21 @@ use std::sync::{Arc, Mutex};
 
 use crate::chat::{self, ChatSession};
 use crate::chat_registry::clear_chat_sessions;
-use crate::chat_registry::{self, SharedChatSessions};
+use crate::chat_registry::{self, SharedChatSessions, TabEntry};
+use crate::llm_configurations_cmd::StartedOn;
 use crate::reconcile::SharedIdeBridge;
 use crate::session_info::SessionInfoState;
 use crate::session_usage::{self, ContextUsage, PlanUsage};
 use crate::types::check_project;
 use crate::MSG_NOT_AUTHENTICATED;
 use crate::{containers_cmd, ide_bridges, session_refresh};
+use speedwave_runtime::api::chat_history::{ChatHistory, RecordedConversation};
+use speedwave_runtime::api::consts;
 use speedwave_runtime::api::harness_session::{
-    self, ControlError, ControlQuery, HarnessSession, ModelSwitchOutcome, WireContentBlock,
+    self, CheckedStart, ControlError, ControlQuery, HarnessSession, ModelSwitchOutcome,
+    WireContentBlock,
 };
-use speedwave_runtime::api::llm_selection::ConversationPair;
+use speedwave_runtime::api::llm_selection::{ConversationPair, Pick, Start};
 use tauri::Manager;
 
 const MSG_SESSION_KEPT: &str = "the running chat session was kept";
@@ -24,21 +28,14 @@ pub(crate) async fn start_chat(
     selection: Option<ConversationPair>,
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, SharedChatSessions>,
-) -> Result<(), String> {
+) -> Result<StartedOn, String> {
     check_project(&project)?;
     chat_registry::validate_tab_id(&tab_id)?;
     log::info!("starting chat for project={project}");
     let registry = state.inner().clone();
     let owner = project.clone();
     crate::project_cmd::run_in_registered_project(&owner, move || {
-        start_session_inner(
-            &project,
-            &tab_id,
-            None,
-            selection.as_ref(),
-            registry,
-            app_handle,
-        )
+        start_session_inner(&project, &tab_id, None, selection, registry, app_handle)
     })
     .await?
 }
@@ -51,7 +48,7 @@ pub(crate) async fn resume_conversation(
     selection: Option<ConversationPair>,
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, SharedChatSessions>,
-) -> Result<(), String> {
+) -> Result<StartedOn, String> {
     check_project(&project)?;
     harness_session::validate_session_id(&session_id)?;
     chat_registry::validate_tab_id(&tab_id)?;
@@ -63,7 +60,7 @@ pub(crate) async fn resume_conversation(
             &project,
             &tab_id,
             Some(&session_id),
-            selection.as_ref(),
+            selection,
             registry,
             app_handle,
         )
@@ -75,10 +72,10 @@ fn start_session_inner(
     project: &str,
     tab_id: &str,
     resume_session_id: Option<&str>,
-    selection: Option<&ConversationPair>,
+    selection: Option<ConversationPair>,
     registry: SharedChatSessions,
     app_handle: tauri::AppHandle,
-) -> Result<(), String> {
+) -> Result<StartedOn, String> {
     let entry = registry
         .prepare(tab_id, project)
         .map_err(kept_session_error)?;
@@ -91,12 +88,26 @@ fn start_session_inner(
         .check_transcript_free(tab_id, resume_session_id)
         .map_err(kept_session_error)?;
 
-    let ran_on = entry.ran_on();
-    let asked = selection
-        .cloned()
-        .or_else(|| entry.pair_of(resume_session_id?));
-    let checked =
-        harness_session::check_start(project, asked.as_ref()).map_err(kept_session_error)?;
+    let start = match resume_session_id {
+        None => Ok(Start::NewChat {
+            pick: selection.map(|pair| Pick {
+                pair,
+                earlier: entry.pair_before_a_pick(),
+            }),
+        }),
+        Some(session_id) => {
+            recorded_conversation(project, Some(&entry), session_id).map(|conversation| {
+                Start::Continue {
+                    conversation,
+                    pick: selection,
+                    at_message: None,
+                }
+            })
+        }
+    };
+    let checked = start
+        .and_then(|start| check_start(project, &start))
+        .map_err(kept_session_error)?;
 
     session_refresh::refresh_before_session(&app_handle, project);
     ide_bridges::ensure_ide_bridge_running(
@@ -111,7 +122,7 @@ fn start_session_inner(
     let rt = speedwave_runtime::api::runtime::detect_runtime();
     rt.transaction(project, |rt| -> anyhow::Result<()> {
         log::info!("compose lock acquired, checking auth");
-        let authed = checked.check_signed_in(rt, project, |rt, container| {
+        let authed = checked.check_signed_in(rt, |rt, container| {
             containers_cmd::ensure_exec_healthy(rt, project, container)
         })?;
         if !authed {
@@ -125,58 +136,61 @@ fn start_session_inner(
     speedwave_runtime::api::session::reap_unconfirmed(&rt, &container)
         .map_err(kept_session_error)?;
 
-    registry
-        .claim_transcript(tab_id, resume_session_id)
-        .map_err(kept_session_error)?;
-
     log::info!("extracting old session for this tab");
-    let mut old_session = {
-        let mut guard = entry
-            .session
-            .lock()
-            .map_err(|e| format!("Lock poisoned: {e}"))
-            .map_err(kept_session_error)?;
-        std::mem::replace(&mut *guard, entry.fresh_session(tab_id, ran_on))
-    };
+    let mut old_session = registry
+        .hand_over(&entry, tab_id, resume_session_id)
+        .map_err(kept_session_error)?;
     log::info!("stopping old session (outside lock)");
     old_session.stop().map_err(|e| e.to_string())?;
     drop(old_session);
 
     log::info!("starting new session");
     let allow_log_truncate = !registry.other_entry_for_project(project, tab_id);
-    start_then_await_first_turn(&entry.session, |session| {
+    let left = checked.left().cloned();
+    let pair = start_then_await_first_turn(&entry.session, |session| {
         session
-            .start(
-                app_handle,
-                resume_session_id,
-                allow_log_truncate,
-                checked.conversation().cloned(),
-            )
+            .start(app_handle, checked, allow_log_truncate)
             .map_err(|e| e.to_string())
-    })
+    })?;
+    Ok(StartedOn::of(project, &pair, left))
+}
+
+pub(crate) fn recorded_conversation(
+    project: &str,
+    entry: Option<&TabEntry>,
+    session_id: &str,
+) -> Result<RecordedConversation, String> {
+    let ran = entry.and_then(|entry| entry.conversation(session_id));
+    ChatHistory::open(consts::data_dir(), project)
+        .and_then(|history| history.recorded(session_id, ran))
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn check_start(project: &str, start: &Start) -> Result<CheckedStart, String> {
+    crate::pin_cmd::ensure_effort_pin_migrated(project)?;
+    harness_session::check_start(project, start).map_err(|e| e.to_string())
 }
 
 fn kept_session_error(e: impl std::fmt::Display) -> String {
     format!("{MSG_SESSION_KEPT}: {e}")
 }
 
-fn start_then_await_first_turn(
+fn start_then_await_first_turn<T>(
     session_arc: &Arc<Mutex<ChatSession>>,
-    start: impl FnOnce(&mut ChatSession) -> Result<(), String>,
-) -> Result<(), String> {
-    let first_turn = {
+    start: impl FnOnce(&mut ChatSession) -> Result<T, String>,
+) -> Result<T, String> {
+    let (started, first_turn) = {
         let mut session = session_arc
             .lock()
             .map_err(|e| format!("Lock poisoned: {e}"))?;
         let result = start(&mut session);
-        log::info!("session.start result={result:?}");
-        result?;
-        session.first_turn_gate()
+        log::info!("session.start result={:?}", result.as_ref().map(|_| ()));
+        (result?, session.first_turn_gate())
     };
     if !first_turn.wait(chat::FIRST_TURN_WAIT) {
         log::warn!("the new session's model switch did not settle before the first turn");
     }
-    Ok(())
+    Ok(started)
 }
 
 fn close_chat_tab_inner(registry: &SharedChatSessions, tab_id: &str) -> Result<(), String> {
@@ -357,7 +371,7 @@ fn lock_session_within(
 pub(crate) fn session_info_state_inner(
     registry: &SharedChatSessions,
     project: &str,
-    tab_id: Option<&str>,
+    tab_id: &str,
 ) -> SessionInfoState {
     let Some(session_arc) = registry.session_for_queries(project, tab_id) else {
         return SessionInfoState::Unavailable;
@@ -381,15 +395,11 @@ pub(crate) async fn tab_owning_transcript(
 #[tauri::command]
 pub(crate) async fn get_chat_session_info(
     project: String,
-    tab_id: Option<String>,
+    tab_id: String,
     state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<SessionInfoState, String> {
     check_project(&project)?;
-    Ok(session_info_state_inner(
-        state.inner(),
-        &project,
-        tab_id.as_deref(),
-    ))
+    Ok(session_info_state_inner(state.inner(), &project, &tab_id))
 }
 
 fn tab_session_for_project(
@@ -517,7 +527,7 @@ fn live_session_input<T>(
 #[tauri::command]
 pub(crate) async fn get_plan_usage(
     project: String,
-    tab_id: Option<String>,
+    tab_id: String,
     state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<PlanUsage, String> {
     check_project(&project)?;
@@ -526,7 +536,7 @@ pub(crate) async fn get_plan_usage(
         control_query_inner(
             &registry,
             &project,
-            tab_id.as_deref(),
+            &tab_id,
             ControlQuery::Usage,
             session_usage::parse_plan_usage,
         )
@@ -538,7 +548,7 @@ pub(crate) async fn get_plan_usage(
 fn control_query_inner<T>(
     registry: &SharedChatSessions,
     project: &str,
-    tab_id: Option<&str>,
+    tab_id: &str,
     query: ControlQuery,
     parse: fn(&serde_json::Value) -> Result<T, ControlError>,
 ) -> Result<T, String> {
@@ -552,7 +562,7 @@ fn control_query_inner<T>(
 fn harness_for(
     registry: &SharedChatSessions,
     project: &str,
-    tab_id: Option<&str>,
+    tab_id: &str,
 ) -> Result<HarnessSession, String> {
     let session_arc = registry
         .session_for_queries(project, tab_id)
@@ -607,7 +617,7 @@ mod tests {
     fn session_info_is_unavailable_without_a_live_session() {
         let (reg, _entry) = registry_with("acme");
         assert_eq!(
-            session_info_state_inner(&reg, "acme", None),
+            session_info_state_inner(&reg, "acme", TAB_A),
             SessionInfoState::Unavailable
         );
     }
@@ -616,7 +626,7 @@ mod tests {
     fn session_info_is_unavailable_on_an_empty_registry() {
         let reg: SharedChatSessions = Arc::new(ChatSessions::default());
         assert_eq!(
-            session_info_state_inner(&reg, "acme", None),
+            session_info_state_inner(&reg, "acme", TAB_A),
             SessionInfoState::Unavailable
         );
     }
@@ -625,12 +635,12 @@ mod tests {
     fn session_info_is_unavailable_for_another_project_and_while_the_session_is_locked() {
         let (reg, entry) = registry_with("acme");
         assert_eq!(
-            session_info_state_inner(&reg, "other", None),
+            session_info_state_inner(&reg, "other", TAB_A),
             SessionInfoState::Unavailable
         );
         let _held = entry.session.lock().unwrap();
         assert_eq!(
-            session_info_state_inner(&reg, "acme", None),
+            session_info_state_inner(&reg, "acme", TAB_A),
             SessionInfoState::Unavailable
         );
     }
@@ -641,7 +651,7 @@ mod tests {
         let err = control_query_inner(
             &reg,
             "acme",
-            None,
+            TAB_A,
             ControlQuery::Usage,
             session_usage::parse_plan_usage,
         )
@@ -655,7 +665,7 @@ mod tests {
         let err = control_query_inner(
             &reg,
             "other",
-            None,
+            TAB_A,
             ControlQuery::ContextUsage,
             session_usage::parse_context_usage,
         )
@@ -670,7 +680,7 @@ mod tests {
         let err = control_query_inner(
             &reg,
             "acme",
-            None,
+            TAB_A,
             ControlQuery::Usage,
             session_usage::parse_plan_usage,
         )
@@ -782,17 +792,14 @@ mod tests {
     fn start_session_inner_claims_the_transcript_after_the_last_check_that_keeps_the_session() {
         let source = include_str!("chat_session_cmd.rs");
         let body = extract_fn_body(source, "fn start_session_inner(");
-        let claim_pos = body
-            .find("claim_transcript")
-            .expect("start_session_inner must claim the transcript for this tab");
         let reap_pos = body
             .find("reap_unconfirmed")
             .expect("start_session_inner must reap unconfirmed instances");
         let swap_pos = body
-            .find("std::mem::replace(")
+            .find(".hand_over(")
             .expect("start_session_inner must swap the session");
         assert!(
-            reap_pos < claim_pos && claim_pos < swap_pos,
+            reap_pos < swap_pos,
             "a failure that keeps the running session must leave its transcript slot untouched"
         );
     }
@@ -1313,7 +1320,7 @@ mod tests {
         let source = include_str!("chat_session_cmd.rs");
         let body = extract_fn_body(source, "fn start_session_inner(");
         let before_stop = &body[..body
-            .find("std::mem::replace(")
+            .find(".hand_over(")
             .expect("start_session_inner must swap the session")];
         let closure_start = before_stop
             .find("rt.transaction(")
@@ -1480,7 +1487,7 @@ mod tests {
         let session_arc = session_for("test-project");
         let started = std::time::Instant::now();
 
-        let result = start_then_await_first_turn(&session_arc, |session| {
+        let result: Result<(), String> = start_then_await_first_turn(&session_arc, |session| {
             session.hold_first_turn();
             Err("failed to spawn claude".to_string())
         });

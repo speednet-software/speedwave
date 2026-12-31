@@ -1,11 +1,10 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use speedwave_runtime::api::harness_session::InstanceSlot;
 use speedwave_runtime::api::resources::MAX_CHAT_TABS;
 
-use crate::chat::{ChatSession, RanOn};
+use crate::chat::{ChatSession, RanOn, TabPair};
 use speedwave_runtime::api::llm_selection::ConversationPair;
 
 pub(crate) const MSG_TRANSCRIPT_OPEN_IN_OTHER_TAB: &str =
@@ -24,35 +23,53 @@ pub(crate) struct TabEntry {
     pub(crate) project: String,
     pub(crate) transcript: Arc<Mutex<Option<String>>>,
     instance: InstanceSlot,
-    seq: u64,
 }
 
 #[derive(Default)]
 pub struct ChatSessions {
     tabs: Mutex<HashMap<String, TabEntry>>,
-    next_seq: AtomicU64,
 }
 
 pub type SharedChatSessions = Arc<ChatSessions>;
 
 impl TabEntry {
-    pub(crate) fn fresh_session(&self, tab_id: &str, ran_on: Option<RanOn>) -> ChatSession {
+    pub(crate) fn conversation(&self, session_id: &str) -> Option<ConversationPair> {
+        self.ran_on()?.conversation(session_id)
+    }
+
+    pub(crate) fn pair_before_a_pick(&self) -> Option<ConversationPair> {
+        self.ran_on().map(RanOn::into_pair)
+    }
+
+    pub(crate) fn tab_pair(&self) -> Option<TabPair> {
+        self.session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .tab_pair()
+    }
+
+    fn replace_session(&self, tab_id: &str, ran_on: Option<RanOn>) -> Result<ChatSession, String> {
+        let mut running = self
+            .session
+            .lock()
+            .map_err(|e| format!("Lock poisoned: {e}"))?;
+        Ok(std::mem::replace(
+            &mut *running,
+            self.fresh_session(tab_id, ran_on),
+        ))
+    }
+
+    fn fresh_session(&self, tab_id: &str, ran_on: Option<RanOn>) -> ChatSession {
         ChatSession::new(&self.project, tab_id, self.transcript.clone())
             .sharing_instance(self.instance.clone())
             .after(ran_on)
     }
 
-    pub(crate) fn ran_on(&self) -> Option<RanOn> {
+    fn ran_on(&self) -> Option<RanOn> {
         self.session
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .ran_on()
-    }
-
-    pub(crate) fn pair_of(&self, transcript: &str) -> Option<ConversationPair> {
-        self.ran_on()
-            .filter(|ran| ran.transcript.as_deref() == Some(transcript))
-            .map(|ran| ran.pair)
     }
 }
 
@@ -63,12 +80,8 @@ impl ChatSessions {
             if !tabs.contains_key(tab_id) && tabs.len() >= MAX_CHAT_TABS as usize {
                 return Err(MSG_TAB_LIMIT_REACHED.to_string());
             }
-            let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-            match tabs.get_mut(tab_id) {
-                Some(entry) if entry.project == project => {
-                    entry.seq = seq;
-                    (entry.clone(), None)
-                }
+            match tabs.get(tab_id) {
+                Some(entry) if entry.project == project => (entry.clone(), None),
                 _ => {
                     let transcript = Arc::new(Mutex::new(None));
                     let session = ChatSession::new(project, tab_id, transcript.clone());
@@ -78,7 +91,6 @@ impl ChatSessions {
                         start_serialize: Arc::new(Mutex::new(())),
                         project: project.to_string(),
                         transcript,
-                        seq,
                     };
                     let replaced = tabs.insert(tab_id.to_string(), entry.clone());
                     (entry, replaced)
@@ -144,34 +156,11 @@ impl ChatSessions {
     pub(crate) fn session_for_queries(
         &self,
         project: &str,
-        tab_id: Option<&str>,
+        tab_id: &str,
     ) -> Option<Arc<Mutex<ChatSession>>> {
-        match tab_id {
-            Some(tab_id) => self
-                .entry(tab_id)
-                .filter(|entry| entry.project == project)
-                .map(|entry| entry.session),
-            None => self.latest_that_answers(project),
-        }
-    }
-
-    fn latest_that_answers(&self, project: &str) -> Option<Arc<Mutex<ChatSession>>> {
-        let mut entries: Vec<TabEntry> = self
-            .lock_tabs()
-            .values()
+        self.entry(tab_id)
             .filter(|entry| entry.project == project)
-            .cloned()
-            .collect();
-        entries.sort_by_key(|entry| std::cmp::Reverse(entry.seq));
-        let answering = entries.iter().position(|entry| {
-            entry.session.try_lock().is_ok_and(|session| {
-                session
-                    .provider_kind()
-                    .is_some_and(|kind| kind.is_anthropic())
-            })
-        });
-        let chosen = answering.unwrap_or_default();
-        entries.into_iter().nth(chosen).map(|entry| entry.session)
+            .map(|entry| entry.session)
     }
 
     pub(crate) fn check_transcript_free(
@@ -183,11 +172,18 @@ impl ChatSessions {
         Self::ensure_transcript_free(&tabs, tab_id, transcript)
     }
 
-    pub(crate) fn claim_transcript(
+    pub(crate) fn hand_over(
         &self,
+        entry: &TabEntry,
         tab_id: &str,
         transcript: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<ChatSession, String> {
+        let ran_on = entry.ran_on();
+        self.claim_transcript(tab_id, transcript)?;
+        entry.replace_session(tab_id, ran_on)
+    }
+
+    fn claim_transcript(&self, tab_id: &str, transcript: Option<&str>) -> Result<(), String> {
         let tabs = self.lock_tabs();
         Self::ensure_transcript_free(&tabs, tab_id, transcript)?;
         if let Some(entry) = tabs.get(tab_id) {
@@ -301,6 +297,20 @@ mod tests {
     const TAB_C: &str = "550e8400-e29b-41d4-a716-446655440002";
     const TAB_D: &str = "550e8400-e29b-41d4-a716-4466554400ff";
     const SID: &str = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
+    const OTHER_SID: &str = "6ba7b810-9dad-11d1-80b4-00c04fd430c9";
+
+    fn pair() -> ConversationPair {
+        serde_json::from_value(serde_json::json!({
+            "harness": "claude-code",
+            "model": "vendor/x",
+            "configuration_id": "openrouter",
+        }))
+        .unwrap()
+    }
+
+    fn ran_session(entry: &TabEntry, transcript: Option<&str>) -> ChatSession {
+        entry.fresh_session(TAB_A, Some(RanOn::for_test(transcript, pair())))
+    }
 
     fn registry_at_cap() -> ChatSessions {
         let reg = ChatSessions::default();
@@ -436,27 +446,6 @@ mod tests {
         assert_eq!(new.project, "globex");
     }
 
-    fn asked(
-        reg: &ChatSessions,
-        project: &str,
-        tab: Option<&str>,
-    ) -> Option<Arc<Mutex<ChatSession>>> {
-        reg.session_for_queries(project, tab)
-    }
-
-    #[test]
-    fn a_question_about_a_project_goes_to_its_most_recently_prepared_tab() {
-        let reg = ChatSessions::default();
-        reg.prepare(TAB_A, "acme").unwrap();
-        let b = reg.prepare(TAB_B, "acme").unwrap();
-        assert!(Arc::ptr_eq(&asked(&reg, "acme", None).unwrap(), &b.session));
-
-        let a = reg.prepare(TAB_A, "acme").unwrap();
-
-        assert!(Arc::ptr_eq(&asked(&reg, "acme", None).unwrap(), &a.session));
-        assert!(asked(&reg, "other", None).is_none());
-    }
-
     #[test]
     fn a_question_about_a_tab_goes_to_that_tab_of_the_project_only() {
         let reg = ChatSessions::default();
@@ -464,40 +453,51 @@ mod tests {
         reg.prepare(TAB_B, "acme").unwrap();
 
         assert!(Arc::ptr_eq(
-            &asked(&reg, "acme", Some(TAB_A)).unwrap(),
+            &reg.session_for_queries("acme", TAB_A).unwrap(),
             &a.session
         ));
-        assert!(asked(&reg, "globex", Some(TAB_A)).is_none());
-        assert!(asked(&reg, "acme", Some(TAB_C)).is_none());
-    }
-
-    fn ran_on(transcript: &str) -> RanOn {
-        RanOn {
-            transcript: Some(transcript.to_string()),
-            pair: ConversationPair {
-                pair: speedwave_runtime::api::llm_selection::DefaultPair {
-                    harness: "claude-code".to_string(),
-                    model: Some("vendor/x".to_string()),
-                    configuration_id: "openrouter".to_string(),
-                },
-                context_tokens: None,
-            },
-        }
+        assert!(reg.session_for_queries("globex", TAB_A).is_none());
+        assert!(reg.session_for_queries("acme", TAB_C).is_none());
     }
 
     #[test]
     fn a_tab_whose_session_was_replaced_keeps_the_pair_of_the_conversation_it_ran() {
         let reg = ChatSessions::default();
         let entry = reg.prepare(TAB_A, "acme").unwrap();
-        let ran = ran_on(SID);
-        assert_eq!(entry.ran_on(), None);
+        assert_eq!(entry.pair_before_a_pick(), None);
+        *entry.session.lock().unwrap() = ran_session(&entry, Some(SID));
 
-        *entry.session.lock().unwrap() = entry.fresh_session(TAB_A, Some(ran.clone()));
-        reg.claim_transcript(TAB_A, None).unwrap();
+        reg.hand_over(&entry, TAB_A, None).unwrap();
 
-        assert_eq!(entry.ran_on(), Some(ran.clone()));
-        assert_eq!(entry.pair_of(SID), Some(ran.pair));
-        assert_eq!(entry.pair_of(TAB_B), None);
+        assert_eq!(entry.pair_before_a_pick(), Some(pair()));
+        assert_eq!(entry.conversation(SID), Some(pair()));
+    }
+
+    #[test]
+    fn a_resume_that_failed_after_the_swap_does_not_give_its_conversation_the_earlier_pair() {
+        let reg = ChatSessions::default();
+        let entry = reg.prepare(TAB_A, "acme").unwrap();
+        *entry.session.lock().unwrap() = ran_session(&entry, Some(SID));
+
+        reg.hand_over(&entry, TAB_A, Some(OTHER_SID)).unwrap();
+
+        assert_eq!(entry.conversation(OTHER_SID), None);
+        assert_eq!(
+            entry.tab_pair(),
+            Some(TabPair::Ended {
+                session_id: SID.to_string(),
+                pair: pair(),
+            })
+        );
+    }
+
+    #[test]
+    fn an_empty_tab_whose_process_died_has_no_pair_of_its_own() {
+        let reg = ChatSessions::default();
+        let entry = reg.prepare(TAB_A, "acme").unwrap();
+        *entry.session.lock().unwrap() = ran_session(&entry, None);
+
+        assert_eq!(entry.tab_pair(), None);
     }
 
     #[test]
@@ -595,22 +595,6 @@ mod tests {
         assert!(!reg.other_entry_for_project("acme", TAB_A));
         reg.prepare(TAB_B, "acme").unwrap();
         assert!(reg.other_entry_for_project("acme", TAB_A));
-    }
-
-    #[test]
-    fn prepare_assigns_the_seq_under_the_map_lock() {
-        let source = include_str!("chat_registry.rs");
-        let after_sig = source
-            .split("fn prepare(")
-            .nth(1)
-            .expect("prepare must exist");
-        let body = &after_sig[..after_sig.find("\n    }").expect("prepare must close")];
-        let lock_pos = body.find("lock_tabs").expect("prepare must lock the map");
-        let seq_pos = body.find("fetch_add").expect("prepare must bump the seq");
-        assert!(
-            lock_pos < seq_pos,
-            "the seq must be assigned under the map lock so seq order matches insertion order"
-        );
     }
 
     #[test]

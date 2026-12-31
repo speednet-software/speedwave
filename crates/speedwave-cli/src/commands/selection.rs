@@ -48,6 +48,9 @@ pub(super) fn refused(error: SelectionError, project: &str) -> anyhow::Error {
         SelectionError::NotServed { configuration, .. } => Some(format!(
             "Make a pair of it the default with: speedwave default set <harness> <model>@{configuration}, then run: speedwave apply --project {project}"
         )),
+        SelectionError::NotApplied(_) => Some(format!(
+            "Apply them with: speedwave apply --project {project}"
+        )),
         SelectionError::PinnedByPolicy(
             PinDeparture::ModelNotStartable(_) | PinDeparture::NoPinnedPair,
         ) => Some(ASK_ADMINISTRATOR.to_string()),
@@ -223,6 +226,10 @@ mod tests {
                     reason: "the project serves only the default configuration".into(),
                 },
                 "speedwave default set <harness> <model>@openrouter, then run: speedwave apply --project acme",
+            ),
+            (
+                SelectionError::NotApplied("the running containers wait".into()),
+                "speedwave apply --project acme",
             ),
             (
                 SelectionError::PinnedByPolicy(PinDeparture::Configuration("anthropic".into())),

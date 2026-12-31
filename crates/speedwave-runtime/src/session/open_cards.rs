@@ -19,7 +19,7 @@ pub struct OpenCard {
     #[serde(default)]
     pub turn_in_progress: bool,
     /// Pair the conversation runs on.
-    #[serde(default, deserialize_with = "valid_pair")]
+    #[serde(default, deserialize_with = "crate::llm_selection::stored_pair")]
     pub pair: Option<ConversationPair>,
 }
 
@@ -54,21 +54,6 @@ pub fn read_open_cards(data_dir: &Path) -> OpenCards {
 pub fn write_open_cards(data_dir: &Path, cards: &OpenCards) -> anyhow::Result<()> {
     let text = serde_json::to_string(cards)?;
     speedwave_fs::write_restricted_file_atomic(&open_cards_path(data_dir), &text)
-}
-
-fn valid_pair<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<ConversationPair>, D::Error> {
-    let stored = Option::<serde_json::Value>::deserialize(deserializer)?;
-    let pair = stored.map(|value| {
-        serde_json::from_value::<ConversationPair>(value)
-            .ok()
-            .filter(ConversationPair::is_well_formed)
-    });
-    if pair == Some(None) {
-        log::warn!("dropped the invalid pair of an open card");
-    }
-    Ok(pair.flatten())
 }
 
 fn open_cards_path(data_dir: &Path) -> PathBuf {

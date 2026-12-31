@@ -8,6 +8,7 @@ use crate::{build, bundle};
 use std::path::{Path, PathBuf};
 
 mod addressing;
+mod applied_llm;
 mod browser;
 mod fingerprint;
 mod inputs;
@@ -46,22 +47,21 @@ pub use addressing::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use addressing::{pin_addressing_computer, pin_direct_addressing, pin_mirrored_addressing};
+pub(crate) use applied_llm::{AppliedLlm, Container};
 pub use browser::{browser_endpoint_bearer, browser_url_state};
 
 pub(crate) use quoting::harden_env_scalar_quoting;
 #[cfg(test)]
 pub(crate) use session_env::test_support as session_env_test_support;
-pub(crate) use session_env::{
-    session_switch, switch_from_stale_container, SessionEnv, SessionSwitch,
-};
+pub(crate) use session_env::{session_provider, SessionEnv, SessionProvider, SwitchRefusal};
 
 pub use security_check::{SecurityCheck, SecurityExpectedPaths, SecurityRule, SecurityViolation};
 
-pub use llm::{
-    anthropic_login_unset_keys, ensure_provider_selected, read_local_llm_token_opt_in,
-    strip_trailing_v1,
+pub(crate) use llm::{
+    anthropic_login_unset_keys, canonicalize_local_base_url, default_base_url, login_env_argv,
+    validate_base_url,
 };
-pub(crate) use llm::{canonicalize_local_base_url, default_base_url, validate_base_url};
+pub use llm::{ensure_provider_selected, read_local_llm_token_opt_in, strip_trailing_v1};
 
 pub(crate) use networks::{
     compose_egress_less_networks_in, egress_less_network_name, egress_less_network_names,
@@ -234,6 +234,7 @@ pub(crate) fn render_compose_in(
 pub(crate) struct Rendered {
     pub(crate) yaml: String,
     pub(crate) fingerprints: fingerprint::Fingerprints,
+    pub(crate) llm: AppliedLlm,
 }
 
 pub(crate) fn render_in(
@@ -274,6 +275,7 @@ pub(crate) fn render_in(
     Ok(Rendered {
         yaml,
         fingerprints: fingerprint::fingerprints(&collected.values, &salt),
+        llm: AppliedLlm::rendered(&resolved_config.llm, collected.proxy.config.routes),
     })
 }
 
@@ -523,7 +525,7 @@ pub fn compose_output_path_in(
 }
 
 /// `key` of `service`'s environment in the project's last rendered compose, if it is there.
-pub fn rendered_service_env_in(
+pub(crate) fn rendered_service_env_in(
     data_dir: &std::path::Path,
     project: &str,
     service: &str,

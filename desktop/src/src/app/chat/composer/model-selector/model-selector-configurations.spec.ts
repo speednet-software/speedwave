@@ -50,7 +50,7 @@ describe('ModelSelectorComponent with configurations', () => {
   beforeEach(async () => {
     discoveryFails = false;
     invoke = vi.fn(async (cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return { effort_levels: ['low', 'high'] };
+      if (cmd === 'list_effort_levels') return ['low', 'high'];
       if (cmd === 'get_effort_pin') return null;
       if (cmd === 'get_model_pin') return null;
       if (cmd === 'get_chat_session_info') return { state: 'unavailable' };

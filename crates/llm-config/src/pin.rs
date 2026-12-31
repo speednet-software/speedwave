@@ -1,4 +1,4 @@
-use crate::configuration::DefaultPair;
+use crate::configuration::{ConversationPair, DefaultPair};
 use crate::model::{same_model, DEFAULT_MODEL_ALIAS};
 use crate::selection::Pairs;
 
@@ -70,47 +70,38 @@ impl PinnedDefault {
         })
     }
 
-    /// The pair a session starts on.
-    pub fn pair_to_run(
-        &self,
-        pairs: &Pairs,
-        asked: Option<&DefaultPair>,
-    ) -> Result<DefaultPair, PinDeparture> {
-        let default = self.default_among(pairs)?;
-        asked.map_or(Ok(default), |asked| self.applied_to(asked))
-    }
-
-    fn default_among(&self, pairs: &Pairs) -> Result<DefaultPair, PinDeparture> {
+    /// The pair a session without a request starts on.
+    pub fn default_to_run(&self, pairs: &Pairs) -> Result<DefaultPair, PinDeparture> {
         let pinned = self.pair.as_ref().ok_or(PinDeparture::NoPinnedPair)?;
-        let any_model = DefaultPair {
-            model: None,
-            ..pinned.clone()
-        };
-        if pairs.contains(pinned) {
-            Ok(pinned.clone())
-        } else if !pairs.contains(&any_model) {
-            Err(PinDeparture::NoPinnedPair)
-        } else {
-            match self.model() {
-                Some(model) => Err(PinDeparture::ModelNotStartable(model.to_string())),
-                None => Ok(any_model),
-            }
+        let startable = pairs.startable(pinned).ok_or(PinDeparture::NoPinnedPair)?;
+        match self.model().filter(|_| startable.model != pinned.model) {
+            Some(model) => Err(PinDeparture::ModelNotStartable(model.to_string())),
+            None => Ok(startable),
         }
     }
 
-    fn applied_to(&self, candidate: &DefaultPair) -> Result<DefaultPair, PinDeparture> {
+    /// The pair a conversation runs on.
+    pub fn conversation_to_run(
+        &self,
+        pairs: &Pairs,
+        asked: &ConversationPair,
+    ) -> Result<ConversationPair, PinDeparture> {
+        self.default_to_run(pairs)
+            .and_then(|_| self.applied_to(asked))
+    }
+
+    fn applied_to(&self, candidate: &ConversationPair) -> Result<ConversationPair, PinDeparture> {
         let pinned = self.pair.as_ref().ok_or(PinDeparture::NoPinnedPair)?;
-        if self.fields.harness && candidate.harness != pinned.harness {
+        if self.fields.harness && candidate.harness() != pinned.harness {
             Err(PinDeparture::Harness(pinned.harness.clone()))
-        } else if self.fields.configuration && candidate.configuration_id != pinned.configuration_id
+        } else if self.fields.configuration
+            && candidate.configuration_id() != pinned.configuration_id
         {
             Err(PinDeparture::Configuration(pinned.configuration_id.clone()))
         } else {
-            self.model_to_run(candidate.model.as_deref())
-                .map(|model| DefaultPair {
-                    model: model.map(str::to_string),
-                    ..candidate.clone()
-                })
+            self.model_to_run(candidate.model()).map(|model| {
+                candidate.with_model(model.map(str::to_string), candidate.context_tokens())
+            })
         }
     }
 
@@ -160,7 +151,7 @@ impl PinnedDefault {
 mod tests {
     use super::*;
     use crate::compatibility::{EnabledHarnesses, HarnessDescription};
-    use crate::configuration::Configuration;
+    use crate::configuration::{conversation_on, Configuration};
     use crate::kind::{AccessClass, Kind, WireFormat, CLAUDE_CODE_HARNESS};
 
     const WHOLE: PinnedFields = PinnedFields {
@@ -204,6 +195,13 @@ mod tests {
         pinned_to(&anthropic(Some("claude-opus-5")), fields)
     }
 
+    fn applied(
+        pin: &PinnedDefault,
+        candidate: &DefaultPair,
+    ) -> Result<ConversationPair, PinDeparture> {
+        pin.applied_to(&conversation_on(candidate.clone()))
+    }
+
     fn pairs() -> Pairs {
         let claude_code = [HarnessDescription {
             slug: CLAUDE_CODE_HARNESS.to_string(),
@@ -241,12 +239,12 @@ mod tests {
     fn the_pinned_pair_itself_runs_as_it_was_asked_for() {
         let same = anthropic(Some("claude-opus-5"));
 
-        assert_eq!(pinned(WHOLE).applied_to(&same), Ok(same));
+        assert_eq!(applied(&pinned(WHOLE), &same), Ok(conversation_on(same)));
     }
 
     #[test]
     fn a_whole_pin_refuses_another_harness_configuration_or_model_and_names_the_pinned_one() {
-        let refused = |candidate: &DefaultPair| pinned(WHOLE).applied_to(candidate);
+        let refused = |candidate: &DefaultPair| applied(&pinned(WHOLE), candidate);
 
         assert_eq!(
             refused(&pair("codex", Some("claude-opus-5"), "anthropic")),
@@ -264,11 +262,11 @@ mod tests {
 
     #[test]
     fn a_pair_without_a_model_or_with_the_default_alias_runs_the_pinned_model() {
-        let pinned_model = Ok(anthropic(Some("claude-opus-5")));
+        let pinned_model = Ok(conversation_on(anthropic(Some("claude-opus-5"))));
 
-        assert_eq!(pinned(WHOLE).applied_to(&anthropic(None)), pinned_model);
+        assert_eq!(applied(&pinned(WHOLE), &anthropic(None)), pinned_model);
         assert_eq!(
-            pinned(WHOLE).applied_to(&anthropic(Some("default"))),
+            applied(&pinned(WHOLE), &anthropic(Some("default"))),
             pinned_model
         );
     }
@@ -279,12 +277,12 @@ mod tests {
         let one_million = anthropic(Some("claude-opus-5[1m]"));
 
         assert_eq!(
-            pinned_to(&bare, WHOLE).applied_to(&one_million),
-            Ok(one_million.clone())
+            applied(&pinned_to(&bare, WHOLE), &one_million),
+            Ok(conversation_on(one_million.clone()))
         );
         assert_eq!(
-            pinned_to(&one_million, WHOLE).applied_to(&bare),
-            Ok(bare.clone())
+            applied(&pinned_to(&one_million, WHOLE), &bare),
+            Ok(conversation_on(bare.clone()))
         );
     }
 
@@ -293,11 +291,11 @@ mod tests {
         let other_model = pair("codex", Some("claude-sonnet-5"), "anthropic");
 
         assert_eq!(
-            pinned(CONFIGURATION).applied_to(&other_model),
-            Ok(other_model.clone())
+            applied(&pinned(CONFIGURATION), &other_model),
+            Ok(conversation_on(other_model.clone()))
         );
         assert_eq!(
-            pinned(CONFIGURATION).applied_to(&pair("claude-code", None, "local")),
+            applied(&pinned(CONFIGURATION), &pair("claude-code", None, "local")),
             Err(PinDeparture::Configuration("anthropic".to_string()))
         );
     }
@@ -306,9 +304,12 @@ mod tests {
     fn a_pin_of_the_model_alone_refuses_only_another_model() {
         let elsewhere = pair("codex", Some("claude-opus-5"), "openrouter");
 
-        assert_eq!(pinned(MODEL).applied_to(&elsewhere), Ok(elsewhere.clone()));
         assert_eq!(
-            pinned(MODEL).applied_to(&anthropic(Some("claude-sonnet-5"))),
+            applied(&pinned(MODEL), &elsewhere),
+            Ok(conversation_on(elsewhere.clone()))
+        );
+        assert_eq!(
+            applied(&pinned(MODEL), &anthropic(Some("claude-sonnet-5"))),
             Err(PinDeparture::Model("claude-opus-5".to_string()))
         );
     }
@@ -367,10 +368,13 @@ mod tests {
         };
 
         assert_eq!(
-            pin.applied_to(&anthropic(None)),
+            applied(&pin, &anthropic(None)),
             Err(PinDeparture::NoPinnedPair)
         );
-        assert_eq!(pin.default_among(&pairs()), Err(PinDeparture::NoPinnedPair));
+        assert_eq!(
+            pin.default_to_run(&pairs()),
+            Err(PinDeparture::NoPinnedPair)
+        );
     }
 
     #[test]
@@ -378,11 +382,11 @@ mod tests {
         let one_million = anthropic(Some("claude-opus-5[1m]"));
 
         assert_eq!(
-            pinned(WHOLE).default_among(&pairs()),
+            pinned(WHOLE).default_to_run(&pairs()),
             Ok(anthropic(Some("claude-opus-5")))
         );
         assert_eq!(
-            pinned_to(&one_million, WHOLE).default_among(&pairs()),
+            pinned_to(&one_million, WHOLE).default_to_run(&pairs()),
             Ok(one_million.clone())
         );
     }
@@ -392,7 +396,7 @@ mod tests {
         let leftover = anthropic(Some("vendor/x"));
 
         assert_eq!(
-            pinned_to(&leftover, CONFIGURATION).default_among(&pairs()),
+            pinned_to(&leftover, CONFIGURATION).default_to_run(&pairs()),
             Ok(anthropic(None))
         );
     }
@@ -403,11 +407,11 @@ mod tests {
         let routed = pinned_to(&pair("claude-code", Some("vendor/y"), "openrouter"), WHOLE);
 
         assert_eq!(
-            alias.default_among(&pairs()),
+            alias.default_to_run(&pairs()),
             Err(PinDeparture::ModelNotStartable("opus".to_string()))
         );
         assert_eq!(
-            routed.default_among(&pairs()),
+            routed.default_to_run(&pairs()),
             Err(PinDeparture::ModelNotStartable("vendor/y".to_string()))
         );
     }
@@ -418,15 +422,11 @@ mod tests {
         let alias = pinned_to(&anthropic(Some("opus")), WHOLE);
 
         assert_eq!(
-            pinned(WHOLE).pair_to_run(&pairs(), None),
-            Ok(anthropic(Some("claude-opus-5")))
+            pinned(WHOLE).conversation_to_run(&pairs(), &conversation_on(within.clone())),
+            Ok(conversation_on(within))
         );
         assert_eq!(
-            pinned(WHOLE).pair_to_run(&pairs(), Some(&within)),
-            Ok(within.clone())
-        );
-        assert_eq!(
-            alias.pair_to_run(&pairs(), Some(&anthropic(Some("opus")))),
+            alias.conversation_to_run(&pairs(), &conversation_on(anthropic(Some("opus")))),
             Err(PinDeparture::ModelNotStartable("opus".to_string()))
         );
     }
@@ -436,7 +436,7 @@ mod tests {
         let gone = pinned_to(&pair("claude-code", None, "gone"), CONFIGURATION);
 
         assert_eq!(
-            gone.default_among(&pairs()),
+            gone.default_to_run(&pairs()),
             Err(PinDeparture::NoPinnedPair)
         );
     }

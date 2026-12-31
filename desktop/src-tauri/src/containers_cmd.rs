@@ -568,40 +568,6 @@ pub async fn factory_reset(
     app.restart();
 }
 
-#[derive(serde::Serialize, Debug)]
-pub struct ActiveProviderSummary {
-    pub provider_id: String,
-    pub kind: config::LlmProviderKind,
-    pub model: Option<String>,
-    pub base_url: Option<String>,
-    pub effort_levels: &'static [&'static str],
-}
-
-pub(crate) fn active_provider_summary_from(
-    project_settings: &ProjectSettings,
-) -> Result<ActiveProviderSummary, String> {
-    let llm = project_settings.llm_view().unwrap_or_default();
-    let entry = llm
-        .active_provider()
-        .ok_or("no active provider configured")?;
-    Ok(ActiveProviderSummary {
-        provider_id: entry.id.clone(),
-        kind: entry.kind,
-        model: llm.effective_active_model(),
-        base_url: entry.base_url.clone(),
-        effort_levels: speedwave_runtime::api::defaults::EFFORT_LEVELS,
-    })
-}
-
-#[tauri::command]
-pub fn get_active_provider_summary(project: String) -> Result<ActiveProviderSummary, String> {
-    let mut loaded = settings::load(&project)
-        .map_err(|e| e.to_string())?
-        .settings;
-    crate::llm_cmd::restrict_to_llm_policy(&mut loaded)?;
-    active_provider_summary_from(&loaded)
-}
-
 #[tauri::command]
 pub fn list_anthropic_models() -> &'static [speedwave_runtime::api::defaults::AnthropicModelInfo] {
     speedwave_runtime::api::defaults::ANTHROPIC_MODELS
@@ -1095,7 +1061,6 @@ fn update_security_policy_in(
 mod tests {
     use super::*;
     use crate::types::{CustomPolicyDtoInput, SecurityPolicyCustomPatternInput};
-    use config::{ClaudeOverrides, LlmConfig};
 
     #[test]
     fn list_anthropic_models_serves_the_whole_catalog_without_a_1m_row_flag() {
@@ -1113,10 +1078,6 @@ mod tests {
         assert_eq!(fable_json["one_million_context"], "native");
         assert!(fable_json.get("has_1m").is_none());
         assert!(fable_json.get("selectable").is_none());
-    }
-
-    fn alpha_settings() -> ProjectSettings {
-        ProjectSettings::default()
     }
 
     #[test]
@@ -1199,135 +1160,6 @@ mod tests {
 
     fn stored_in(data_dir: &std::path::Path, project: &str) -> ProjectSettings {
         settings::load_in(data_dir, project).unwrap().settings
-    }
-
-    fn openrouter_entry() -> config::LlmProviderEntry {
-        config::LlmProviderEntry {
-            id: "openrouter".to_string(),
-            kind: config::LlmProviderKind::OpenRouter,
-            base_url: None,
-            model: Some("vendor/model".to_string()),
-            has_api_key: true,
-            context_tokens: None,
-            has_custom_headers: false,
-        }
-    }
-
-    fn active_provider(id: &str) -> config::LlmActive {
-        config::LlmActive {
-            provider_id: id.to_string(),
-            model: None,
-        }
-    }
-
-    #[test]
-    fn under_the_policy_the_model_selector_has_no_active_provider_for_a_stored_openrouter() {
-        let mut stored = ProjectSettings {
-            claude: Some(ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(LlmConfig {
-                    schema_version: Some(3),
-                    providers: vec![openrouter_entry()],
-                    active: Some(active_provider("openrouter")),
-                    ..Default::default()
-                }),
-            }),
-            ..Default::default()
-        };
-        let policy = crate::llm_cmd::test_support::llm_egress_policy();
-        assert!(active_provider_summary_from(&stored).is_ok());
-
-        speedwave_runtime::api::llm_policy::restrict_settings(&mut stored, &policy);
-
-        assert!(active_provider_summary_from(&stored).is_err());
-    }
-
-    #[test]
-    fn active_provider_summary_reflects_effective_active_model() {
-        use speedwave_runtime::api::config::LlmProviderKind as K;
-        let cfg = ProjectSettings {
-            claude: Some(ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(LlmConfig {
-                    schema_version: Some(3),
-                    providers: vec![config::LlmProviderEntry {
-                        id: "my-ollama".to_string(),
-                        kind: K::Local,
-                        base_url: Some("http://host.docker.internal:11434".to_string()),
-                        model: Some("my-ollama/llama3.3".to_string()),
-                        has_api_key: false,
-                        context_tokens: None,
-                        has_custom_headers: false,
-                    }],
-                    active: Some(config::LlmActive {
-                        provider_id: "my-ollama".to_string(),
-                        model: Some("my-ollama/llama3.3".to_string()),
-                    }),
-                    ..Default::default()
-                }),
-            }),
-            ..Default::default()
-        };
-
-        let summary = active_provider_summary_from(&cfg).unwrap();
-        assert_eq!(summary.provider_id, "my-ollama");
-        assert_eq!(summary.kind, K::Local);
-        assert_eq!(
-            summary.model.as_deref(),
-            Some("my-ollama/llama3.3"),
-            "effective_active_model returns the entry model (provenance)"
-        );
-        assert_eq!(
-            summary.base_url.as_deref(),
-            Some("http://host.docker.internal:11434"),
-            "local discovery needs the entry's base_url, not the provider_id"
-        );
-        assert_eq!(
-            summary.effort_levels,
-            speedwave_runtime::api::defaults::EFFORT_LEVELS,
-            "a routed model takes every effort level Speedwave can pin"
-        );
-    }
-
-    #[test]
-    fn active_provider_summary_matches_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/llm.ts");
-        let body = ts
-            .split("export interface ActiveProviderSummary {")
-            .nth(1)
-            .and_then(|rest| rest.split('}').next())
-            .expect("ActiveProviderSummary interface in models/llm.ts");
-        let ts_fields: std::collections::BTreeSet<&str> = body
-            .lines()
-            .filter_map(|line| line.trim().split(':').next())
-            .map(|name| name.trim_end_matches('?'))
-            .filter(|name| !name.is_empty())
-            .collect();
-        let summary = ActiveProviderSummary {
-            provider_id: "p".to_string(),
-            kind: config::LlmProviderKind::Local,
-            model: None,
-            base_url: None,
-            effort_levels: speedwave_runtime::api::defaults::EFFORT_LEVELS,
-        };
-        let json = serde_json::to_value(&summary).unwrap();
-        let rust_fields: std::collections::BTreeSet<&str> = json
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(ts_fields, rust_fields);
-    }
-
-    #[test]
-    fn active_provider_summary_none_when_unconfigured() {
-        let cfg = alpha_settings();
-
-        let err = active_provider_summary_from(&cfg).unwrap_err();
-        assert!(err.contains("no active provider"), "got: {err}");
     }
 
     use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;

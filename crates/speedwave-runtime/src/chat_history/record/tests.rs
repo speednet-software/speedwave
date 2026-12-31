@@ -5,7 +5,8 @@ use crate::harness_session::ToolInput;
 
 fn recorder(dir: &tempfile::TempDir) -> Recorder {
     let store = Store::new(dir.path(), "demo").unwrap();
-    Recorder::new(store, "claude-code".to_string(), None, false)
+    let pair = crate::compose::session_env_test_support::conversation("anthropic", None);
+    Recorder::new(store, pair, None, false)
 }
 
 fn text(content: &str) -> StreamEvent {

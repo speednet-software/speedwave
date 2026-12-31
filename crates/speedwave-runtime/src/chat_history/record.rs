@@ -1,10 +1,11 @@
-use super::store::{clip, Change, Store, MAX_FILE_BYTES, MAX_LINE_BYTES, TRUNCATION_MARK};
+use super::store::{clip, Change, Meta, Store, MAX_FILE_BYTES, MAX_LINE_BYTES, TRUNCATION_MARK};
 use crate::harness_session::StreamEvent;
 use chrono::{SecondsFormat, Utc};
 use speedwave_harness_protocol::{
     HistoryBlock, HistoryMessage, HistoryRole, NormalizedToolInput, SubagentCall, ToolKind,
     TurnOrigin, TurnUsage,
 };
+use speedwave_llm_config::ConversationPair;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -21,7 +22,7 @@ pub struct Recorder {
 
 struct Inner {
     store: Store,
-    harness: String,
+    pair: ConversationPair,
     session_id: Option<String>,
     continued_from: Option<String>,
     model: Option<String>,
@@ -49,14 +50,14 @@ struct Turn {
 impl Recorder {
     pub(super) fn new(
         store: Store,
-        harness: String,
+        pair: ConversationPair,
         continued_from: Option<String>,
         disabled: bool,
     ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner {
                 store,
-                harness,
+                pair,
                 session_id: continued_from.clone(),
                 continued_from,
                 model: None,
@@ -67,6 +68,11 @@ impl Recorder {
                 turn: Turn::default(),
             })),
         }
+    }
+
+    /// Records the pair the session runs on since a switch.
+    pub fn record_pair(&self, pair: ConversationPair) {
+        self.lock().set_pair(pair);
     }
 
     /// Records a message the person sent.
@@ -288,8 +294,9 @@ impl Inner {
                         stored.messages = earlier.messages;
                     }
                 }
-                stored.meta.harness = Some(self.harness.clone());
+                stored.meta.harness = Some(self.pair.harness().to_string());
             }
+            stored.meta.pair = Some(self.pair.clone());
             stored.messages.extend(batch);
             if self.model.is_some() {
                 stored.meta.model.clone_from(&self.model);
@@ -304,27 +311,35 @@ impl Inner {
         }
     }
 
+    fn set_pair(&mut self, pair: ConversationPair) {
+        self.pair = pair;
+        if let Some(id) = self.session_id.as_deref().filter(|_| !self.disabled) {
+            self.edit_header(id, "pair", |meta| meta.pair = Some(self.pair.clone()));
+        }
+    }
+
     fn set_title(&mut self, title: &str) {
         let title = clip(title.trim());
         if !title.is_empty() && !self.disabled {
             self.title = Some(title.clone());
             if let Some(id) = self.session_id.clone() {
-                self.write_title(&id, title);
+                self.edit_header(&id, "title", |meta| meta.title = Some(title));
             }
         }
     }
 
-    fn write_title(&self, id: &str, title: String) {
+    fn edit_header(&self, id: &str, what: &str, edit: impl FnOnce(&mut Meta)) {
         let stored = self.store.update(id, |stored| {
-            if stored.exists {
-                stored.meta.title = Some(title);
+            let before = stored.meta.clone();
+            edit(&mut stored.meta);
+            if stored.exists && stored.meta != before {
                 (Change::Save, ())
             } else {
                 (Change::Keep, ())
             }
         });
         if let Err(e) = stored {
-            log::warn!("could not write the title to the chat history: {e}");
+            log::warn!("could not write the {what} to the chat history: {e}");
         }
     }
 }

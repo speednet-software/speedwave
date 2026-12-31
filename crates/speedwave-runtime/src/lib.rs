@@ -122,7 +122,8 @@ pub mod api {
     pub mod chat_history {
         pub use crate::chat_history::{
             ChatHistory, Conversation, ConversationSummary, ExportError, HistoryError,
-            HistoryExport, ImportReport, LegacySession, Recorder, ResumeFrom, SessionStart,
+            HistoryExport, ImportReport, LegacySession, RecordedConversation, Recorder, ResumeFrom,
+            SessionStart,
         };
     }
     /// Items of `claude_home` that other crates use.
@@ -146,13 +147,12 @@ pub mod api {
     /// Items of `compose` that other crates use.
     pub mod compose {
         pub use crate::compose::{
-            anthropic_login_unset_keys, browser_endpoint_bearer, browser_url_state,
-            compose_output_path_in, container_facing_port, container_facing_port_for,
-            ensure_provider_selected, host_addressing, host_bind_address,
-            host_bind_port_for_container_facing, host_bridges_from_disk,
-            invalidate_host_addressing_cache, mirror_relay_port, ner_url_state,
-            prepare_ide_lock_dir, read_local_llm_token_opt_in, recorded_pii_ner_service_in,
-            render_compose, rendered_service_env_in, save_compose_in, strip_trailing_v1,
+            browser_endpoint_bearer, browser_url_state, compose_output_path_in,
+            container_facing_port, container_facing_port_for, ensure_provider_selected,
+            host_addressing, host_bind_address, host_bind_port_for_container_facing,
+            host_bridges_from_disk, invalidate_host_addressing_cache, mirror_relay_port,
+            ner_url_state, prepare_ide_lock_dir, read_local_llm_token_opt_in,
+            recorded_pii_ner_service_in, render_compose, save_compose_in, strip_trailing_v1,
             worker_os_url_state, HostAddressing, HostAddressingComputer, HostBridgeRegistration,
             HostBridgesInfo, RenderedUrlState, SecurityCheck, SecurityExpectedPaths, SecurityRule,
             SecurityViolation, DEFAULT_NER_LABELS, HOST_ONLY_BIND_IPV4_FALLBACK,
@@ -297,7 +297,7 @@ pub mod api {
         pub use crate::llm_selection::{
             available_pairs, default_choice, default_pair, harness_choices, interactive_launch,
             saved_model, set_default_pair, set_default_selection, InteractiveLaunch,
-            SelectionError,
+            InteractiveSession, LeftPair, Pick, SelectionError, Start,
         };
         pub use speedwave_llm_config::{
             is_valid_model, ConversationPair, DefaultPair, HarnessChoice, Pair, PinDeparture,
@@ -448,7 +448,7 @@ pub mod api {
             validate_message_id, validate_session_id, AccountInfo, CheckedStart, ControlError,
             ControlQuery, HarnessSession, HistoryBlock, HistoryMessage, HistoryRole, InstanceSlot,
             ModelRow, ModelSwitchOutcome, NormalizedToolInput, OpenError, OperationError,
-            OperationFailure, PendingTitle, Resume, ResumeSnapshot, SessionEnd, SessionError,
+            OperationFailure, PendingTitle, ResumeSnapshot, RunningOn, SessionEnd, SessionError,
             SessionEvent, SessionEvents, SessionInfo, SessionLog, SessionRequest, SlashCommand,
             SlashKind, StreamEvent, SubagentCall, TaskState, ToolInput, ToolKind, TurnOrigin,
             TurnUsage, WireContentBlock, WorkflowAgent, WorkflowPhase, MAX_MODEL_LEN,

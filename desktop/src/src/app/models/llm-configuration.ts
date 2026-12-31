@@ -94,11 +94,13 @@ export interface HarnessChoice {
 
 /** Result of `get_chat_pair`. */
 export interface ChatPair {
+  state: 'running' | 'ended' | 'next_new_chat';
+  session_id?: string | null;
+  saved_model?: string | null;
   harness: string;
   model: string | null;
   configuration_id: string;
   context_tokens: number | null;
-  of_session: boolean;
   configuration: ConfigurationView | null;
 }
 

@@ -5,7 +5,7 @@ use super::control::{
     SUBTYPE_GENERATE_SESSION_TITLE, SUBTYPE_SET_MODEL,
 };
 
-use super::launch::{assemble, read_inputs, validate_session_id, Plan, Provider};
+use super::launch::{validate_session_id, CheckedStart, Plan, Provider};
 use crate::compose::SessionEnv;
 
 use super::picker::{parse_session_info, SessionInfo};
@@ -14,14 +14,17 @@ use super::replies::{Reply, WaitError};
 
 use super::shared::{lock, ExitInfo, PendingTitle, Shared};
 
-use super::types::SessionEvents;
-
-use super::types::{OpenError, OperationError, OperationFailure, SessionError, SessionEvent};
+use super::types::{
+    OpenError, OperationError, OperationFailure, RunningOn, SessionError, SessionEvent,
+    SessionEvents,
+};
 
 use crate::config::LlmProviderKind;
 
 use crate::log_file;
-use speedwave_llm_config::{ConversationPair, PinDeparture, PinnedDefault};
+use speedwave_llm_config::{
+    conversation_on, ConversationPair, DefaultPair, PinDeparture, PinnedDefault,
+};
 
 use serde_json::Value;
 
@@ -63,29 +66,14 @@ const MODEL_SETTING_REFUSED: &str = "this setting would change the model of ever
 #[derive(Clone, Default)]
 pub struct InstanceSlot(Arc<Mutex<Option<String>>>);
 
-/// A conversation to resume.
-#[derive(Debug, Clone)]
-pub struct Resume {
-    /// Harness session id.
-    pub session_id: String,
-    /// Id of the message to resume from; the conversation after it is dropped.
-    pub at_message: Option<String>,
-}
-
 /// The session log of a chat tab: the file and the tag its lines carry.
 pub struct SessionLog {
     file: Option<std::fs::File>,
     tag: String,
 }
 
-/// What a session needs to start.
+/// What a checked start needs to run.
 pub struct SessionRequest {
-    /// Name of the Speedwave project.
-    pub project: String,
-    /// The pair the session starts on.
-    pub selection: Option<ConversationPair>,
-    /// Conversation to resume.
-    pub resume: Option<Resume>,
     /// Totals of the conversation to resume, read from its transcript.
     pub resume_snapshot: Option<ResumeSnapshot>,
     /// Claude Code flags this launch adds after the ones of the project.
@@ -131,7 +119,6 @@ struct Launched {
     model: Option<String>,
     effort: Option<String>,
     pinned: Option<PinnedDefault>,
-    conversation: Option<ConversationPair>,
 }
 
 /// A running conversation with a harness.
@@ -205,9 +192,10 @@ impl Process for ChildProcess {
 /// Starts the adapter of the harness in the container of the project and the session in it.
 pub fn open(
     runtime: &crate::runtime::LockedRuntime,
+    checked: CheckedStart,
     request: SessionRequest,
 ) -> Result<(HarnessSession, SessionEvents), OpenError> {
-    let plan = assemble(&request, read_inputs(&request)?)?;
+    let plan = checked.into_plan(&request)?;
     launch(runtime, request, plan, Timeouts::default(), reap_in_engine)
 }
 
@@ -219,8 +207,8 @@ fn launch(
     reap: fn(&str, &str, &str),
 ) -> Result<(HarnessSession, SessionEvents), OpenError> {
     let reaping = Reaping {
-        project: request.project.clone(),
-        container: crate::runtime::project_claude_container_name(&request.project),
+        project: plan.project.clone(),
+        container: crate::runtime::project_claude_container_name(&plan.project),
         instance: request.instance.clone(),
         reap,
     };
@@ -271,9 +259,15 @@ fn list_over(
         entry_model: None,
         other_entries: Vec::new(),
     };
+    let nothing = conversation_on(DefaultPair {
+        harness: String::new(),
+        model: None,
+        configuration_id: String::new(),
+    });
     let (session, _events) = attach(
         transport,
         provider,
+        nothing,
         timeouts,
         None,
         reaping,
@@ -297,11 +291,18 @@ fn connect(
             model: model.clone(),
             effort: effort.clone(),
             pinned: plan.pinned.clone(),
-            conversation: plan.conversation.clone(),
         },
         _ => Launched::default(),
     };
-    let (session, events) = attach(transport, plan.provider, timeouts, log, reaping, launched)?;
+    let (session, events) = attach(
+        transport,
+        plan.provider,
+        plan.conversation,
+        timeouts,
+        log,
+        reaping,
+        launched,
+    )?;
     let shared = session.shared();
     match shared.write(&plan.start) {
         Err(e) => {
@@ -323,6 +324,7 @@ fn connect(
 fn attach(
     transport: Transport,
     provider: Provider,
+    conversation: ConversationPair,
     timeouts: Timeouts,
     log: Option<SessionLog>,
     reaping: Option<Reaping>,
@@ -333,7 +335,7 @@ fn attach(
         transport.writer,
         event_tx,
         provider,
-        launched.conversation.clone(),
+        conversation,
         timeouts,
     ));
     let (ready_tx, ready_rx) = mpsc::channel();
@@ -557,14 +559,14 @@ impl HarnessSession {
         self.owner.launched.effort.as_deref()
     }
 
-    /// The kind of the configuration the session runs on.
-    pub fn provider_kind(&self) -> LlmProviderKind {
-        self.shared().provider_kind()
+    /// Whether the harness process runs.
+    pub fn is_running(&self) -> bool {
+        self.shared().ensure_running().is_ok()
     }
 
-    /// The pair the session runs on.
-    pub fn conversation(&self) -> Option<ConversationPair> {
-        self.shared().conversation()
+    /// The pair the session runs on, with the kind of its configuration.
+    pub fn running_on(&self) -> RunningOn {
+        self.shared().running_on()
     }
 
     /// Sends a user message.
@@ -640,7 +642,7 @@ impl HarnessSession {
     /// Asks the harness a question about the session.
     pub fn query(&self, query: ControlQuery) -> Result<Value, ControlError> {
         let shared = self.shared();
-        if !shared.provider_kind().is_anthropic() {
+        if !shared.launched_on_anthropic() {
             return Err(ControlError::NotAnswered {
                 subtype: query.subtype().to_string(),
             });
@@ -711,7 +713,7 @@ impl HarnessSession {
         let named = shared.catalog_id(asked);
         let runs = match &self.owner.launched.pinned {
             Some(pin) => {
-                pin.check_route(asked, shared.other_entries())?;
+                pin.check_route(asked, &shared.other_entries())?;
                 pin.model_to_run(Some(&named))?.unwrap_or(&named)
             }
             None => &named,

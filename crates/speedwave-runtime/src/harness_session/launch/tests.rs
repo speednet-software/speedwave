@@ -3,43 +3,14 @@
     reason = "test assertions may unwrap and expect freely"
 )]
 
-use super::super::session::{InstanceSlot, Resume, SessionRequest};
+use super::super::session::InstanceSlot;
 use super::*;
-use crate::config::LlmProviderKind;
-use speedwave_llm_config::DefaultPair;
-
-fn provider(kind: LlmProviderKind) -> Provider {
-    Provider {
-        kind,
-        entry_id: "anthropic".to_string(),
-        entry_model: None,
-        other_entries: Vec::new(),
-    }
-}
-
-fn inputs() -> LaunchInputs {
-    LaunchInputs {
-        flags: crate::defaults::DEFAULT_FLAGS
-            .iter()
-            .map(|f| f.to_string())
-            .chain(["--extra".to_string()])
-            .collect(),
-        provider: provider(LlmProviderKind::AnthropicOauth),
-        saved_model: Some("opus".to_string()),
-        model_picker: None,
-        effort_pin: Some("high".to_string()),
-        rendered_model: None,
-        session_env: None,
-        pinned: None,
-        conversation: None,
-    }
-}
+use crate::compose::session_env_test_support::{conversation, project};
+use crate::compose::{session_provider, Container};
+use speedwave_llm_config::{DefaultPair, PinnedFields};
 
 fn request() -> SessionRequest {
     SessionRequest {
-        project: "acme".to_string(),
-        selection: None,
-        resume: None,
         resume_snapshot: None,
         launch_args: Vec::new(),
         log: None,
@@ -47,45 +18,87 @@ fn request() -> SessionRequest {
     }
 }
 
+fn starting(default: &str, conversation: ConversationPair) -> TabStart {
+    let llm = project(default);
+    let entry = session_provider(&llm, &Container::AsConfigured, &conversation)
+        .expect("served")
+        .entry;
+    TabStart {
+        settled: SettledPair {
+            plugin: claude_code(),
+            conversation,
+            entry,
+            llm,
+        },
+        left: None,
+        effort_pin: Some("high".to_string()),
+        pinned: None,
+    }
+}
+
+fn on_the_subscription(model: Option<&str>) -> TabStart {
+    starting("anthropic", conversation("anthropic", model))
+}
+
+fn checked(start: TabStart, saved: Option<&str>) -> Result<CheckedStart, OpenError> {
+    let dir = tempfile::tempdir().expect("a directory");
+    if let Some(saved) = saved {
+        let config = crate::claude_home::claude_config_dir(dir.path(), "acme");
+        std::fs::create_dir_all(&config).expect("a directory");
+        std::fs::write(
+            config.join("settings.json"),
+            serde_json::json!({ "model": saved }).to_string(),
+        )
+        .expect("a file");
+    }
+    CheckedStart::of(dir.path(), "acme", start, None)
+}
+
+fn planned(checked: CheckedStart, request: &SessionRequest) -> Plan {
+    let served = checked
+        .settled
+        .served_by(&Container::AsConfigured)
+        .expect("served");
+    checked.planned(served, None, request)
+}
+
+fn plan_of(start: TabStart, saved: Option<&str>) -> Plan {
+    planned(checked(start, saved).expect("a start"), &request())
+}
+
 fn start_of(plan: Plan) -> serde_json::Value {
     serde_json::to_value(plan.start).expect("serializable")
 }
 
 #[test]
-fn the_launch_carries_the_pins_and_only_the_flags_the_adapter_does_not_own() {
-    let start = start_of(assemble(&request(), inputs()).expect("a plan"));
+fn the_launch_carries_the_model_the_effort_and_no_flag_the_adapter_owns() {
+    let start = start_of(plan_of(on_the_subscription(Some("opus")), None));
+
     assert_eq!(start["model"], "opus");
     assert_eq!(start["effort"], "high");
     assert_eq!(start["working_dir"], "/workspace");
-    assert_eq!(start["launch_args"], serde_json::json!(["--extra"]));
+    assert_eq!(start.get("launch_args"), None);
 }
 
 #[test]
-fn the_flags_a_launch_adds_follow_the_flags_of_the_project() {
+fn the_flags_a_launch_adds_follow_the_flags_of_the_configuration() {
     let mut adding = request();
     adding.launch_args = vec!["--debug-file".to_string(), "/dev/stderr".to_string()];
+    let on_local = starting("anthropic", conversation("local", None));
 
-    let start = start_of(assemble(&adding, inputs()).expect("a plan"));
+    let start = start_of(planned(checked(on_local, None).expect("a start"), &adding));
 
-    assert_eq!(
-        start["launch_args"],
-        serde_json::json!(["--extra", "--debug-file", "/dev/stderr"])
-    );
-}
-
-fn asking_for(model: &str, inputs: LaunchInputs) -> LaunchInputs {
-    LaunchInputs {
-        conversation: Some(selection("claude-code", Some(model), "anthropic").into()),
-        ..inputs
-    }
+    let args = start["launch_args"].as_array().expect("arguments");
+    assert_eq!(args[0], "--exclude-dynamic-system-prompt-sections");
+    assert_eq!(args[args.len() - 2..], ["--debug-file", "/dev/stderr"]);
 }
 
 #[test]
 fn the_model_of_the_pair_beats_the_saved_one_and_a_bad_one_is_refused() {
-    let plan = assemble(&request(), asking_for("sonnet", inputs())).expect("a plan");
+    let plan = plan_of(on_the_subscription(Some("sonnet")), Some("opus"));
     assert_eq!(start_of(plan)["model"], "sonnet");
 
-    let Err(error) = assemble(&request(), asking_for("not a model", inputs())) else {
+    let Err(error) = checked(on_the_subscription(Some("not a model")), None) else {
         panic!("refused");
     };
     assert_eq!(
@@ -96,36 +109,46 @@ fn the_model_of_the_pair_beats_the_saved_one_and_a_bad_one_is_refused() {
 
 #[test]
 fn a_conversation_on_the_account_default_ignores_the_saved_model() {
-    let plan = assemble(&request(), asking_for("default", inputs())).expect("a plan");
+    let plan = plan_of(on_the_subscription(Some("default")), Some("opus"));
 
     assert_eq!(start_of(plan)["model"], "default");
 }
 
 #[test]
-fn another_provider_gets_no_model_effort_pin_is_checked_and_the_resume_ids_are_validated() {
-    let mut other = inputs();
-    other.provider = provider(LlmProviderKind::Local);
-    other.effort_pin = Some("turbo".to_string());
-    let start = start_of(assemble(&request(), other).expect("a plan"));
+fn a_routed_configuration_gets_no_model_and_an_unknown_effort_pin_is_dropped() {
+    let mut routed = starting("local", conversation("local", None));
+    routed.effort_pin = Some("turbo".to_string());
+
+    let start = start_of(plan_of(routed, Some("opus")));
+
     assert!(start.get("model").is_none());
     assert!(start.get("effort").is_none());
+}
 
-    let mut resuming = request();
-    resuming.resume = Some(Resume {
-        session_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
-        at_message: Some("bad id!".to_string()),
-    });
-    let Err(error) = assemble(&resuming, inputs()) else {
-        panic!("refused");
-    };
-    assert!(error
-        .to_string()
-        .contains("retry uuid contains invalid character"));
-    resuming.resume = Some(Resume {
-        session_id: "../x".to_string(),
-        at_message: None,
-    });
-    assert!(assemble(&resuming, inputs()).is_err());
+fn continuing(session_id: &str, at_message: Option<&str>) -> Result<Option<Resumed>, String> {
+    let dir = tempfile::tempdir().expect("a directory");
+    let history = crate::chat_history::ChatHistory::open(dir.path(), "acme").expect("a history");
+    resumed(&Start::Continue {
+        conversation: history.recorded(session_id, None).expect("a conversation"),
+        pick: None,
+        at_message: at_message.map(str::to_string),
+    })
+}
+
+#[test]
+fn a_conversation_continues_only_from_valid_ids() {
+    const SESSION: &str = "550e8400-e29b-41d4-a716-446655440000";
+
+    let from_a_message = continuing(SESSION, Some("msg_01"))
+        .expect("valid")
+        .expect("a conversation");
+    assert_eq!(from_a_message.session_id, SESSION);
+    assert_eq!(from_a_message.at_message.as_deref(), Some("msg_01"));
+    assert!(continuing(SESSION, Some("bad id!"))
+        .err()
+        .is_some_and(|e| e.contains("retry uuid contains invalid character")));
+    assert!(continuing("not-a-session", None).is_err());
+    assert!(matches!(resumed(&Start::NewChat { pick: None }), Ok(None)));
 }
 
 #[test]
@@ -177,45 +200,11 @@ fn a_message_id_to_resume_from_is_a_short_word_of_letters_digits_dash_and_unders
     assert!(validate_message_id(&"a".repeat(129)).is_err());
 }
 
-fn selection(harness: &str, model: Option<&str>, configuration: &str) -> DefaultPair {
-    DefaultPair {
-        harness: harness.to_string(),
-        model: model.map(str::to_string),
-        configuration_id: configuration.to_string(),
-    }
-}
-
-fn start_on(
-    applied: crate::config::LlmConfig,
-    switch_to: Option<ConversationPair>,
-) -> LaunchInputs {
-    let switch = switch_to.as_ref().map(|conversation| {
-        crate::compose::session_switch(&applied, conversation)
-            .expect("served")
-            .expect("a switch")
-    });
-    let dir = tempfile::tempdir().expect("a directory");
-    inputs_of(
-        dir.path(),
-        "acme",
-        TabStart {
-            plugin: claude_code(),
-            conversation: switch_to,
-            switch,
-            applied,
-            flags: vec!["--project-only".to_string()],
-            effort_pin: None,
-            pinned: None,
-        },
-    )
-}
-
 #[test]
-fn a_session_on_its_own_environment_runs_its_provider_without_the_project_flags_model_or_impose() {
-    let applied = crate::compose::session_env_test_support::project("anthropic");
-    let on_openrouter = selection("claude-code", Some("vendor/x"), "openrouter");
+fn a_session_on_its_own_environment_runs_its_provider_without_a_model_or_an_impose() {
+    let on_openrouter = starting("anthropic", conversation("openrouter", Some("vendor/x")));
 
-    let plan = assemble(&request(), start_on(applied, Some(on_openrouter.into()))).expect("a plan");
+    let plan = plan_of(on_openrouter, None);
 
     assert!(plan.session_env.is_some());
     assert!(plan.spawn_impose.is_none());
@@ -228,72 +217,42 @@ fn a_session_on_its_own_environment_runs_its_provider_without_the_project_flags_
 }
 
 #[test]
-fn a_session_in_the_environment_of_the_container_keeps_the_project_flags_and_the_default_provider()
-{
-    let applied = crate::compose::session_env_test_support::project("anthropic");
+fn a_session_in_the_environment_of_the_container_gets_a_model_the_container_misses_imposed() {
+    let checked = checked(starting("local", conversation("local", None)), None).expect("a start");
+    let served = checked
+        .settled
+        .served_by(&Container::AsConfigured)
+        .expect("served");
 
-    let plan = assemble(&request(), start_on(applied, None)).expect("a plan");
+    let plan = checked.planned(served, Some("local/other"), &request());
 
     assert!(plan.session_env.is_none());
-    assert_eq!(plan.provider.entry_id, "anthropic");
-    assert_eq!(
-        start_of(plan)["launch_args"],
-        serde_json::json!(["--project-only"])
-    );
-}
-
-#[test]
-fn a_routed_session_runs_on_the_model_and_the_window_it_is_served_with() {
-    let applied = crate::compose::session_env_test_support::project("anthropic");
-    let on_local = selection("claude-code", None, "local");
-
-    let plan = assemble(&request(), start_on(applied, Some(on_local.into()))).expect("a plan");
-
-    assert_eq!(
-        plan.conversation,
-        Some(ConversationPair {
-            pair: selection("claude-code", Some("qwen3"), "local"),
-            context_tokens: Some(32_768),
-        })
-    );
+    assert_eq!(plan.spawn_impose.as_deref(), Some("local/qwen3"));
 }
 
 #[test]
 fn an_anthropic_session_runs_on_the_model_it_launched_with() {
-    let conversation_of = |inputs| {
-        assemble(&request(), inputs)
-            .expect("a plan")
-            .conversation
-            .expect("a pair")
-            .pair
-            .model
-    };
-    let on_the_account_default = |saved: Option<&str>| LaunchInputs {
-        conversation: Some(selection("claude-code", None, "anthropic").into()),
-        saved_model: saved.map(str::to_string),
-        ..inputs()
-    };
-
-    for (saved, runs) in [
-        (Some("claude-sonnet-5"), "claude-sonnet-5"),
-        (Some("fable"), "claude-fable-5-2"),
-        (None, "default"),
+    for (asked, saved, runs) in [
+        (None, Some("claude-sonnet-5"), "claude-sonnet-5"),
+        (None, Some("fable"), "claude-fable-5-2"),
+        (None, None, "default"),
+        (Some("claude-opus-5[1m]"), None, "claude-opus-5[1m]"),
     ] {
-        assert_eq!(
-            conversation_of(on_the_account_default(saved)).as_deref(),
-            Some(runs)
-        );
+        let plan = plan_of(on_the_subscription(asked), saved);
+
+        assert_eq!(plan.conversation.model(), Some(runs));
+        assert_eq!(plan.conversation.configuration_id(), "anthropic");
     }
-    assert_eq!(
-        conversation_of(asking_for("claude-opus-5[1m]", inputs())).as_deref(),
-        Some("claude-opus-5[1m]")
-    );
 }
 
-fn pinned_model(model: &str) -> speedwave_llm_config::PinnedDefault {
-    speedwave_llm_config::PinnedDefault::of(
-        Some(&selection("claude-code", Some(model), "anthropic")),
-        speedwave_llm_config::PinnedFields {
+fn pinned_model(model: &str) -> PinnedDefault {
+    PinnedDefault::of(
+        Some(&DefaultPair {
+            harness: "claude-code".to_string(),
+            model: Some(model.to_string()),
+            configuration_id: "anthropic".to_string(),
+        }),
+        PinnedFields {
             harness: true,
             model: true,
             configuration: true,
@@ -302,40 +261,34 @@ fn pinned_model(model: &str) -> speedwave_llm_config::PinnedDefault {
     .expect("a pin")
 }
 
-fn under_a_pin_of(model: &str) -> LaunchInputs {
-    LaunchInputs {
-        pinned: Some(pinned_model(model)),
-        conversation: Some(selection("claude-code", Some(model), "anthropic").into()),
-        ..inputs()
+fn under_a_pin_of(pinned: &str, asked: Option<&str>) -> TabStart {
+    TabStart {
+        pinned: Some(pinned_model(pinned)),
+        ..on_the_subscription(asked)
     }
-}
-
-fn started_with(model: Option<&str>, inputs: LaunchInputs) -> Result<Plan, String> {
-    let inputs = match model {
-        Some(model) => asking_for(model, inputs),
-        None => inputs,
-    };
-    assemble(&request(), inputs).map_err(|e| e.to_string())
 }
 
 #[test]
 fn a_model_off_the_organization_pin_of_the_model_is_refused_and_names_the_policy() {
-    let Err(error) = started_with(Some("claude-sonnet-5"), under_a_pin_of("claude-opus-5")) else {
+    let Err(error) = checked(
+        under_a_pin_of("claude-opus-5", Some("claude-sonnet-5")),
+        None,
+    ) else {
         panic!("refused");
     };
 
     assert_eq!(
-        error,
+        error.to_string(),
         "the policy of your organization sets the model of this project to 'claude-opus-5', so a session cannot start on another one"
     );
 }
 
 #[test]
 fn the_pinned_model_runs_whatever_the_project_saved_and_the_session_keeps_the_pin() {
-    let mut saved_elsewhere = under_a_pin_of("claude-opus-5");
-    saved_elsewhere.saved_model = Some("claude-sonnet-5".to_string());
-
-    let plan = started_with(None, saved_elsewhere).expect("a plan");
+    let plan = plan_of(
+        under_a_pin_of("claude-opus-5", None),
+        Some("claude-sonnet-5"),
+    );
 
     assert_eq!(plan.pinned, Some(pinned_model("claude-opus-5")));
     assert_eq!(start_of(plan)["model"], "claude-opus-5");
@@ -344,9 +297,7 @@ fn the_pinned_model_runs_whatever_the_project_saved_and_the_session_keeps_the_pi
 #[test]
 fn a_model_that_names_the_pinned_one_differently_starts_under_the_pin() {
     let launched = |model| {
-        start_of(started_with(Some(model), under_a_pin_of("claude-opus-5")).expect("a plan"))
-            ["model"]
-            .clone()
+        start_of(plan_of(under_a_pin_of("claude-opus-5", Some(model)), None))["model"].clone()
     };
 
     assert_eq!(launched("claude-opus-5[1m]"), "claude-opus-5[1m]");

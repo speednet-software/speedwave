@@ -253,7 +253,7 @@ fn pin_needs_rewrite(id: &str, pin: &str, wire_id: &str) -> bool {
 fn picker_for(
     registry: &SharedChatSessions,
     project: &str,
-    tab_id: Option<&str>,
+    tab_id: &str,
 ) -> Result<Option<ModelPicker>, String> {
     let kind = registry
         .session_for_queries(project, tab_id)
@@ -280,11 +280,11 @@ fn rows_of(kind: LlmProviderKind, state: &SessionInfoState) -> Option<ModelPicke
 #[tauri::command]
 pub(crate) fn list_model_picker(
     project: String,
-    tab_id: Option<String>,
+    tab_id: String,
     state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<Option<ModelPicker>, String> {
     check_project(&project)?;
-    picker_for(state.inner(), &project, tab_id.as_deref())
+    picker_for(state.inner(), &project, &tab_id)
 }
 
 #[cfg(test)]
@@ -1045,6 +1045,8 @@ mod tests {
         );
     }
 
+    use crate::chat_registry::test_support::TEST_TAB_ID;
+
     fn idle_registry(project: &str) -> (SharedChatSessions, crate::chat_registry::TabEntry) {
         crate::chat_registry::test_support::registry_with(project)
     }
@@ -1053,10 +1055,10 @@ mod tests {
     fn picker_offers_no_rows_until_the_session_reports_its_models() {
         let (registry, entry) = idle_registry("proj");
 
-        assert_eq!(picker_for(&registry, "proj", None).unwrap(), None);
+        assert_eq!(picker_for(&registry, "proj", TEST_TAB_ID).unwrap(), None);
 
         let held = entry.session.lock().unwrap();
-        let respawning = picker_for(&registry, "proj", None);
+        let respawning = picker_for(&registry, "proj", TEST_TAB_ID);
         drop(held);
         assert_eq!(respawning.unwrap(), None);
         for state in [SessionInfoState::Pending, SessionInfoState::Unavailable] {
@@ -1081,6 +1083,6 @@ mod tests {
     fn picker_offers_no_rows_for_a_project_without_a_tab() {
         let registry: SharedChatSessions =
             std::sync::Arc::new(crate::chat_registry::ChatSessions::default());
-        assert_eq!(picker_for(&registry, "proj", None).unwrap(), None);
+        assert_eq!(picker_for(&registry, "proj", TEST_TAB_ID).unwrap(), None);
     }
 }

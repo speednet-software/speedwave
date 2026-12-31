@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::SettingsError;
 use super::plan::Influence;
-use crate::compose::Fingerprints;
+use crate::compose::{AppliedLlm, Fingerprints};
 
 const FORMAT_VERSION: u32 = 1;
 pub(super) const MISSING_ENTRY: &str = "no entry in applied.json";
@@ -18,6 +18,8 @@ struct AppliedFile {
     failures: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     managed: Influence,
+    #[serde(default, skip_serializing_if = "AppliedLlm::is_empty")]
+    llm: AppliedLlm,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -25,6 +27,7 @@ pub(super) struct AppliedState {
     pub(super) services: Fingerprints,
     pub(super) failures: BTreeSet<String>,
     pub(super) managed: Influence,
+    pub(super) llm: AppliedLlm,
 }
 
 pub(super) enum Verdict {
@@ -54,6 +57,7 @@ fn parse(path: &Path, text: &str) -> Option<AppliedState> {
             services: file.services,
             failures: file.failures,
             managed: file.managed,
+            llm: file.llm,
         }),
         Ok(file) => {
             log::warn!(
@@ -81,6 +85,7 @@ pub(super) fn write(
         services: state.services.clone(),
         failures: state.failures.clone(),
         managed: state.managed.clone(),
+        llm: state.llm.clone(),
     })
     .map_err(|error| SettingsError::invalid(&path, error))?;
     if let Some(dir) = path.parent() {
@@ -155,6 +160,19 @@ mod tests {
                 "claude".to_string(),
                 BTreeSet::from(["PII policy".to_string()]),
             )]),
+            llm: serde_json::from_value(serde_json::json!({
+                "claude": {
+                    "provider": {
+                        "configuration_id": "local",
+                        "kind": "local",
+                        "model": "qwen3",
+                        "context_tokens": 32768,
+                    },
+                    "proxied": true,
+                },
+                "proxy": {"anthropic": "anthropic_oauth", "configurations": ["local"]},
+            }))
+            .unwrap(),
         };
 
         write(dir.path(), "p", &value).unwrap();
@@ -191,6 +209,7 @@ mod tests {
 
         assert!(read.failures.is_empty());
         assert!(read.managed.is_empty());
+        assert!(read.llm.is_empty());
     }
 
     #[cfg(unix)]

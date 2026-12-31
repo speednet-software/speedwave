@@ -17,7 +17,7 @@ export function makeChatPair(
     model: null,
     configuration_id: id,
     context_tokens: null,
-    of_session: true,
+    state: 'running',
     configuration: {
       id,
       kind,

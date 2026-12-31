@@ -94,9 +94,23 @@ impl HistoryExport for FakeExporter {
     }
 }
 
+fn pair(model: &str) -> ConversationPair {
+    pair_of(CLAUDE, model)
+}
+
+fn pair_of(harness: &str, model: &str) -> ConversationPair {
+    serde_json::from_value(serde_json::json!({
+        "harness": harness,
+        "model": model,
+        "configuration_id": "openrouter",
+        "context_tokens": 8192,
+    }))
+    .unwrap()
+}
+
 fn start(resume: Option<ResumeFrom>) -> SessionStart {
     SessionStart {
-        harness: CLAUDE.to_string(),
+        pair: pair("vendor/x"),
         resume,
     }
 }
@@ -451,7 +465,7 @@ fn a_file_without_a_header_is_listed_from_its_messages() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].preview, "question");
     assert_eq!(listed[0].harness, None);
-    history.check_resume(FIRST, "another-harness").unwrap();
+    assert_eq!(history.recorded(FIRST, None).unwrap().pair(), None);
 }
 
 #[test]
@@ -533,39 +547,143 @@ fn a_conversation_of_another_harness_is_not_resumed() {
     let history = history(&dir);
     let recorder = history.begin_session(
         SessionStart {
-            harness: "other".to_string(),
+            pair: pair_of("other", "vendor/x"),
             resume: None,
         },
         Box::new(FakeExporter::default()),
     );
     record_turn(&recorder, FIRST, "question", "answer text", "r1");
 
-    let error = history.check_resume(FIRST, CLAUDE).unwrap_err();
+    let error = history.recorded(FIRST, None).unwrap_err();
 
     assert!(matches!(
         &error,
         HistoryError::HarnessMismatch { recorded, active } if recorded == "other" && active == CLAUDE
     ));
     assert!(error.to_string().contains("other"));
-    history.check_resume(FIRST, "other").unwrap();
 }
 
 #[test]
-fn a_conversation_the_history_does_not_hold_counts_as_claude_code() {
+fn a_conversation_the_history_does_not_hold_has_only_the_pair_its_tab_knows() {
     let dir = tempfile::tempdir().unwrap();
     let history = history(&dir);
 
-    history.check_resume(FIRST, CLAUDE).unwrap();
-    let error = history.check_resume(FIRST, "other").unwrap_err();
+    let unknown = history.recorded(FIRST, None).unwrap();
+    let known = history.recorded(FIRST, Some(pair("vendor/x"))).unwrap();
 
+    assert_eq!(unknown.session_id(), FIRST);
+    assert_eq!(unknown.pair(), None);
+    assert_eq!(known.pair(), Some(&pair("vendor/x")));
     assert!(matches!(
-        error,
-        HistoryError::HarnessMismatch { recorded, .. } if recorded == CLAUDE
-    ));
-    assert!(matches!(
-        history.check_resume("../x", CLAUDE),
+        history.recorded("../x", None),
         Err(HistoryError::InvalidId)
     ));
+}
+
+fn header_of(dir: &tempfile::TempDir, session: &str) -> (std::path::PathBuf, serde_json::Value) {
+    let path = dir
+        .path()
+        .join(crate::consts::CHAT_HISTORY_SUBDIR)
+        .join("demo")
+        .join(format!("{session}.jsonl"));
+    let stored = std::fs::read_to_string(&path).unwrap();
+    let header = serde_json::from_str(stored.lines().next().unwrap()).unwrap();
+    (path, header)
+}
+
+#[test]
+fn a_conversation_keeps_the_pair_it_ran_on_after_its_tab_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = history(&dir).begin_session(start(None), Box::new(FakeExporter::default()));
+    record_turn(&recorder, FIRST, "question", "answer text", "r1");
+    drop(recorder);
+
+    let recorded = history(&dir).recorded(FIRST, None).unwrap();
+
+    assert_eq!(recorded.pair(), Some(&pair("vendor/x")));
+}
+
+#[test]
+fn a_switch_after_the_last_turn_is_recorded_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = history(&dir).begin_session(start(None), Box::new(FakeExporter::default()));
+    record_turn(&recorder, FIRST, "question", "answer text", "r1");
+
+    recorder.record_pair(pair("vendor/y"));
+
+    let recorded = history(&dir).recorded(FIRST, None).unwrap();
+    assert_eq!(recorded.pair(), Some(&pair("vendor/y")));
+}
+
+#[test]
+fn a_conversation_from_before_the_pair_was_recorded_gets_one_when_it_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = history(&dir);
+    history.import_legacy(
+        CLAUDE,
+        &[LegacySession {
+            session_id: FIRST.to_string(),
+            title: None,
+        }],
+        &FakeExporter::with(&[(FIRST, vec![user("earlier", None)])]),
+        &|| true,
+    );
+    let before = history.recorded(FIRST, None).unwrap();
+
+    let _recorder = history.begin_session(
+        start(resume_of(FIRST, None)),
+        Box::new(FakeExporter::default()),
+    );
+
+    assert_eq!(before.pair(), None);
+    let after = history.recorded(FIRST, None).unwrap();
+    assert_eq!(after.pair(), Some(&pair("vendor/x")));
+}
+
+#[test]
+fn a_stored_pair_that_is_not_valid_counts_as_never_recorded_and_the_conversation_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = history(&dir).begin_session(start(None), Box::new(FakeExporter::default()));
+    record_turn(&recorder, FIRST, "question", "answer text", "r1");
+    drop(recorder);
+    let (path, mut header) = header_of(&dir, FIRST);
+    let messages: String = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .map(|line| format!("{line}\n"))
+        .collect();
+
+    for invalid in [
+        serde_json::json!(7),
+        serde_json::json!({"harness": "", "configuration_id": "openrouter"}),
+        serde_json::json!({"harness": CLAUDE, "configuration_id": "openrouter", "model": "--flag"}),
+    ] {
+        header["pair"] = invalid;
+        std::fs::write(&path, format!("{header}\n{messages}")).unwrap();
+
+        assert_eq!(history(&dir).recorded(FIRST, None).unwrap().pair(), None);
+        assert_eq!(history(&dir).list().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn the_header_holds_the_pair_and_nothing_else_of_the_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = history(&dir).begin_session(start(None), Box::new(FakeExporter::default()));
+    record_turn(&recorder, FIRST, "question", "answer text", "r1");
+
+    let (_, header) = header_of(&dir, FIRST);
+
+    assert_eq!(
+        header["pair"],
+        serde_json::json!({
+            "harness": CLAUDE,
+            "model": "vendor/x",
+            "configuration_id": "openrouter",
+            "context_tokens": 8192,
+        })
+    );
 }
 
 #[test]
@@ -856,7 +974,7 @@ fn a_header_is_not_read_from_a_file_that_is_not_a_regular_one() {
     let history = history(&dir);
     let recorder = history.begin_session(
         SessionStart {
-            harness: "other".to_string(),
+            pair: pair_of("other", "vendor/x"),
             resume: None,
         },
         Box::new(FakeExporter::default()),
@@ -885,7 +1003,7 @@ fn a_header_is_not_read_from_a_file_that_is_not_a_regular_one() {
         }
     });
 
-    let outcome = history.check_resume(FIRST, CLAUDE);
+    let outcome = history.recorded(FIRST, None);
     std::fs::remove_file(&path).unwrap();
 
     outcome.unwrap();
@@ -917,7 +1035,7 @@ fn a_fifo_in_the_history_directory_is_not_opened() {
 
     std::thread::spawn(move || {
         let outcome = (
-            history.check_resume(FIRST, CLAUDE).is_ok(),
+            history.recorded(FIRST, None).is_ok(),
             history.read(FIRST).is_err(),
         );
         let _ = done.send(outcome);

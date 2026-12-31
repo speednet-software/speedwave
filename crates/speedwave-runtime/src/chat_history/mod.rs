@@ -9,6 +9,7 @@ pub use record::Recorder;
 
 use crate::harness_session::{HarnessSession, OperationFailure};
 use speedwave_harness_protocol::HistoryMessage;
+use speedwave_llm_config::ConversationPair;
 use std::path::Path;
 use std::time::Duration;
 use store::{Change, Store};
@@ -123,6 +124,25 @@ impl HistoryExport for HarnessSession {
     }
 }
 
+/// A conversation with the pair it ran on, when one was recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedConversation {
+    session_id: String,
+    pair: Option<ConversationPair>,
+}
+
+impl RecordedConversation {
+    /// Harness session id of the conversation.
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// The pair the conversation ran on.
+    pub fn pair(&self) -> Option<&ConversationPair> {
+        self.pair.as_ref()
+    }
+}
+
 /// A conversation a session continues.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumeFrom {
@@ -137,8 +157,8 @@ pub struct ResumeFrom {
 /// What the chat history needs to know when a session starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionStart {
-    /// Slug of the harness the session runs.
-    pub harness: String,
+    /// The pair the session runs on.
+    pub pair: ConversationPair,
     /// The conversation the session continues, when it continues one.
     pub resume: Option<ResumeFrom>,
 }
@@ -191,18 +211,23 @@ impl ChatHistory {
         self.store.update(session_id, |_| (Change::Remove, ()))
     }
 
-    /// Refuses to resume a conversation that another harness recorded than `active_harness`.
-    pub fn check_resume(&self, session_id: &str, active_harness: &str) -> Result<(), HistoryError> {
-        let recorded = match self.meta_of_checked(session_id)? {
-            Some(meta) => meta.harness,
-            None => Some(crate::harness::claude_code().manifest().slug.clone()),
-        };
-        match recorded {
-            Some(recorded) if recorded != active_harness => Err(HistoryError::HarnessMismatch {
-                recorded,
-                active: active_harness.to_string(),
+    /// The conversation to go on with, on the pair `ran` or else the recorded one.
+    pub fn recorded(
+        &self,
+        session_id: &str,
+        ran: Option<ConversationPair>,
+    ) -> Result<RecordedConversation, HistoryError> {
+        let meta = self.meta_of_checked(session_id)?;
+        let active = &crate::harness::claude_code().manifest().slug;
+        match meta.as_ref().and_then(|meta| meta.harness.as_ref()) {
+            Some(recorded) if recorded != active => Err(HistoryError::HarnessMismatch {
+                recorded: recorded.clone(),
+                active: active.clone(),
             }),
-            _ => Ok(()),
+            _ => Ok(RecordedConversation {
+                session_id: session_id.to_string(),
+                pair: ran.or(meta.and_then(|meta| meta.pair)),
+            }),
         }
     }
 
@@ -214,10 +239,13 @@ impl ChatHistory {
     ) -> Recorder {
         let store = self.store.clone();
         match start.resume {
-            None => Recorder::new(store, start.harness, None, false),
+            None => Recorder::new(store, start.pair, None, false),
             Some(resume) => {
-                let prepared = self.prepare_resume(&start.harness, &resume, exporter);
-                Recorder::new(store, start.harness, Some(resume.session_id), !prepared)
+                let prepared = self.prepare_resume(start.pair.harness(), &resume, exporter);
+                let pair = start.pair.clone();
+                let recorder = Recorder::new(store, start.pair, Some(resume.session_id), !prepared);
+                recorder.record_pair(pair);
+                recorder
             }
         }
     }

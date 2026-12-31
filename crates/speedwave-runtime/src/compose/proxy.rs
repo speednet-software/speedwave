@@ -1,3 +1,4 @@
+use super::applied_llm::ProxyRoutes;
 use crate::config::{
     GitRepositoryLists, LlmConfig, LlmProviderEntry, LlmProviderKind, ResolvedClaudeConfig,
     ResolvedIntegrationsConfig,
@@ -33,6 +34,8 @@ struct RenderRoute {
     #[serde(skip_serializing_if = "Option::is_none")]
     format: Option<&'static str>,
 }
+
+const ANTHROPIC_ROUTE: &str = "anthropic";
 
 const NATIVE_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 
@@ -156,6 +159,7 @@ impl ServedConfigurations {
 
 pub(super) struct RenderedProxyConfig {
     pub(super) content: String,
+    pub(super) routes: ProxyRoutes,
     pub(super) ner_url: Option<String>,
 }
 
@@ -282,30 +286,27 @@ fn render_proxy_config_in(
 ) -> anyhow::Result<RenderedProxyConfig> {
     crate::validation::validate_project_name(project)?;
     let ner = super::pii_ner::ner_config_in(data_dir, pii_ner_enabled)?;
-    let content = render_proxy_config_full(
+    let routes = proxy_routes(
         llm,
         responses,
-        ner.as_ref(),
-        git_forges,
         anthropic,
         crate::harness::claude_code(),
         &crate::harness::registered_descriptions(),
     );
     Ok(RenderedProxyConfig {
-        content,
+        routes: message_routes(&routes, llm),
+        content: serialize_proxy_config(routes, ner.as_ref(), git_forges),
         ner_url: ner.map(|ner| ner.url().to_string()),
     })
 }
 
-fn render_proxy_config_full(
+fn proxy_routes(
     llm: &LlmConfig,
     responses: &[Configuration],
-    ner: Option<&super::pii_ner::NerRenderConfig>,
-    git_forges: &[GitForge],
     anthropic: Option<AnthropicEndpoint>,
     harness: &crate::harness::HarnessPlugin,
     harnesses: &[HarnessDescription],
-) -> String {
+) -> Vec<RenderRoute> {
     let speaks_anthropic = harness
         .manifest()
         .wire_formats
@@ -322,7 +323,7 @@ fn render_proxy_config_full(
         Vec::new()
     };
     routes.extend(responses_routes(responses, harnesses));
-    serialize_proxy_config(routes, ner, git_forges)
+    routes
 }
 
 fn harness_routes(
@@ -336,7 +337,7 @@ fn harness_routes(
 
     if let Some(anthropic) = anthropic.filter(|_| harness.grants_subscription_route()) {
         routes.push(RenderRoute {
-            prefix: "anthropic".into(),
+            prefix: ANTHROPIC_ROUTE.into(),
             base_url: anthropic.base_url,
             auth: RouteAuth::Bare("passthrough"),
             provider_kind: anthropic_kind,
@@ -455,6 +456,20 @@ fn responses_route(configuration: &Configuration) -> Option<RenderRoute> {
     })
 }
 
+fn message_routes(routes: &[RenderRoute], llm: &LlmConfig) -> ProxyRoutes {
+    let (anthropic, configurations): (Vec<&RenderRoute>, Vec<&RenderRoute>) = routes
+        .iter()
+        .filter(|route| route.format.is_none())
+        .partition(|route| route.prefix == ANTHROPIC_ROUTE);
+    ProxyRoutes {
+        anthropic: (!anthropic.is_empty()).then(|| super::llm::anthropic_route_kind(llm)),
+        configurations: configurations
+            .iter()
+            .map(|route| route.prefix.clone())
+            .collect(),
+    }
+}
+
 fn serialize_proxy_config(
     routes: Vec<RenderRoute>,
     ner: Option<&super::pii_ner::NerRenderConfig>,
@@ -507,6 +522,19 @@ mod tests {
 
     fn native_endpoint() -> Option<AnthropicEndpoint> {
         Some(AnthropicEndpoint::of(None, "proj"))
+    }
+
+    fn render_proxy_config_full(
+        llm: &LlmConfig,
+        responses: &[Configuration],
+        ner: Option<&super::super::pii_ner::NerRenderConfig>,
+        git_forges: &[GitForge],
+        anthropic: Option<AnthropicEndpoint>,
+        harness: &crate::harness::HarnessPlugin,
+        harnesses: &[HarnessDescription],
+    ) -> String {
+        let routes = proxy_routes(llm, responses, anthropic, harness, harnesses);
+        serialize_proxy_config(routes, ner, git_forges)
     }
 
     fn render_full_mix(forges: &[GitForge], endpoint: AnthropicEndpoint) -> String {

@@ -1,260 +1,274 @@
-use super::session::{Resume, SessionRequest};
+use super::session::SessionRequest;
 use super::OpenError;
-use crate::compose::{SessionEnv, SessionSwitch};
-use crate::config::{self, LlmProviderEntry, LlmProviderKind};
+use crate::compose::{SessionEnv, SessionProvider};
+use crate::config::{LlmConfig, LlmProviderEntry, LlmProviderKind};
 use crate::defaults::{resolve_model_alias, DEFAULT_FLAGS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS};
-use crate::harness::{claude_code, HarnessPlugin};
-use crate::llm_selection::TabStart;
+use crate::harness::claude_code;
+use crate::llm_selection::{running_container, LeftPair, SettledPair, Start, TabStart};
 use crate::runtime::LockedRuntime;
 use speedwave_claude_code_adapter::CONTAINER_PROJECT_DIR;
-use speedwave_harness_protocol::{CoreMessage, ResumeSnapshot};
-use speedwave_llm_config::{ConversationPair, DefaultPair, PinnedDefault};
+use speedwave_harness_protocol::CoreMessage;
+use speedwave_llm_config::{ConversationPair, PinnedDefault};
 use std::path::Path;
 
 const MAX_MESSAGE_ID_LEN: usize = 128;
-
-const COMPOSE_MODEL_ENV: &str = "ANTHROPIC_MODEL";
 
 pub(super) struct Provider {
     pub(super) kind: LlmProviderKind,
     pub(super) entry_id: String,
     pub(super) entry_model: Option<String>,
-    pub(super) other_entries: Vec<String>,
+    pub(super) other_entries: Vec<(String, LlmProviderKind)>,
 }
 
 /// A start that passed its checks.
 pub struct CheckedStart {
-    conversation: Option<ConversationPair>,
-    plugin: &'static HarnessPlugin,
-    switch: Option<SessionSwitch>,
+    project: String,
+    settled: SettledPair,
+    left: Option<LeftPair>,
+    inputs: LaunchInputs,
+}
+
+struct Resumed {
+    session_id: String,
+    at_message: Option<String>,
+}
+
+struct LaunchInputs {
+    model: Option<String>,
+    launch_settings: Option<String>,
+    effort: Option<String>,
+    resume: Option<Resumed>,
+    pinned: Option<PinnedDefault>,
+}
+
+pub(super) struct Plan {
+    pub(super) project: String,
+    pub(super) start: CoreMessage,
+    pub(super) provider: Provider,
+    pub(super) spawn_impose: Option<String>,
+    pub(super) session_env: Option<SessionEnv>,
+    pub(super) pinned: Option<PinnedDefault>,
+    pub(super) conversation: ConversationPair,
+}
+
+/// Checks what a session starts.
+pub fn check_start(project: &str, start: &Start) -> Result<CheckedStart, OpenError> {
+    let resume = resumed(start).map_err(OpenError::Refused)?;
+    let checked = crate::llm_selection::tab_start(project, start).map_err(refused)?;
+    CheckedStart::of(crate::consts::data_dir(), project, checked, resume)
 }
 
 impl CheckedStart {
-    /// The pair the start runs on.
-    pub fn conversation(&self) -> Option<&ConversationPair> {
-        self.conversation.as_ref()
+    /// Why the start left the pair it was asked for.
+    pub fn left(&self) -> Option<&LeftPair> {
+        self.left.as_ref()
+    }
+
+    /// The conversation the start continues.
+    pub fn continues(&self) -> Option<&str> {
+        let resume = self.inputs.resume.as_ref();
+        resume.map(|resume| resume.session_id.as_str())
+    }
+
+    /// The message the start continues from.
+    pub fn at_message(&self) -> Option<&str> {
+        let resume = self.inputs.resume.as_ref();
+        resume.and_then(|resume| resume.at_message.as_deref())
     }
 
     /// Whether the sign-in of the start is in order.
     pub fn check_signed_in(
         &self,
         runtime: &LockedRuntime,
-        project: &str,
         ensure_healthy: impl FnOnce(&LockedRuntime, &str) -> anyhow::Result<()>,
     ) -> anyhow::Result<bool> {
         crate::harness::check_signed_in(
-            self.plugin,
+            self.settled.plugin,
             runtime,
-            project,
-            self.switch.as_ref(),
-            ensure_healthy,
+            &self.project,
+            self.settled.entry.kind,
+            |runtime, container| {
+                ensure_healthy(runtime, container)?;
+                Ok(self.served_now()?.exec_env())
+            },
         )
+    }
+
+    pub(super) fn into_plan(self, request: &SessionRequest) -> Result<Plan, OpenError> {
+        let container = running_container(crate::consts::data_dir(), &self.project);
+        let served = self.settled.served_by(&container).map_err(refused)?;
+        Ok(self.planned(served, container.unrecorded_model(), request))
+    }
+
+    fn of(
+        data_dir: &Path,
+        project: &str,
+        start: TabStart,
+        resume: Option<Resumed>,
+    ) -> Result<Self, OpenError> {
+        let TabStart {
+            settled,
+            left,
+            effort_pin,
+            pinned,
+        } = start;
+        let is_anthropic = settled.entry.kind.is_anthropic();
+        let model = is_anthropic
+            .then(|| {
+                let saved = crate::llm_selection::saved_model_in(data_dir, project);
+                launch_model(&settled.conversation, pinned.as_ref(), saved.as_deref())
+            })
+            .transpose()
+            .map_err(OpenError::Refused)?;
+        let launch_settings = is_anthropic
+            .then(|| {
+                let saved = crate::claude_settings::get_model_picker(data_dir, project);
+                claude_code().picker_settings(saved.as_ref())
+            })
+            .flatten();
+        Ok(Self {
+            project: project.to_string(),
+            settled: running_model(settled, model.as_deref()),
+            left,
+            inputs: LaunchInputs {
+                model,
+                launch_settings,
+                effort: launch_effort_level(effort_pin.as_deref()),
+                resume,
+                pinned,
+            },
+        })
+    }
+
+    fn served_now(&self) -> Result<SessionProvider, OpenError> {
+        self.settled
+            .served_by(&running_container(crate::consts::data_dir(), &self.project))
+            .map_err(refused)
+    }
+
+    fn planned(
+        self,
+        served: SessionProvider,
+        rendered_model: Option<&str>,
+        request: &SessionRequest,
+    ) -> Plan {
+        let provider = Provider::of(&served.entry, &self.settled.llm);
+        let spawn_impose = rendered_model
+            .filter(|_| served.env.is_none())
+            .and_then(|rendered| {
+                soft_impose_target(
+                    provider.kind,
+                    &provider.entry_id,
+                    provider.entry_model.as_deref(),
+                    rendered,
+                )
+            });
+        let resume_snapshot = self
+            .inputs
+            .resume
+            .as_ref()
+            .and(request.resume_snapshot.clone().map(Box::new));
+        let (resume_session_id, resume_at_message) = match self.inputs.resume {
+            Some(resume) => (Some(resume.session_id), resume.at_message),
+            None => (None, None),
+        };
+        Plan {
+            project: self.project,
+            start: CoreMessage::StartSession {
+                model: self.inputs.model,
+                effort: self.inputs.effort,
+                resume_session_id,
+                resume_at_message,
+                working_dir: CONTAINER_PROJECT_DIR.to_string(),
+                launch_args: without_default_flags(served.flags)
+                    .into_iter()
+                    .chain(request.launch_args.iter().cloned())
+                    .collect(),
+                launch_settings: self.inputs.launch_settings,
+                resume_snapshot,
+            },
+            provider,
+            spawn_impose,
+            session_env: served.env,
+            pinned: self.inputs.pinned,
+            conversation: self.settled.conversation,
+        }
     }
 }
 
 impl Provider {
-    fn of(entry: Option<&LlmProviderEntry>, listed: &[LlmProviderEntry]) -> Self {
-        let (kind, entry_id, entry_model) = match entry {
-            Some(entry) => (entry.kind, entry.id.clone(), entry.model.clone()),
-            None => (
-                LlmProviderKind::AnthropicOauth,
-                config::ANTHROPIC_PROVIDER_ID.to_string(),
-                None,
-            ),
-        };
-        let other_entries = listed
-            .iter()
-            .map(|other| other.id.clone())
-            .filter(|id| *id != entry_id)
-            .collect();
+    fn of(entry: &LlmProviderEntry, llm: &LlmConfig) -> Self {
         Self {
-            kind,
-            entry_id,
-            entry_model,
-            other_entries,
+            kind: entry.kind,
+            entry_id: entry.id.clone(),
+            entry_model: entry.model.clone(),
+            other_entries: llm
+                .providers
+                .iter()
+                .filter(|other| other.id != entry.id)
+                .map(|other| (other.id.clone(), other.kind))
+                .collect(),
         }
     }
 
-    pub(super) fn other_entry_of<'a>(&self, wire_id: &'a str) -> Option<(&'a str, &'a str)> {
-        wire_id
-            .split_once('/')
-            .filter(|(prefix, _)| self.other_entries.iter().any(|id| id == prefix))
+    pub(super) fn other_entry_of<'a>(
+        &self,
+        wire_id: &'a str,
+    ) -> Option<(&'a str, LlmProviderKind, &'a str)> {
+        let (prefix, model) = wire_id.split_once('/')?;
+        self.other_entries
+            .iter()
+            .find(|(id, _)| id == prefix)
+            .map(|(_, kind)| (prefix, *kind, model))
     }
 }
 
-pub(super) struct LaunchInputs {
-    flags: Vec<String>,
-    provider: Provider,
-    saved_model: Option<String>,
-    model_picker: Option<serde_json::Value>,
-    effort_pin: Option<String>,
-    rendered_model: Option<String>,
-    session_env: Option<SessionEnv>,
-    pinned: Option<PinnedDefault>,
-    conversation: Option<ConversationPair>,
+fn refused(error: crate::llm_selection::SelectionError) -> OpenError {
+    OpenError::Refused(error.to_string())
 }
 
-pub(super) struct Plan {
-    pub(super) start: CoreMessage,
-    pub(super) provider: Provider,
-    pub(super) spawn_impose: Option<String>,
-    pub(super) session_env: Option<SessionEnv>,
-    pub(super) pinned: Option<PinnedDefault>,
-    pub(super) conversation: Option<ConversationPair>,
-}
-
-/// Checks the pair a start asks for.
-pub fn check_start(
-    project: &str,
-    asked: Option<&ConversationPair>,
-) -> Result<CheckedStart, OpenError> {
-    let start = tab_start(project, asked)?;
-    let (plugin, switch) = (start.plugin, start.switch.clone());
-    let inputs = inputs_of(crate::consts::data_dir(), project, start);
-    if inputs.provider.kind.is_anthropic() {
-        launch_model(&inputs).map_err(OpenError::Refused)?;
-    }
-    Ok(CheckedStart {
-        conversation: inputs.conversation,
-        plugin,
-        switch,
-    })
-}
-
-pub(super) fn read_inputs(request: &SessionRequest) -> Result<LaunchInputs, OpenError> {
-    let project = request.project.as_str();
-    let start = tab_start(project, request.selection.as_ref())?;
-    Ok(inputs_of(crate::consts::data_dir(), project, start))
-}
-
-fn tab_start(project: &str, asked: Option<&ConversationPair>) -> Result<TabStart, OpenError> {
-    crate::llm_selection::tab_start(project, asked).map_err(|e| OpenError::Refused(e.to_string()))
-}
-
-fn inputs_of(data_dir: &Path, project: &str, start: TabStart) -> LaunchInputs {
-    let entry = start
-        .switch
-        .as_ref()
-        .map(|switch| &switch.entry)
-        .or(start.applied.active_provider());
-    let provider = Provider::of(entry, &start.applied.providers);
-    let conversation = start
-        .conversation
-        .map(|conversation| served_on(conversation, entry));
-    let rendered_model = if start.switch.is_some() || provider.kind.is_anthropic() {
-        None
-    } else {
-        crate::compose::rendered_service_env_in(
-            data_dir,
-            project,
-            crate::consts::CLAUDE_COMPOSE_SERVICE,
-            COMPOSE_MODEL_ENV,
-        )
-    };
-    let (flags, session_env) = match start.switch {
-        Some(switch) => (switch.flags, Some(switch.env)),
-        None => (start.flags, None),
-    };
-    LaunchInputs {
-        flags,
-        provider,
-        saved_model: crate::llm_selection::saved_model_in(data_dir, project),
-        model_picker: crate::claude_settings::get_model_picker(data_dir, project),
-        effort_pin: start.effort_pin,
-        rendered_model,
-        session_env,
-        pinned: start.pinned,
-        conversation,
-    }
-}
-
-fn served_on(conversation: ConversationPair, entry: Option<&LlmProviderEntry>) -> ConversationPair {
-    match entry.filter(|entry| !entry.kind.is_anthropic()) {
-        Some(entry) => ConversationPair {
-            pair: DefaultPair {
-                model: entry.model.clone(),
-                ..conversation.pair
-            },
-            context_tokens: entry.context_tokens,
-        },
-        None => conversation,
-    }
-}
-
-pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result<Plan, OpenError> {
-    let refused = |e: String| OpenError::Refused(e);
-    if let Some(resume) = &request.resume {
-        validate_session_id(&resume.session_id).map_err(refused)?;
-        if let Some(message) = &resume.at_message {
-            validate_message_id(message).map_err(refused)?;
-        }
-    }
-    let is_anthropic = inputs.provider.kind.is_anthropic();
-    let model = is_anthropic
-        .then(|| launch_model(&inputs))
-        .transpose()
-        .map_err(refused)?;
-    let launch_settings = is_anthropic
-        .then(|| claude_code().picker_settings(inputs.model_picker.as_ref()))
-        .flatten();
-    let spawn_impose = inputs.rendered_model.as_deref().and_then(|rendered| {
-        soft_impose_target(
-            inputs.provider.kind,
-            &inputs.provider.entry_id,
-            inputs.provider.entry_model.as_deref(),
-            rendered,
-        )
-    });
-    let (resume_session_id, resume_at_message) = match &request.resume {
-        Some(Resume {
-            session_id,
+fn resumed(start: &Start) -> Result<Option<Resumed>, String> {
+    match start {
+        Start::NewChat { .. } => Ok(None),
+        Start::Continue {
+            conversation,
             at_message,
-        }) => (Some(session_id.clone()), at_message.clone()),
-        None => (None, None),
-    };
-    let resume_snapshot: Option<Box<ResumeSnapshot>> = request
-        .resume
-        .as_ref()
-        .and(request.resume_snapshot.clone().map(Box::new));
-    let conversation = inputs.conversation.map(|conversation| match &model {
-        Some(model) => conversation.on_model(
-            &conversation.pair.configuration_id,
+            ..
+        } => {
+            validate_session_id(conversation.session_id())?;
+            at_message.as_deref().map_or(Ok(()), validate_message_id)?;
+            Ok(Some(Resumed {
+                session_id: conversation.session_id().to_string(),
+                at_message: at_message.clone(),
+            }))
+        }
+    }
+}
+
+fn running_model(settled: SettledPair, model: Option<&str>) -> SettledPair {
+    let conversation = match model {
+        Some(model) => settled.conversation.on_model(
+            settled.conversation.configuration_id(),
             &resolve_model_alias(model),
             None,
         ),
-        None => conversation,
-    });
-    let start = CoreMessage::StartSession {
-        model,
-        effort: launch_effort_level(inputs.effort_pin.as_deref()),
-        resume_session_id,
-        resume_at_message,
-        working_dir: CONTAINER_PROJECT_DIR.to_string(),
-        launch_args: without_default_flags(inputs.flags)
-            .into_iter()
-            .chain(request.launch_args.iter().cloned())
-            .collect(),
-        launch_settings,
-        resume_snapshot,
+        None => settled.conversation,
     };
-    Ok(Plan {
-        start,
-        provider: inputs.provider,
-        spawn_impose,
-        session_env: inputs.session_env,
-        pinned: inputs.pinned,
+    SettledPair {
         conversation,
-    })
+        ..settled
+    }
 }
 
-fn launch_model(inputs: &LaunchInputs) -> Result<String, String> {
-    let pinned = inputs.pinned.as_ref();
-    let model = inputs
-        .conversation
-        .as_ref()
-        .and_then(|conversation| conversation.pair.model.as_deref())
+fn launch_model(
+    conversation: &ConversationPair,
+    pinned: Option<&PinnedDefault>,
+    saved: Option<&str>,
+) -> Result<String, String> {
+    let model = conversation
+        .model()
         .or(pinned.and_then(PinnedDefault::model))
-        .or(inputs.saved_model.as_deref())
+        .or(saved)
         .unwrap_or(DEFAULT_MODEL_ALIAS);
     claude_code().validate_model(model)?;
     match pinned {

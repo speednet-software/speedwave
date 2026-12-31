@@ -7,6 +7,7 @@ use super::super::command::SlashKind;
 use super::super::control::Timeouts;
 use super::super::launch::{Plan, Provider};
 use super::*;
+use crate::compose::session_env_test_support::conversation;
 use crate::config::LlmProviderKind;
 use speedwave_harness_protocol::{
     decode_core_line, read_line, CoreMessage, Line, PermissionDecision, MAX_LINE_BYTES,
@@ -69,6 +70,7 @@ impl Adapter {
 
 fn plan() -> Plan {
     Plan {
+        project: "acme".to_string(),
         start: CoreMessage::StartSession {
             model: None,
             effort: None,
@@ -83,7 +85,7 @@ fn plan() -> Plan {
         spawn_impose: None,
         session_env: None,
         pinned: None,
-        conversation: None,
+        conversation: conversation("anthropic", None),
     }
 }
 
@@ -563,10 +565,7 @@ fn started_on(kind: LlmProviderKind, model: &str) -> (HarnessSession, SessionEve
     adapter.say_ready();
     let mut plan = plan();
     plan.provider = provider(kind);
-    plan.conversation = Some(crate::compose::session_env_test_support::conversation(
-        "anthropic",
-        Some(model),
-    ));
+    plan.conversation = conversation("anthropic", Some(model));
     let (session, events) = connect(transport, plan, fast(), None, None).expect("starts");
     assert!(matches!(adapter.hear(), CoreMessage::StartSession { .. }));
     (session, events, adapter)
@@ -574,8 +573,8 @@ fn started_on(kind: LlmProviderKind, model: &str) -> (HarnessSession, SessionEve
 
 #[test]
 fn a_session_keeps_the_pair_it_started_on_until_a_switch_changes_its_model() {
-    let (session, _events, mut adapter) = started_on(LlmProviderKind::OpenRouter, "vendor/x");
-    let started = session.conversation().expect("a pair");
+    let (session, mut events, mut adapter) = started_on(LlmProviderKind::OpenRouter, "vendor/x");
+    let started = session.running_on().pair;
     let asking = session.clone();
 
     let switch = std::thread::spawn(move || asking.switch_model("anthropic/vendor/y", Some(8_192)));
@@ -585,14 +584,15 @@ fn a_session_keeps_the_pair_it_started_on_until_a_switch_changes_its_model() {
     ));
     switch.join().expect("thread").expect("an outcome");
 
-    let switched = session.conversation().expect("a pair");
-    assert_eq!(started.pair.model.as_deref(), Some("vendor/x"));
-    assert_eq!(switched.pair.model.as_deref(), Some("vendor/y"));
-    assert_eq!(switched.context_tokens, Some(8_192));
-    assert_eq!(
-        switched.pair.configuration_id,
-        started.pair.configuration_id
-    );
+    let switched = session.running_on().pair;
+    assert_eq!(started.model(), Some("vendor/x"));
+    assert_eq!(switched.model(), Some("vendor/y"));
+    assert_eq!(switched.context_tokens(), Some(8_192));
+    assert_eq!(switched.configuration_id(), started.configuration_id());
+    match next(&mut events) {
+        SessionEvent::Switched(running) => assert_eq!(running, session.running_on()),
+        other => panic!("expected the switch, got {other:?}"),
+    }
     session.stop();
 }
 
@@ -600,7 +600,7 @@ fn a_session_keeps_the_pair_it_started_on_until_a_switch_changes_its_model() {
 fn a_refused_switch_leaves_the_pair_of_the_session() {
     let (session, _events, mut adapter) =
         started_on(LlmProviderKind::AnthropicOauth, "claude-opus-5");
-    let started = session.conversation();
+    let started = session.running_on();
     let asking = session.clone();
 
     let switch = std::thread::spawn(move || asking.switch_model("claude-sonnet-5", None));
@@ -610,7 +610,7 @@ fn a_refused_switch_leaves_the_pair_of_the_session() {
     ));
     switch.join().expect("thread").expect("an outcome");
 
-    assert_eq!(session.conversation(), started);
+    assert_eq!(session.running_on(), started);
     session.stop();
 }
 
@@ -685,7 +685,7 @@ fn a_typed_model_command_off_the_organization_pin_is_refused_before_the_adapter(
 
 fn beside_openrouter() -> Provider {
     Provider {
-        other_entries: vec!["openrouter".to_string()],
+        other_entries: vec![("openrouter".to_string(), LlmProviderKind::OpenRouter)],
         ..provider(LlmProviderKind::AnthropicOauth)
     }
 }
@@ -727,7 +727,7 @@ fn every_way_to_type_another_model_is_refused_under_a_pinned_model() {
 fn a_typed_setting_of_the_model_every_new_chat_starts_is_refused_and_leaves_the_pair() {
     let (session, _events, mut adapter) =
         started_on(LlmProviderKind::AnthropicOauth, "claude-opus-5");
-    let started = session.conversation();
+    let started = session.running_on();
 
     for typed in ["/config model=sonnet", "/settings theme=dark Model=default"] {
         let refused = session.send_message(&text(typed)).expect_err("refused");
@@ -742,7 +742,7 @@ fn a_typed_setting_of_the_model_every_new_chat_starts_is_refused_and_leaves_the_
             blocks: text("/model sonnet")
         }
     );
-    assert_eq!(session.conversation(), started);
+    assert_eq!(session.running_on(), started);
     session.stop();
 }
 
@@ -789,11 +789,19 @@ fn after_an_answer(
     events: &mut SessionEvents,
     adapter: &mut Adapter,
     answer: &str,
-) -> speedwave_llm_config::DefaultPair {
+) -> RunningOn {
     adapter.say(answer);
     adapter.say(r#"{"type":"text","content":"after"}"#);
-    while next_stream(events)["data"]["content"] != "after" {}
-    session.conversation().expect("a pair").pair
+    let mut answered = false;
+    while !answered {
+        answered = match next(events) {
+            SessionEvent::Stream(event) => {
+                serde_json::to_value(event).expect("serializable")["data"]["content"] == "after"
+            }
+            _ => false,
+        };
+    }
+    session.running_on()
 }
 
 #[test]
@@ -804,7 +812,7 @@ fn a_typed_model_becomes_the_model_of_the_conversation_only_when_the_harness_acc
         .send_message(&text("/model claude-sonnet-5"))
         .expect("sent");
 
-    let sent = session.conversation().expect("a pair").pair;
+    let sent = session.running_on();
     let refused = after_an_answer(
         &session,
         &mut events,
@@ -824,10 +832,10 @@ fn a_typed_model_becomes_the_model_of_the_conversation_only_when_the_harness_acc
         r#"{"type":"model_command_accepted","model":"default"}"#,
     );
 
-    assert_eq!(sent.model.as_deref(), Some("claude-opus-5"));
-    assert_eq!(refused.model.as_deref(), Some("claude-opus-5"));
-    assert_eq!(accepted.model.as_deref(), Some("claude-sonnet-5"));
-    assert_eq!(account_default.model.as_deref(), Some("default"));
+    assert_eq!(sent.pair.model(), Some("claude-opus-5"));
+    assert_eq!(refused.pair.model(), Some("claude-opus-5"));
+    assert_eq!(accepted.pair.model(), Some("claude-sonnet-5"));
+    assert_eq!(account_default.pair.model(), Some("default"));
     session.stop();
 }
 
@@ -840,14 +848,11 @@ fn a_typed_model_of_another_configuration_moves_the_pair_there_and_an_alias_brin
         kind: LlmProviderKind::Local,
         entry_id: "local".to_string(),
         entry_model: Some("qwen3".to_string()),
-        other_entries: vec!["openrouter".to_string()],
+        other_entries: vec![("openrouter".to_string(), LlmProviderKind::OpenRouter)],
     };
-    plan.conversation = Some(crate::compose::session_env_test_support::conversation(
-        "local",
-        Some("qwen3"),
-    ));
+    plan.conversation = conversation("local", Some("qwen3"));
     let (session, mut events) = connect(transport, plan, fast(), None, None).expect("starts");
-    let started = session.conversation().expect("a pair").pair;
+    let started = session.running_on();
 
     let elsewhere = after_an_answer(
         &session,
@@ -862,8 +867,10 @@ fn a_typed_model_of_another_configuration_moves_the_pair_there_and_an_alias_brin
         r#"{"type":"model_command_accepted","model":"opus"}"#,
     );
 
-    assert_eq!(elsewhere.configuration_id, "openrouter");
-    assert_eq!(elsewhere.model.as_deref(), Some("vendor/x"));
+    assert_eq!(elsewhere.pair.configuration_id(), "openrouter");
+    assert_eq!(elsewhere.pair.model(), Some("vendor/x"));
+    assert_eq!(elsewhere.kind, LlmProviderKind::OpenRouter);
+    assert_eq!(started.kind, LlmProviderKind::Local);
     assert_eq!(back, started);
     session.stop();
 }
@@ -1435,9 +1442,6 @@ fn the_model_a_provider_needs_is_imposed_after_the_session_init_and_a_failure_is
 fn opening_a_session_runs_the_adapter_in_the_project_container_under_the_exec_wrapper() {
     let (runtime, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
     let request = SessionRequest {
-        project: "acme".to_string(),
-        selection: None,
-        resume: None,
         resume_snapshot: None,
         launch_args: Vec::new(),
         log: None,
@@ -1479,15 +1483,15 @@ fn the_short_lived_adapter_that_lists_commands_is_marked_so_the_session_count_sk
 #[test]
 fn a_tab_on_another_configuration_starts_its_adapter_under_the_environment_of_that_configuration() {
     let applied = crate::compose::session_env_test_support::project("anthropic");
-    let switch = crate::compose::session_switch(
+    let served = crate::compose::session_provider(
         &applied,
-        &crate::compose::session_env_test_support::conversation("openrouter", None),
+        &crate::compose::Container::AsConfigured,
+        &conversation("openrouter", None),
     )
-    .expect("served")
-    .expect("a switch");
-    let env = switch.env.exec_argv();
+    .expect("served");
+    let env = served.exec_env();
 
-    let pinned = AdapterExec::Session(Some(&switch.env)).argv("abc");
+    let pinned = AdapterExec::Session(served.env.as_ref()).argv("abc");
     let default = AdapterExec::Session(None).argv("abc");
 
     let marker = crate::session::instance_env_argv("abc");

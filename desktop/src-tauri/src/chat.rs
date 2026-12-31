@@ -8,12 +8,12 @@ use crate::session_info::{
 };
 use speedwave_runtime::api::chat_history::{ChatHistory, Recorder, ResumeFrom, SessionStart};
 use speedwave_runtime::api::harness_session::{
-    self, ControlError, HarnessSession, InstanceSlot, Resume, SessionEnd, SessionEvent,
+    self, CheckedStart, ControlError, HarnessSession, InstanceSlot, SessionEnd, SessionEvent,
     SessionEvents, SessionInfo, SessionLog, SessionRequest, StreamEvent, WireContentBlock,
     MODEL_SETTLE_WAIT,
 };
 use speedwave_runtime::api::llm_selection::ConversationPair;
-use speedwave_runtime::api::{config, consts, harness, runtime};
+use speedwave_runtime::api::{config, consts, runtime};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -79,8 +79,33 @@ struct Reader {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RanOn {
-    pub(crate) transcript: Option<String>,
-    pub(crate) pair: ConversationPair,
+    transcript: Option<String>,
+    pair: ConversationPair,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TabPair {
+    Running {
+        session_id: Option<String>,
+        pair: ConversationPair,
+    },
+    Ended {
+        session_id: String,
+        pair: ConversationPair,
+    },
+}
+
+impl RanOn {
+    pub(crate) fn conversation(&self, session_id: &str) -> Option<ConversationPair> {
+        self.transcript
+            .as_deref()
+            .filter(|transcript| *transcript == session_id)
+            .map(|_| self.pair.clone())
+    }
+
+    pub(crate) fn into_pair(self) -> ConversationPair {
+        self.pair
+    }
 }
 
 pub struct ChatSession {
@@ -130,21 +155,35 @@ impl ChatSession {
     }
 
     pub(crate) fn ran_on(&self) -> Option<RanOn> {
-        match self.session.as_ref().map(HarnessSession::conversation) {
-            Some(pair) => pair.map(|pair| RanOn {
+        match &self.session {
+            Some(session) => Some(RanOn {
                 transcript: self
                     .transcript
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .clone(),
-                pair,
+                pair: session.running_on().pair,
             }),
             None => self.ran_on.clone(),
         }
     }
 
+    pub(crate) fn tab_pair(&self) -> Option<TabPair> {
+        let runs = self
+            .session
+            .as_ref()
+            .is_some_and(HarnessSession::is_running);
+        let RanOn { transcript, pair } = self.ran_on()?;
+        match transcript {
+            session_id if runs => Some(TabPair::Running { session_id, pair }),
+            Some(session_id) => Some(TabPair::Ended { session_id, pair }),
+            None => None,
+        }
+    }
+
     pub(crate) fn provider_kind(&self) -> Option<config::LlmProviderKind> {
-        self.session.as_ref().map(HarnessSession::provider_kind)
+        let session = self.session.as_ref();
+        session.map(|session| session.running_on().kind)
     }
 
     pub(crate) fn sharing_instance(mut self, slot: InstanceSlot) -> Self {
@@ -170,35 +209,14 @@ impl ChatSession {
     pub fn start(
         &mut self,
         app_handle: AppHandle,
-        resume_session_id: Option<&str>,
+        checked: CheckedStart,
         allow_log_truncate: bool,
-        conversation: Option<ConversationPair>,
-    ) -> anyhow::Result<()> {
-        self.start_with_retry(
-            app_handle,
-            resume_session_id,
-            None,
-            allow_log_truncate,
-            conversation,
-        )
-    }
-
-    pub fn start_with_retry(
-        &mut self,
-        app_handle: AppHandle,
-        resume_session_id: Option<&str>,
-        resume_at_uuid: Option<&str>,
-        allow_log_truncate: bool,
-        conversation: Option<ConversationPair>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<ConversationPair> {
         let rt = runtime::detect_runtime();
-        let harness_slug = harness::claude_code().manifest().slug.clone();
         let history = self.open_history();
-        if let (Some(history), Some(id)) = (&history, resume_session_id) {
-            history.check_resume(id, &harness_slug)?;
-        }
-        crate::pin_cmd::ensure_effort_pin_migrated(&self.project_name)
-            .map_err(|e| anyhow::anyhow!(e))?;
+        let continues = checked.continues().map(str::to_string);
+        let at_message = checked.at_message().map(str::to_string);
+        let resume_session_id = continues.as_deref();
 
         self.stop_running_session();
         self.stopping = Arc::new(AtomicBool::new(false));
@@ -209,20 +227,15 @@ impl ChatSession {
         let launch_args = Vec::new();
 
         let request = SessionRequest {
-            project: self.project_name.clone(),
-            selection: conversation,
-            resume: resume_session_id.map(|id| Resume {
-                session_id: id.to_string(),
-                at_message: resume_at_uuid.map(str::to_string),
-            }),
             resume_snapshot: resume_session_id.and_then(|id| self.resume_snapshot(id)),
             launch_args,
             log: speedwave_runtime::api::log_file::open_log_file(&session_log_path)
                 .map(|file| SessionLog::new(file, &self.tab_id)),
             instance: self.instance.clone(),
         };
-        let (session, events) = harness_session::open(&rt, request)?;
-        let asks_for_session_info = session.provider_kind().is_anthropic();
+        let (session, events) = harness_session::open(&rt, checked, request)?;
+        let started_on = session.running_on();
+        let asks_for_session_info = started_on.kind.is_anthropic();
 
         *self
             .transcript
@@ -255,10 +268,10 @@ impl ChatSession {
         self.recorder = history.map(|history| {
             history.begin_session(
                 SessionStart {
-                    harness: harness_slug,
+                    pair: started_on.pair.clone(),
                     resume: resume_session_id.map(|id| ResumeFrom {
                         session_id: id.to_string(),
-                        at_message: resume_at_uuid.map(str::to_string),
+                        at_message,
                         title: claude_history::read_session_title(&self.project_name, id)
                             .ok()
                             .flatten(),
@@ -291,14 +304,14 @@ impl ChatSession {
             .push(std::thread::spawn(move || reader.run(events)));
 
         if let Some(emit) = self.session_info_emitter.clone() {
-            self.spawn_session_info_probe(&session, emit);
+            self.spawn_session_info_probe(&session, started_on.kind, emit);
         }
 
         crate::history_import::spawn(&self.project_name, session.clone(), self.stopping.clone());
 
         self.session_log_path = Some(session_log_path);
         self.session = Some(session);
-        Ok(())
+        Ok(started_on.pair)
     }
 
     pub fn send_message(&self, blocks: &[WireContentBlock]) -> anyhow::Result<()> {
@@ -418,7 +431,12 @@ impl ChatSession {
         }
     }
 
-    fn spawn_session_info_probe(&mut self, session: &HarnessSession, emit: SessionInfoEmitter) {
+    fn spawn_session_info_probe(
+        &mut self,
+        session: &HarnessSession,
+        kind: config::LlmProviderKind,
+        emit: SessionInfoEmitter,
+    ) {
         let project = self.project_name.clone();
         let slot = self.session_info.clone();
         let stopping = self.stopping.clone();
@@ -437,7 +455,7 @@ impl ChatSession {
                     crate::model_picker::normalize_pin_for_session(
                         consts::data_dir(),
                         &project,
-                        session.provider_kind(),
+                        kind,
                         info,
                     );
                 },
@@ -480,6 +498,11 @@ impl Reader {
         for event in events {
             match event {
                 SessionEvent::Stream(event) => self.on_stream(*event),
+                SessionEvent::Switched(running) => {
+                    if let Some(recorder) = &self.recorder {
+                        recorder.record_pair(running.pair);
+                    }
+                }
                 SessionEvent::ModelSwitchFailed { model, reason } => {
                     self.on_model_switch_failed(model, reason)
                 }
@@ -709,6 +732,15 @@ fn unless_next_turn_started(
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
+
+    impl RanOn {
+        pub(crate) fn for_test(transcript: Option<&str>, pair: ConversationPair) -> Self {
+            Self {
+                transcript: transcript.map(str::to_string),
+                pair,
+            }
+        }
+    }
 
     impl ChatSession {
         pub(crate) fn hold_first_turn(&mut self) -> FirstTurnGate {

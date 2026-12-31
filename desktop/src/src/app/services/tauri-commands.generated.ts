@@ -22,7 +22,6 @@ export type CommandName =
   | 'retry_bundle_reconcile'
   | 'check_containers_running'
   | 'factory_reset'
-  | 'get_active_provider_summary'
   | 'list_anthropic_models'
   | 'get_secret_store_status'
   | 'reset_secret_store'
@@ -32,7 +31,7 @@ export type CommandName =
   | 'set_integration_access_mode'
   | 'get_effort_pin'
   | 'set_effort_pin'
-  | 'get_model_hint'
+  | 'list_effort_levels'
   | 'list_model_picker'
   | 'get_telemetry_config'
   | 'update_telemetry_config'
@@ -260,13 +259,6 @@ export function factoryReset<T = unknown>(tauri: TauriInvoker, ...rest: CommandR
   return tauri.invoke<T>('factory_reset', ...rest);
 }
 
-export function getActiveProviderSummary<T = unknown>(
-  tauri: TauriInvoker,
-  ...rest: CommandRest
-): Promise<T> {
-  return tauri.invoke<T>('get_active_provider_summary', ...rest);
-}
-
 export function listAnthropicModels<T = unknown>(
   tauri: TauriInvoker,
   ...rest: CommandRest
@@ -324,8 +316,11 @@ export function setEffortPin<T = unknown>(tauri: TauriInvoker, ...rest: CommandR
   return tauri.invoke<T>('set_effort_pin', ...rest);
 }
 
-export function getModelHint<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
-  return tauri.invoke<T>('get_model_hint', ...rest);
+export function listEffortLevels<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('list_effort_levels', ...rest);
 }
 
 export function listModelPicker<T = unknown>(

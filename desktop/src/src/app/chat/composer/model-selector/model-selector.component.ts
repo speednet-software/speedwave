@@ -12,18 +12,14 @@ import {
 import { FormsModule } from '@angular/forms';
 import { TooltipDirective } from '../../../shared/tooltip.directive';
 import { TauriService } from '../../../services/tauri.service';
-import {
-  getActiveProviderSummary,
-  getEffortPin,
-  getModelHint,
-} from '../../../services/tauri-commands.generated';
+import { getEffortPin, listEffortLevels } from '../../../services/tauri-commands.generated';
 import { AnthropicModelsService } from '../../../services/anthropic-models.service';
 import { ClaudeControlService } from '../../../services/claude-control.service';
 import { HarnessService } from '../../../services/harness.service';
 import { DEFAULT_ALIAS, ModelPickerService } from '../../../services/model-picker.service';
 import { DiscoveredModelsService } from '../../../services/discovered-models.service';
 import { LoggerService } from '../../../services/logger.service';
-import type { ActiveProviderSummary, AnthropicModel, DiscoveredModel } from '../../../models/llm';
+import type { AnthropicModel, DiscoveredModel } from '../../../models/llm';
 import { isAnthropicKind } from '../../../models/llm';
 import type { ModelPicker, ModelPickerRow } from '../../../models/model-picker';
 import {
@@ -352,7 +348,9 @@ export class ModelSelectorComponent {
   protected readonly currentEffortPin = signal<string | null>(null);
   protected readonly effortOpen = signal(false);
 
-  private readonly modelHint = signal('');
+  private readonly modelHint = computed(() =>
+    this.isAnthropic() ? (this.pair()?.saved_model ?? '') : ''
+  );
 
   protected readonly configurationName = computed(() => this.pair()?.configuration?.name ?? '');
 
@@ -366,11 +364,6 @@ export class ModelSelectorComponent {
   });
 
   private readonly providerKnown = computed(() => this.kind() !== null);
-
-  private readonly needsModelHint = computed(() => {
-    const pair = this.pair();
-    return this.isAnthropic() && pair?.model === null && !pair.of_session;
-  });
 
   protected readonly pickerPending = computed(
     () => this.isAnthropic() && this.control.sessionInfoState(this.tabId()).state === 'pending'
@@ -471,10 +464,7 @@ export class ModelSelectorComponent {
   private lastModelError = '';
 
   constructor() {
-    effect(() => {
-      const id = this.projectId();
-      if (id) void this.loadEffortOrder(id);
-    });
+    void this.loadEffortOrder();
     effect(() => {
       this.tabId();
       this.kind();
@@ -482,11 +472,6 @@ export class ModelSelectorComponent {
       untracked(() => {
         if (this.open()) this.optionsFetch = this.fetchOptions();
       });
-    });
-    effect(() => {
-      const id = this.projectId();
-      this.modelHint.set('');
-      if (this.needsModelHint() && id) void this.loadModelHint(id);
     });
     effect(() => {
       const id = this.projectId();
@@ -694,26 +679,12 @@ export class ModelSelectorComponent {
     this.open.set(false);
   }
 
-  private async loadEffortOrder(projectId: string): Promise<void> {
+  private async loadEffortOrder(): Promise<void> {
     try {
-      const summary = await getActiveProviderSummary<ActiveProviderSummary>(this.tauri, {
-        project: projectId,
-      });
-      this.canonicalOrder.set(summary.effort_levels);
+      this.canonicalOrder.set((await listEffortLevels<string[] | undefined>(this.tauri)) ?? []);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
-      this.log.warn(`model-selector: get_active_provider_summary failed: ${msg}`);
-    }
-  }
-
-  private async loadModelHint(projectId: string): Promise<void> {
-    try {
-      const hint = await getModelHint<string | null>(this.tauri, { projectId });
-      if (this.projectId() !== projectId) return;
-      this.modelHint.set(hint ?? '');
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      this.log.warn(`model-selector: get_model_hint failed: ${msg}`);
+      this.log.warn(`model-selector: list_effort_levels failed: ${msg}`);
     }
   }
 

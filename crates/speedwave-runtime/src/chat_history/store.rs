@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use speedwave_harness_protocol::{HistoryBlock, HistoryMessage, HistoryRole};
+use speedwave_llm_config::ConversationPair;
 
 use std::io::{BufRead, BufReader, Read};
 
@@ -41,6 +42,12 @@ pub(super) struct Meta {
     pub(super) harness: Option<String>,
     #[serde(default)]
     pub(super) model: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::llm_selection::stored_pair",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) pair: Option<ConversationPair>,
     #[serde(default)]
     pub(super) title: Option<String>,
     #[serde(default)]
@@ -88,6 +95,7 @@ impl Meta {
             session_id: session_id.to_string(),
             harness: None,
             model: None,
+            pair: None,
             title: None,
             preview: String::new(),
             message_count: 0,

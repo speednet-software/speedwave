@@ -6,11 +6,16 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use crate::chat_registry::{self, SharedChatSessions, TabEntry};
+use crate::chat_session_cmd::{check_start, recorded_conversation};
+use crate::llm_configurations_cmd::StartedOn;
 
 use speedwave_runtime::api::harness_session::{
-    check_start, validate_message_id, validate_session_id,
+    validate_message_id, validate_session_id, CheckedStart,
 };
-use speedwave_runtime::api::llm_selection::ConversationPair;
+use speedwave_runtime::api::llm_selection::{ConversationPair, Start};
+
+const MSG_PAIR_UNKNOWN: &str =
+    "the harness and model of this conversation are not known; send a message instead";
 
 /// Errors surfaced to the frontend from `retry_last_turn`, serialised as a
 /// tagged enum (`{ "kind": "NoAssistantTurn" }` etc.) for kind-only matching.
@@ -38,9 +43,11 @@ impl std::fmt::Display for RetryError {
 impl std::error::Error for RetryError {}
 
 pub(crate) trait SessionDriver {
-    fn check(&mut self) -> Result<(), String>;
-    fn stop(&mut self) -> Result<(), String>;
-    fn start_with_retry(&mut self, session_id: &str, user_uuid: &str) -> Result<(), String>;
+    type Started;
+
+    fn check(&mut self, session_id: &str, user_uuid: &str) -> Result<(), String>;
+    fn stop(&mut self, session_id: &str) -> Result<(), String>;
+    fn start(&mut self) -> Result<Self::Started, String>;
 }
 
 struct ChatSessionDriver<'a> {
@@ -48,63 +55,57 @@ struct ChatSessionDriver<'a> {
     tab_id: String,
     registry: SharedChatSessions,
     app_handle: &'a AppHandle,
-    conversation: Option<ConversationPair>,
+    selection: Option<ConversationPair>,
+    checked: Option<CheckedStart>,
 }
 
 impl SessionDriver for ChatSessionDriver<'_> {
-    fn check(&mut self) -> Result<(), String> {
-        let ran = self.entry.ran_on().map(|ran| ran.pair);
-        let checked = check_start(&self.entry.project, ran.as_ref()).map_err(|e| e.to_string())?;
-        self.conversation = checked.conversation().cloned();
+    type Started = StartedOn;
+
+    fn check(&mut self, session_id: &str, user_uuid: &str) -> Result<(), String> {
+        let start = retry_of(&self.entry, session_id, user_uuid, self.selection.as_ref())?;
+        self.checked = Some(check_start(&self.entry.project, &start)?);
         Ok(())
     }
 
-    fn stop(&mut self) -> Result<(), String> {
-        let mut old = {
-            let mut guard = self
-                .entry
-                .session
-                .lock()
-                .map_err(|e| format!("session lock poisoned: {e}"))?;
-            let fresh = self.entry.fresh_session(&self.tab_id, guard.ran_on());
-            std::mem::replace(&mut *guard, fresh)
-        };
-        old.stop().map_err(|e| e.to_string())?;
-        drop(old);
-        Ok(())
+    fn stop(&mut self, session_id: &str) -> Result<(), String> {
+        let mut old = self
+            .registry
+            .hand_over(&self.entry, &self.tab_id, Some(session_id))?;
+        old.stop().map_err(|e| e.to_string())
     }
 
-    fn start_with_retry(&mut self, session_id: &str, user_uuid: &str) -> Result<(), String> {
-        let mut session = self
-            .entry
-            .session
-            .lock()
-            .map_err(|e| format!("session lock poisoned: {e}"))?;
+    fn start(&mut self) -> Result<StartedOn, String> {
+        let checked = self
+            .checked
+            .take()
+            .ok_or_else(|| "the retry was not checked".to_string())?;
+        let left = checked.left().cloned();
         let allow_log_truncate = !self
             .registry
             .other_entry_for_project(&self.entry.project, &self.tab_id);
-        session
-            .start_with_retry(
-                self.app_handle.clone(),
-                Some(session_id),
-                Some(user_uuid),
-                allow_log_truncate,
-                self.conversation.clone(),
-            )
-            .map_err(|e| e.to_string())
+        let pair = self
+            .entry
+            .session
+            .lock()
+            .map_err(|e| format!("session lock poisoned: {e}"))?
+            .start(self.app_handle.clone(), checked, allow_log_truncate)
+            .map_err(|e| e.to_string())?;
+        Ok(StartedOn::of(&self.entry.project, &pair, left))
     }
 }
 
 /// Tauri command — retry the last assistant turn in the given tab's session, rewinding
 /// to the frontend-supplied `session_id`/`user_uuid` (ADR-046).
 #[tauri::command]
-pub async fn retry_last_turn(
+pub(crate) async fn retry_last_turn(
     tab_id: String,
     session_id: String,
     user_uuid: String,
+    selection: Option<ConversationPair>,
     app_handle: AppHandle,
     state: tauri::State<'_, SharedChatSessions>,
-) -> Result<(), RetryError> {
+) -> Result<StartedOn, RetryError> {
     log::info!(
         "retry_last_turn: session_id_len={} user_uuid_len={}",
         session_id.len(),
@@ -119,7 +120,8 @@ pub async fn retry_last_turn(
             tab_id,
             registry,
             app_handle: &app_handle,
-            conversation: None,
+            selection,
+            checked: None,
         };
         retry_last_turn_inner(&session_id, &user_uuid, &serializer, &mut driver)
     })
@@ -127,12 +129,12 @@ pub async fn retry_last_turn(
     .map_err(|e| RetryError::ResumeFailed(format!("join error: {e}")))?
 }
 
-pub(crate) fn retry_last_turn_inner(
+pub(crate) fn retry_last_turn_inner<D: SessionDriver>(
     session_id: &str,
     user_uuid: &str,
     start_serialize: &std::sync::Mutex<()>,
-    driver: &mut dyn SessionDriver,
-) -> Result<(), RetryError> {
+    driver: &mut D,
+) -> Result<D::Started, RetryError> {
     if validate_session_id(session_id).is_err() {
         return Err(RetryError::SessionNotFound);
     }
@@ -143,12 +145,29 @@ pub(crate) fn retry_last_turn_inner(
     let _serialize = start_serialize
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    driver.check().map_err(RetryError::ResumeFailed)?;
-    driver.stop().map_err(RetryError::ResumeFailed)?;
     driver
-        .start_with_retry(session_id, user_uuid)
-        .map_err(RetryError::ResumeFailed)?;
-    Ok(())
+        .check(session_id, user_uuid)
+        .and_then(|()| driver.stop(session_id))
+        .and_then(|()| driver.start())
+        .map_err(RetryError::ResumeFailed)
+}
+
+fn retry_of(
+    entry: &TabEntry,
+    session_id: &str,
+    user_uuid: &str,
+    selection: Option<&ConversationPair>,
+) -> Result<Start, String> {
+    let conversation = recorded_conversation(&entry.project, Some(entry), session_id)?;
+    if conversation.pair().is_none() && selection.is_none() {
+        Err(MSG_PAIR_UNKNOWN.to_string())
+    } else {
+        Ok(Start::Continue {
+            conversation,
+            pick: selection.cloned(),
+            at_message: Some(user_uuid.to_string()),
+        })
+    }
 }
 
 fn tab_entry_for_retry(
@@ -162,11 +181,7 @@ fn tab_entry_for_retry(
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "test assertions may unwrap/expect freely"
-)]
+#[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
 
@@ -174,27 +189,31 @@ mod tests {
     #[derive(Default)]
     struct MockDriver {
         stop_calls: u32,
-        start_calls: Vec<(String, String)>,
+        checked: Vec<(String, String)>,
+        start_calls: u32,
         check_err: Option<String>,
         stop_err: Option<String>,
         start_err: Option<String>,
     }
 
     impl SessionDriver for MockDriver {
-        fn check(&mut self) -> Result<(), String> {
+        type Started = ();
+
+        fn check(&mut self, session_id: &str, user_uuid: &str) -> Result<(), String> {
+            self.checked
+                .push((session_id.to_string(), user_uuid.to_string()));
             self.check_err.clone().map_or(Ok(()), Err)
         }
 
-        fn stop(&mut self) -> Result<(), String> {
+        fn stop(&mut self, _session_id: &str) -> Result<(), String> {
             self.stop_calls += 1;
             match &self.stop_err {
                 Some(e) => Err(e.clone()),
                 None => Ok(()),
             }
         }
-        fn start_with_retry(&mut self, session_id: &str, user_uuid: &str) -> Result<(), String> {
-            self.start_calls
-                .push((session_id.to_string(), user_uuid.to_string()));
+        fn start(&mut self) -> Result<(), String> {
+            self.start_calls += 1;
             match &self.start_err {
                 Some(e) => Err(e.clone()),
                 None => Ok(()),
@@ -217,9 +236,10 @@ mod tests {
         assert!(r.is_ok(), "expected Ok, got {r:?}");
         assert_eq!(drv.stop_calls, 1);
         assert_eq!(
-            drv.start_calls,
+            drv.checked,
             vec![(VALID_SESSION.to_string(), VALID_UUID.to_string())]
         );
+        assert_eq!(drv.start_calls, 1);
     }
 
     #[test]
@@ -241,7 +261,7 @@ mod tests {
             Err(RetryError::ResumeFailed("the pair cannot start".into()))
         );
         assert_eq!(drv.stop_calls, 0);
-        assert!(drv.start_calls.is_empty());
+        assert_eq!(drv.start_calls, 0);
     }
 
     #[test]
@@ -258,7 +278,7 @@ mod tests {
             drv.stop_calls, 0,
             "stop must not be called on invalid input"
         );
-        assert!(drv.start_calls.is_empty());
+        assert_eq!(drv.start_calls, 0);
     }
 
     #[test]
@@ -304,10 +324,7 @@ mod tests {
         );
         assert!(matches!(r, Err(RetryError::ResumeFailed(m)) if m.contains("stop boom")));
         assert_eq!(drv.stop_calls, 1);
-        assert!(
-            drv.start_calls.is_empty(),
-            "start must not run after stop failure"
-        );
+        assert_eq!(drv.start_calls, 0, "start must not run after stop failure");
     }
 
     #[test]
@@ -324,7 +341,7 @@ mod tests {
         );
         assert!(matches!(r, Err(RetryError::ResumeFailed(m)) if m.contains("nerdctl exec failed")));
         assert_eq!(drv.stop_calls, 1);
-        assert_eq!(drv.start_calls.len(), 1);
+        assert_eq!(drv.start_calls, 1);
     }
 
     struct OrderedDriver {
@@ -333,18 +350,20 @@ mod tests {
     }
 
     impl SessionDriver for OrderedDriver {
-        fn check(&mut self) -> Result<(), String> {
+        type Started = ();
+
+        fn check(&mut self, _session_id: &str, _user_uuid: &str) -> Result<(), String> {
             Ok(())
         }
 
-        fn stop(&mut self) -> Result<(), String> {
+        fn stop(&mut self, _session_id: &str) -> Result<(), String> {
             self.log.lock().unwrap().push("retry stop");
             if let Some(stopped) = self.stopped.take() {
                 stopped.send(()).unwrap();
             }
             Ok(())
         }
-        fn start_with_retry(&mut self, _session_id: &str, _user_uuid: &str) -> Result<(), String> {
+        fn start(&mut self) -> Result<(), String> {
             std::thread::sleep(std::time::Duration::from_millis(50));
             self.log.lock().unwrap().push("retry start");
             Ok(())
@@ -454,35 +473,49 @@ mod tests {
         );
     }
 
+    fn pair(model: &str) -> ConversationPair {
+        serde_json::from_value(serde_json::json!({
+            "harness": "claude-code",
+            "model": model,
+            "configuration_id": "openrouter",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_retry_runs_the_pick_made_after_the_process_died() {
+        let (_reg, entry) = crate::chat_registry::test_support::registry_with("acme");
+
+        let start = retry_of(&entry, VALID_SESSION, VALID_UUID, Some(&pair("vendor/b"))).unwrap();
+
+        let Start::Continue {
+            conversation,
+            pick,
+            at_message,
+        } = start
+        else {
+            panic!("a retry continues a conversation");
+        };
+        assert_eq!(conversation.session_id(), VALID_SESSION);
+        assert_eq!(pick, Some(pair("vendor/b")));
+        assert_eq!(at_message.as_deref(), Some(VALID_UUID));
+    }
+
+    #[test]
+    fn a_retry_nobody_knows_the_pair_of_is_refused_instead_of_running_on_the_default() {
+        let (_reg, entry) = crate::chat_registry::test_support::registry_with("acme");
+
+        let refused = retry_of(&entry, VALID_SESSION, VALID_UUID, None);
+
+        assert_eq!(refused.err().as_deref(), Some(MSG_PAIR_UNKNOWN));
+    }
+
     #[test]
     fn a_prepared_tab_resolves_to_its_entry() {
         let (reg, entry) = crate::chat_registry::test_support::registry_with("acme");
         let resolved = tab_entry_for_retry(&reg, TAB_A).unwrap();
         assert!(std::sync::Arc::ptr_eq(&resolved.session, &entry.session));
         assert_eq!(resolved.project, "acme");
-    }
-
-    #[test]
-    fn the_retry_driver_gates_truncation_on_the_sibling_check() {
-        let source = include_str!("retry_cmd.rs");
-        let impl_block = source
-            .split("impl SessionDriver for ChatSessionDriver<'_> {")
-            .nth(1)
-            .unwrap();
-        let body = &impl_block[..impl_block
-            .find("\nfn tab_entry_for_retry")
-            .unwrap_or(impl_block.len())];
-        let sibling_pos = body.find("other_entry_for_project").expect(
-            "ChatSessionDriver::start_with_retry must compute allow_log_truncate via other_entry_for_project",
-        );
-        let call_pos = body
-            .find(".start_with_retry(")
-            .expect("ChatSessionDriver must call session.start_with_retry");
-        assert!(
-            sibling_pos < call_pos,
-            "the sibling check must run before the session start call"
-        );
-        assert!(body.contains("allow_log_truncate"));
     }
 
     #[test]

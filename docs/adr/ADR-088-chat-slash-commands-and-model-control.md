@@ -980,7 +980,7 @@ of this decision that renders it only for Anthropic provider kinds. For an
 Anthropic provider the slider stops stay per model: the picker row, else the
 catalog entry. For a local or OpenRouter provider the slider offers every level of
 `defaults::EFFORT_LEVELS`. The composer receives that list as
-`containers_cmd.rs::ActiveProviderSummary::effort_levels`, which is now the slider
+`pin_cmd.rs::list_effort_levels`, which is now the slider
 order for every provider kind; the picker's `effort_order` field is gone. Until a
 level is pinned, the routed slider shows no position, because an unpinned routed
 session runs at the level Claude Code picks for a model id outside its catalog.

@@ -1,5 +1,5 @@
 use crate::compatibility::{EnabledHarnesses, HarnessDescription};
-use crate::configuration::{Configuration, DefaultPair};
+use crate::configuration::{Configuration, ConversationPair, DefaultPair};
 use crate::kind::Kind;
 use crate::model::same_model;
 use crate::validation::is_valid_model;
@@ -135,7 +135,7 @@ impl std::fmt::Display for ResolveError {
                 "the harness '{harness}' has no model '{model}' in the configurations it works with"
             ),
             Self::Ambiguous { model, candidates } => {
-                let selectors: Vec<String> = candidates.iter().map(Pair::selector).collect();
+                let selectors: Vec<String> = candidates.iter().map(|pair| pair.selector()).collect();
                 write!(
                     f,
                     "the model '{model}' is in several configurations: {}; name one as model@configuration",
@@ -169,13 +169,6 @@ impl ResolveError {
             }
             other => other,
         }
-    }
-}
-
-impl DefaultPair {
-    /// The model to pass on the command line.
-    pub fn model_to_pass(&self, kind: Kind) -> Option<&str> {
-        self.model.as_deref().filter(|_| kind.is_anthropic())
     }
 }
 
@@ -233,15 +226,20 @@ impl Pairs {
     }
 
     /// Whether a conversation can run on `pair`.
-    pub fn can_run(&self, pair: &DefaultPair) -> bool {
-        let any_model = DefaultPair {
-            model: None,
-            ..pair.clone()
-        };
-        self.contains(pair)
-            || (self.contains(&any_model)
-                && self.open_configurations.contains(&pair.configuration_id)
-                && pair.model.as_deref().is_some_and(is_valid_model))
+    pub fn can_run(&self, pair: &ConversationPair) -> bool {
+        let (harness, configuration) = (pair.harness(), pair.configuration_id());
+        self.listed(harness, configuration, pair.model()).is_some()
+            || (self.offers(harness, configuration)
+                && self
+                    .open_configurations
+                    .iter()
+                    .any(|id| id == configuration)
+                && pair.model().is_some_and(is_valid_model))
+    }
+
+    /// Whether the harness works with the configuration.
+    pub fn offers(&self, harness: &str, configuration: &str) -> bool {
+        self.listed(harness, configuration, None).is_some()
     }
 
     /// Whether the project lists `pair`.
@@ -251,10 +249,25 @@ impl Pairs {
 
     /// The listed pair `pair` names.
     pub fn matching(&self, pair: &DefaultPair) -> Option<&Pair> {
+        self.listed(&pair.harness, &pair.configuration_id, pair.model.as_deref())
+    }
+
+    /// The pair a session starts for `pair`, without a model the project no longer lists.
+    pub fn startable(&self, pair: &DefaultPair) -> Option<DefaultPair> {
+        let any_model = DefaultPair {
+            model: None,
+            ..pair.clone()
+        };
+        [pair.clone(), any_model]
+            .into_iter()
+            .find(|candidate| self.contains(candidate))
+    }
+
+    fn listed(&self, harness: &str, configuration: &str, model: Option<&str>) -> Option<&Pair> {
         self.pairs.iter().find(|candidate| {
-            candidate.harness == pair.harness
-                && candidate.configuration_id == pair.configuration_id
-                && names_model_of(pair, candidate)
+            candidate.harness == harness
+                && candidate.configuration_id == configuration
+                && names_model_of(model, candidate)
         })
     }
 
@@ -355,7 +368,7 @@ impl Pairs {
         default: Option<&DefaultPair>,
     ) -> Result<DefaultPair, ResolveError> {
         match (model, default) {
-            (Some(model), _) => self.resolve(harness, model).map(Pair::to_default),
+            (Some(model), _) => self.resolve(harness, model).map(|pair| pair.to_default()),
             (None, Some(default)) if default.harness == harness => Ok(default.clone()),
             (None, _) => self.first_of(harness).map(Pair::to_default),
         }
@@ -382,8 +395,8 @@ impl Pairs {
     }
 }
 
-fn names_model_of(pair: &DefaultPair, listed: &Pair) -> bool {
-    match (&pair.model, &listed.model) {
+fn names_model_of(model: Option<&str>, listed: &Pair) -> bool {
+    match (model, &listed.model) {
         (Some(named), Some(model)) => same_model(named, model),
         (named, _) => named.is_none(),
     }
@@ -417,6 +430,7 @@ fn split_selector(text: &str) -> (&str, Option<&str>) {
 mod tests {
     use super::*;
     use crate::compatibility::HarnessDescription;
+    use crate::configuration::conversation_on;
     use crate::kind::{AccessClass, Kind, WireFormat};
 
     fn description(
@@ -551,13 +565,15 @@ mod tests {
         let found = pairs(true);
 
         assert_eq!(
-            found.resolve("claude-code", "opus").map(Pair::selector),
+            found
+                .resolve("claude-code", "opus")
+                .map(|pair| pair.selector()),
             Ok("opus@anthropic".to_string())
         );
         assert_eq!(
             found
                 .resolve("claude-code", "opus@anthropic")
-                .map(Pair::selector),
+                .map(|pair| pair.selector()),
             Ok("opus@anthropic".to_string())
         );
     }
@@ -608,7 +624,9 @@ mod tests {
         let found = pairs(true);
 
         assert_eq!(
-            found.resolve("claude-code", "nope").map(Pair::selector),
+            found
+                .resolve("claude-code", "nope")
+                .map(|pair| pair.selector()),
             Err(ResolveError::UnknownModel {
                 harness: "claude-code".to_string(),
                 model: "nope".to_string()
@@ -617,7 +635,7 @@ mod tests {
         assert_eq!(
             found
                 .resolve("claude-code", "nope@anthropic")
-                .map(Pair::selector),
+                .map(|pair| pair.selector()),
             Err(ResolveError::UnknownModel {
                 harness: "claude-code".to_string(),
                 model: "nope".to_string()
@@ -631,7 +649,9 @@ mod tests {
 
         for harness in ["codex", "nope"] {
             assert_eq!(
-                found.resolve(harness, "gpt-5.5").map(Pair::selector),
+                found
+                    .resolve(harness, "gpt-5.5")
+                    .map(|pair| pair.selector()),
                 Err(ResolveError::HarnessUnavailable(harness.to_string()))
             );
         }
@@ -659,8 +679,8 @@ mod tests {
     fn a_harness_without_a_model_starts_on_its_first_compatible_configuration() {
         let found = pairs(true);
 
-        let claude_code = found.first_of("claude-code").map(Pair::selector);
-        let codex = found.first_of("codex").map(Pair::selector);
+        let claude_code = found.first_of("claude-code").map(|pair| pair.selector());
+        let codex = found.first_of("codex").map(|pair| pair.selector());
 
         assert_eq!(claude_code, Ok("opus@anthropic".to_string()));
         assert_eq!(codex, Ok("gpt-5.5@chatgpt".to_string()));
@@ -669,7 +689,7 @@ mod tests {
     #[test]
     fn a_hidden_harness_has_no_first_pair() {
         assert_eq!(
-            pairs(false).first_of("codex").map(Pair::selector),
+            pairs(false).first_of("codex").map(|pair| pair.selector()),
             Err(ResolveError::HarnessUnavailable("codex".to_string()))
         );
     }
@@ -681,9 +701,25 @@ mod tests {
         let found = Pairs::of(&EnabledHarnesses::of(&all, true), &only_anthropic, offered);
 
         assert_eq!(
-            found.first_of("codex").map(Pair::selector),
+            found.first_of("codex").map(|pair| pair.selector()),
             Err(ResolveError::NoCompatibleConfiguration("codex".to_string()))
         );
+    }
+
+    #[test]
+    fn a_default_without_its_dropped_model_starts_and_one_on_a_gone_configuration_does_not() {
+        let found = pairs(false);
+        let on = |model, configuration| default_on("claude-code", model, configuration);
+
+        assert_eq!(
+            found.startable(&on(Some("opus"), "anthropic")),
+            Some(on(Some("opus"), "anthropic"))
+        );
+        assert_eq!(
+            found.startable(&on(Some("dropped"), "anthropic")),
+            Some(on(None, "anthropic"))
+        );
+        assert_eq!(found.startable(&on(None, "gone")), None);
     }
 
     fn default_on(harness: &str, model: Option<&str>, configuration: &str) -> DefaultPair {
@@ -692,6 +728,10 @@ mod tests {
             model: model.map(str::to_string),
             configuration_id: configuration.to_string(),
         }
+    }
+
+    fn running_on(harness: &str, model: Option<&str>, configuration: &str) -> ConversationPair {
+        conversation_on(default_on(harness, model, configuration))
     }
 
     #[test]
@@ -749,7 +789,7 @@ mod tests {
         let found = pairs(false);
 
         for configuration in ["openrouter", "local"] {
-            let on = |model| default_on("claude-code", Some(model), configuration);
+            let on = |model| running_on("claude-code", Some(model), configuration);
             assert!(found.can_run(&on("shared-model")));
             assert!(found.can_run(&on("vendor/discovered")));
             for malformed in ["", "  ", "--flag", "a\nb"] {
@@ -762,10 +802,10 @@ mod tests {
     fn an_anthropic_conversation_and_one_on_an_unlisted_pair_keep_the_listed_models() {
         let found = pairs(false);
 
-        assert!(found.can_run(&default_on("claude-code", Some("opus"), "anthropic")));
-        assert!(!found.can_run(&default_on("claude-code", Some("discovered"), "anthropic")));
-        assert!(!found.can_run(&default_on("codex", Some("discovered"), "openrouter")));
-        assert!(!found.can_run(&default_on("claude-code", Some("discovered"), "gone")));
+        assert!(found.can_run(&running_on("claude-code", Some("opus"), "anthropic")));
+        assert!(!found.can_run(&running_on("claude-code", Some("discovered"), "anthropic")));
+        assert!(!found.can_run(&running_on("codex", Some("discovered"), "openrouter")));
+        assert!(!found.can_run(&running_on("claude-code", Some("discovered"), "gone")));
     }
 
     #[test]
@@ -834,7 +874,7 @@ mod tests {
         assert_eq!(
             found
                 .resolve("claude-code", "opus@typo")
-                .map(Pair::selector),
+                .map(|pair| pair.selector()),
             Err(ResolveError::UnknownConfiguration {
                 harness: "claude-code".to_string(),
                 configuration: "typo".to_string()
@@ -862,31 +902,6 @@ mod tests {
         assert!(ResolveError::HarnessBehindFlag("codex".to_string())
             .to_string()
             .contains("experimental_harnesses"));
-    }
-
-    fn pair_of(model: Option<&str>) -> DefaultPair {
-        DefaultPair {
-            harness: "claude-code".to_string(),
-            model: model.map(str::to_string),
-            configuration_id: "any".to_string(),
-        }
-    }
-
-    #[test]
-    fn only_an_anthropic_pair_passes_its_model() {
-        let on_opus = pair_of(Some("opus"));
-
-        assert_eq!(
-            on_opus.model_to_pass(Kind::AnthropicSubscription),
-            Some("opus")
-        );
-        assert_eq!(on_opus.model_to_pass(Kind::AnthropicApiKey), Some("opus"));
-        assert_eq!(on_opus.model_to_pass(Kind::OpenRouter), None);
-        assert_eq!(on_opus.model_to_pass(Kind::LocalServer), None);
-        assert_eq!(
-            pair_of(None).model_to_pass(Kind::AnthropicSubscription),
-            None
-        );
     }
 
     #[test]

@@ -9,7 +9,7 @@ import type { AnthropicModel } from '../../../models/llm';
 import type { ModelPicker, ModelPickerRow } from '../../../models/model-picker';
 
 const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const EFFORT_ORDER = { effort_levels: EFFORT_LEVELS };
+const EFFORT_ORDER = EFFORT_LEVELS;
 
 describe('ModelSelectorComponent', () => {
   let fixture: ComponentFixture<ModelSelectorComponent>;
@@ -68,7 +68,7 @@ describe('ModelSelectorComponent', () => {
 
   beforeEach(async () => {
     tauriInvoke = vi.fn(async (cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return EFFORT_ORDER;
+      if (cmd === 'list_effort_levels') return EFFORT_ORDER;
       if (cmd === 'list_anthropic_models') return anthropicCatalog;
       if (cmd === 'get_effort_pin') return 'high';
       if (cmd === 'get_model_pin') return null;
@@ -101,7 +101,7 @@ describe('ModelSelectorComponent', () => {
 
   function mockWithPickerRows(rows: () => ModelPicker | null): void {
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'get_effort_pin') return Promise.resolve('high');
       if (cmd === 'get_model_pin') return Promise.resolve(null);
       if (cmd === 'list_anthropic_models') return Promise.resolve(anthropicCatalog);
@@ -132,7 +132,7 @@ describe('ModelSelectorComponent', () => {
       model: 'openrouter/anthropic/claude-sonnet-5',
     });
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       return Promise.reject(new Error(`unexpected: ${cmd}`));
     });
     fixture.componentRef.setInput('projectId', 'proj-or');
@@ -151,7 +151,7 @@ describe('ModelSelectorComponent', () => {
       model: 'openai/o4-mini',
     });
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'discover_llm_models')
         return Promise.resolve({ models: [{ id: 'meta-llama/llama-3.1-70b-instruct' }] });
       return Promise.reject(new Error(`unexpected: ${cmd}`));
@@ -179,7 +179,7 @@ describe('ModelSelectorComponent', () => {
 
   async function pickRoutedRow(projectId: string): Promise<HTMLElement> {
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'discover_llm_models')
         return Promise.resolve({ models: [{ id: 'meta-llama/llama-3.1-70b-instruct' }] });
       if (cmd === 'get_effort_pin') return Promise.resolve(null);
@@ -236,7 +236,7 @@ describe('ModelSelectorComponent', () => {
   it('shows a loader while the rows are fetching, then exactly one row per model', async () => {
     let resolveRows!: (v: ModelPicker) => void;
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'get_effort_pin') return Promise.resolve('high');
       if (cmd === 'get_model_pin') return Promise.resolve(null);
       if (cmd === 'list_anthropic_models') return Promise.resolve(anthropicCatalog);
@@ -300,7 +300,7 @@ describe('ModelSelectorComponent', () => {
 
   it('names a row the catalog lacks the way Claude Code lists it', async () => {
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'get_effort_pin') return Promise.resolve('high');
       if (cmd === 'get_model_pin') return Promise.resolve(null);
       if (cmd === 'list_anthropic_models') return Promise.resolve(anthropicCatalog);
@@ -395,7 +395,7 @@ describe('ModelSelectorComponent', () => {
     rows: () => ModelPicker | null
   ): ReturnType<typeof vi.fn> {
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'get_effort_pin') return Promise.resolve('high');
       if (cmd === 'list_anthropic_models') return Promise.resolve(anthropicCatalog);
       if (cmd === 'get_chat_session_info') return Promise.resolve(state());
@@ -551,7 +551,7 @@ describe('ModelSelectorComponent', () => {
   it('lets only the latest fetch decide the list when an older one resolves last', async () => {
     const pending: Array<(rows: ModelPicker | null) => void> = [];
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'get_effort_pin') return Promise.resolve('high');
       if (cmd === 'list_anthropic_models') return Promise.resolve(anthropicCatalog);
       if (cmd === 'get_chat_session_info') return Promise.resolve({ state: 'unavailable' });
@@ -634,7 +634,7 @@ describe('ModelSelectorComponent', () => {
 
   it('shows the rows of the project it belongs to after a project switch with the list open', async () => {
     tauriInvoke.mockImplementation((cmd: string, args?: unknown) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'get_effort_pin') return Promise.resolve('high');
       if (cmd === 'list_anthropic_models') return Promise.resolve(anthropicCatalog);
       if (cmd === 'get_chat_session_info')
@@ -737,7 +737,7 @@ describe('ModelSelectorComponent', () => {
       ],
     };
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'get_effort_pin') return Promise.resolve('high');
       if (cmd === 'get_model_pin') return Promise.resolve(null);
       if (cmd === 'list_anthropic_models') return Promise.resolve(anthropicCatalog);
@@ -792,7 +792,7 @@ describe('ModelSelectorComponent', () => {
   it('is disabled while Claude Code has not answered initialize yet, and re-reads the rows once it has', async () => {
     let sessionInfo: unknown = { state: 'pending' };
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'get_effort_pin') return Promise.resolve('high');
       if (cmd === 'get_model_pin') return Promise.resolve(null);
       if (cmd === 'list_anthropic_models') return Promise.resolve(anthropicCatalog);
@@ -827,7 +827,7 @@ describe('ModelSelectorComponent', () => {
 
   it('shows error+retry on a fetch failure and recovers on retry', async () => {
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'get_effort_pin') return Promise.resolve('high');
       if (cmd === 'get_model_pin') return Promise.resolve(null);
       if (cmd === 'list_anthropic_models') return Promise.resolve(anthropicCatalog);
@@ -844,7 +844,7 @@ describe('ModelSelectorComponent', () => {
     expect(error).toBeTruthy();
 
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'get_effort_pin') return Promise.resolve('high');
       if (cmd === 'get_model_pin') return Promise.resolve(null);
       if (cmd === 'list_anthropic_models') return Promise.resolve(anthropicCatalog);
@@ -890,7 +890,7 @@ describe('ModelSelectorComponent', () => {
       { base_url: 'http://host.docker.internal:11434' }
     );
     tauriInvoke.mockImplementation((cmd: string, args?: unknown) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'discover_llm_models') return Promise.resolve({ models: [] });
       return Promise.reject(new Error(`unexpected: ${cmd} ${JSON.stringify(args)}`));
     });
@@ -911,7 +911,7 @@ describe('ModelSelectorComponent', () => {
       { base_url: null }
     );
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       return Promise.reject(new Error('discover_llm_models must not be called without a base_url'));
     });
     fixture.componentRef.setInput('projectId', 'proj-local-2');
@@ -943,7 +943,7 @@ describe('ModelSelectorComponent', () => {
       model: 'openrouter/model-a',
     });
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'discover_llm_models') return Promise.resolve(discovered);
       return Promise.reject(new Error(`unexpected: ${cmd}`));
     });
@@ -962,7 +962,7 @@ describe('ModelSelectorComponent', () => {
       { base_url: 'http://host.docker.internal:11434' }
     );
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'discover_llm_models') return Promise.resolve(discovered);
       return Promise.reject(new Error(`unexpected: ${cmd}`));
     });
@@ -983,7 +983,7 @@ describe('ModelSelectorComponent', () => {
       { base_url: 'https://litellm.example' }
     );
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'discover_llm_models') {
         return Promise.resolve({
           models: [
@@ -1024,7 +1024,7 @@ describe('ModelSelectorComponent', () => {
     );
     let discoverCalls = 0;
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'discover_llm_models') {
         discoverCalls++;
         return Promise.resolve({ models: [{ id: 'llama3.3', context_tokens: 8192 }] });
@@ -1052,7 +1052,7 @@ describe('ModelSelectorComponent', () => {
       { base_url: 'http://host.docker.internal:9999' }
     );
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'discover_llm_models') {
         discoverCalls++;
         return Promise.resolve({ models: [{ id: 'llama3.3', context_tokens: 8192 }] });
@@ -1078,7 +1078,7 @@ describe('ModelSelectorComponent', () => {
     });
     let reachable = true;
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'discover_llm_models') {
         return reachable
           ? Promise.resolve({
@@ -1124,7 +1124,7 @@ describe('ModelSelectorComponent', () => {
     });
     let reachable = true;
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'discover_llm_models') {
         return reachable
           ? Promise.resolve({ models: [{ id: 'openai/o4-mini' }] })
@@ -1164,7 +1164,7 @@ describe('ModelSelectorComponent', () => {
       model: 'openai/o4-mini',
     });
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'discover_llm_models')
         return Promise.reject(
           new Error('Failed to read models response chunk: operation timed out')
@@ -1194,7 +1194,7 @@ describe('ModelSelectorComponent', () => {
       model: 'openai/o4-mini',
     });
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'discover_llm_models') return Promise.reject(new Error('unreachable'));
       return Promise.reject(new Error(`unexpected: ${cmd}`));
     });
@@ -1262,7 +1262,7 @@ describe('ModelSelectorComponent', () => {
       invoked.length = 0;
       tauriInvoke.mockImplementation((cmd: string) => {
         invoked.push(cmd);
-        if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+        if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
         if (cmd === 'get_effort_pin') return Promise.resolve(pin);
         return Promise.reject(new Error(`unexpected: ${cmd}`));
       });
@@ -1284,12 +1284,15 @@ describe('ModelSelectorComponent', () => {
 
     it('renders no effort popover while there are no stops to show', async () => {
       tauriInvoke.mockImplementation((cmd: string) =>
-        cmd === 'get_active_provider_summary'
-          ? Promise.resolve({ effort_levels: [] })
+        cmd === 'list_effort_levels'
+          ? Promise.resolve([])
           : cmd === 'get_effort_pin'
             ? Promise.resolve(null)
             : Promise.reject(new Error(`unexpected: ${cmd}`))
       );
+      fixture = TestBed.createComponent(ModelSelectorComponent);
+      fixture.componentRef.setInput('tabId', 'tab-1');
+      fixture.componentRef.setInput('streaming', false);
       fixture.componentRef.setInput('projectId', 'proj-no-stops');
       fixture.componentRef.setInput('pair', makeChatPair('local', { model: 'some-model' }));
       fixture.detectChanges();
@@ -1304,48 +1307,12 @@ describe('ModelSelectorComponent', () => {
       expect(fixture.debugElement.query(By.css('[data-testid="effort-slider"]'))).toBeFalsy();
     });
 
-    function mockEffortOrders(levelsByProject: Record<string, string[]>): void {
-      fixture.componentRef.setInput('pair', makeChatPair('local', { model: 'some-model' }));
-      tauriInvoke.mockImplementation((cmd: string, args?: { project?: string }) => {
-        if (cmd === 'get_active_provider_summary') {
-          return Promise.resolve({
-            effort_levels: levelsByProject[args?.project ?? ''] ?? [],
-          });
-        }
-        if (cmd === 'get_effort_pin') return Promise.resolve(null);
-        return Promise.reject(new Error(`unexpected: ${cmd}`));
-      });
-    }
-
     function effortPopover(): unknown {
       return fixture.debugElement.query(By.css('[data-testid="effort-popover"]'));
     }
 
-    it('keeps the effort popover closed when its stops disappear and come back', async () => {
-      mockEffortOrders({ 'proj-stops': EFFORT_LEVELS, 'proj-none': [] });
-      fixture.componentRef.setInput('projectId', 'proj-stops');
-      fixture.detectChanges();
-      await settle();
-      fixture.debugElement.query(By.css('[data-testid="effort-segment"]')).nativeElement.click();
-      fixture.detectChanges();
-      expect(effortPopover()).toBeTruthy();
-
-      fixture.componentRef.setInput('projectId', 'proj-none');
-      fixture.detectChanges();
-      await settle();
-      expect(effortPopover()).toBeFalsy();
-
-      fixture.componentRef.setInput('projectId', 'proj-stops');
-      fixture.detectChanges();
-      await settle();
-
-      expect(stops()).toEqual([]);
-      expect(effortPopover()).toBeFalsy();
-      expect(fixture.debugElement.query(By.css('[data-testid="effort-segment"]'))).toBeTruthy();
-    });
-
     it('closes the effort popover when the project changes', async () => {
-      mockEffortOrders({ 'proj-a': EFFORT_LEVELS, 'proj-b': EFFORT_LEVELS });
+      fixture.componentRef.setInput('pair', makeChatPair('local', { model: 'some-model' }));
       fixture.componentRef.setInput('projectId', 'proj-a');
       fixture.detectChanges();
       await settle();
@@ -1410,7 +1377,7 @@ describe('ModelSelectorComponent', () => {
     it('never borrows the Anthropic catalog default for a routed model named like a Claude id', async () => {
       await settle();
       tauriInvoke.mockImplementation((cmd: string) => {
-        if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+        if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
         if (cmd === 'get_effort_pin') return Promise.resolve(null);
         return Promise.reject(new Error(`unexpected: ${cmd}`));
       });
@@ -1586,7 +1553,7 @@ describe('ModelSelectorComponent', () => {
   it('drops a stale effort-state resolution when the project switched while it was in flight', async () => {
     let resolvePinA!: (v: string | null) => void;
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'list_anthropic_models') return Promise.resolve(anthropicCatalog);
       if (cmd === 'get_effort_pin')
         return new Promise((r) => {
@@ -1599,7 +1566,7 @@ describe('ModelSelectorComponent', () => {
     await fixture.whenStable();
 
     tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'list_anthropic_models') return Promise.resolve(anthropicCatalog);
       if (cmd === 'get_effort_pin') return Promise.resolve('medium');
       return Promise.reject(new Error(`unexpected: ${cmd}`));
@@ -1649,7 +1616,7 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
   let fixture: ComponentFixture<ModelSelectorComponent>;
   let tauriInvoke: ReturnType<typeof vi.fn>;
 
-  const unstarted = makeChatPair('anthropic_oauth', { model: null, of_session: false });
+  const unstarted = makeChatPair('anthropic_oauth', { model: null, state: 'next_new_chat' });
 
   const catalog: AnthropicModel[] = [
     {
@@ -1663,11 +1630,9 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
     } as AnthropicModel,
   ];
 
-  let modelHint: string | null = null;
   let pickerRows: ModelPicker;
 
   beforeEach(async () => {
-    modelHint = null;
     pickerRows = {
       rows: [
         {
@@ -1683,11 +1648,10 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
       ],
     };
     tauriInvoke = vi.fn(async (cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return EFFORT_ORDER;
+      if (cmd === 'list_effort_levels') return EFFORT_ORDER;
       if (cmd === 'list_anthropic_models') return catalog;
       if (cmd === 'get_effort_pin') return null;
       if (cmd === 'get_model_pin') return null;
-      if (cmd === 'get_model_hint') return modelHint;
       if (cmd === 'get_chat_session_info') return { state: 'unavailable' };
       if (cmd === 'list_model_picker') return pickerRows;
       throw new Error(`unexpected invoke: ${cmd}`);
@@ -1725,8 +1689,7 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
   });
 
   it('shows the CC settings-pin/last-transcript hint before any session, as the family label', async () => {
-    modelHint = 'claude-fable-5[1m]';
-    fixture.componentRef.setInput('projectId', 'proj-2');
+    fixture.componentRef.setInput('pair', { ...unstarted, saved_model: 'claude-fable-5[1m]' });
     fixture.detectChanges();
     await fixture.whenStable();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1735,8 +1698,7 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
   });
 
   it('shows a Claude id the catalog does not know without the prefix and the 1M suffix', async () => {
-    modelHint = 'claude-fable-5-1[1m]';
-    fixture.componentRef.setInput('projectId', 'proj-2');
+    fixture.componentRef.setInput('pair', { ...unstarted, saved_model: 'claude-fable-5-1[1m]' });
     fixture.detectChanges();
     await fixture.whenStable();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1768,8 +1730,7 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
   });
 
   it('shows an unrecognized pin value verbatim, never "default"', async () => {
-    modelHint = 'some-mystery-value';
-    fixture.componentRef.setInput('projectId', 'proj-2');
+    fixture.componentRef.setInput('pair', { ...unstarted, saved_model: 'some-mystery-value' });
     fixture.detectChanges();
     await fixture.whenStable();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1779,11 +1740,10 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
 
   it('prefers the live session model over the model of the pair (wire switch truth)', async () => {
     tauriInvoke.mockImplementation(async (cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return EFFORT_ORDER;
+      if (cmd === 'list_effort_levels') return EFFORT_ORDER;
       if (cmd === 'list_anthropic_models') return catalog;
       if (cmd === 'get_effort_pin') return null;
       if (cmd === 'get_model_pin') return null;
-      if (cmd === 'get_model_hint') return modelHint;
       throw new Error(`unexpected invoke: ${cmd}`);
     });
     fixture.componentRef.setInput('projectId', 'proj-2');
@@ -1799,8 +1759,7 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
   });
 
   it('prefers the live session model over the pre-session hint', async () => {
-    modelHint = 'claude-fable-5[1m]';
-    fixture.componentRef.setInput('projectId', 'proj-2');
+    fixture.componentRef.setInput('pair', { ...unstarted, saved_model: 'claude-fable-5[1m]' });
     fixture.componentRef.setInput('sessionModel', 'claude-opus-4-8');
     fixture.detectChanges();
     await fixture.whenStable();
@@ -1880,9 +1839,8 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
         : null;
     }
 
-    it('shows the launch model over a stale project hint before the session reports one', async () => {
+    it('shows the launch model before the session reports one', async () => {
       pickerRows = twoRows();
-      modelHint = 'claude-fable-5[1m]';
       fixture.componentRef.setInput(
         'pair',
         makeChatPair('anthropic_oauth', { model: 'claude-opus-4-8' })
@@ -1895,7 +1853,6 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
 
     it('shows the plan default row for a tab launched without a pin', async () => {
       pickerRows = twoRows();
-      modelHint = 'claude-opus-4-8';
       fixture.componentRef.setInput('pair', makeChatPair('anthropic_oauth'));
       await render();
 
@@ -2005,7 +1962,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
   ): void {
     fixture.componentRef.setInput('pair', makeChatPair('anthropic_oauth', { model }));
     invoke.mockImplementation((cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return Promise.resolve(EFFORT_ORDER);
+      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'list_anthropic_models') return Promise.resolve(catalog);
       if (cmd === 'get_effort_pin') return Promise.resolve(pin);
       if (cmd === 'list_model_picker' && rows) return Promise.resolve({ rows });

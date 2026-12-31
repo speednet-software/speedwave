@@ -80,6 +80,12 @@ impl From<StoredLlmSettings> for LlmSettings {
 }
 
 impl LlmSettings {
+    pub(crate) fn evidenced_in(data_dir: &Path, project: &str) -> Self {
+        let mut config = LlmConfig::default();
+        migrate_llm(&mut config, AnthropicEvidence::detect_in(data_dir, project));
+        Self::from_config(&config)
+    }
+
     pub(crate) fn from_config(config: &LlmConfig) -> Self {
         let providers: Vec<LegacyProvider> =
             config.providers.iter().map(legacy_provider_of).collect();

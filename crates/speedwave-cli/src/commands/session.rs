@@ -4,7 +4,6 @@ use std::process::{Command, ExitStatus};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::harness::Interactive;
 use speedwave_runtime::api::llm_selection;
@@ -26,7 +25,6 @@ const START_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) struct Started {
     pub(super) container_name: String,
-    flags: Vec<String>,
     _paste_watcher: PasteWatcher,
     detector: SessionDetector,
 }
@@ -107,13 +105,10 @@ pub(super) fn run(
     speedwave_runtime::api::compose::ensure_provider_selected(&project.name)?;
     let launch = llm_selection::interactive_launch(&project.name, request.harness, request.model)
         .map_err(|e| selection::refused(e, &project.name))?;
-    let attached = attach_to_running_stack(&project, &runtime, || {
-        config::resolve_project_config(&project.name).map(|(resolved, _)| resolved.flags)
-    })?;
-    let mut started = match attached {
-        Some(started) => started,
-        None => bring_up(&project, &runtime)?,
-    };
+    let mut started = attach_or_bring_up(&project, &runtime)?;
+    let session = launch
+        .in_running_containers(&project.name)
+        .map_err(|e| selection::refused(e, &project.name))?;
 
     let reconnect_warnings = ReconnectWarnings::for_project(&project.name);
     let refreshed_at_start =
@@ -133,12 +128,12 @@ pub(super) fn run(
     });
 
     sign_in_verdict(
-        launch.check_signed_in(&runtime, &project.name),
-        &launch.plugin.manifest().name,
+        session.check_signed_in(&runtime, &project.name),
+        &session.plugin().manifest().name,
         &project.name,
     )?;
 
-    let interactive = launch.interactive(&started.flags, &resume_argv(request.resume));
+    let interactive = session.interactive(&resume_argv(request.resume));
     reconnect_warnings.hold();
     let terminal = cli_logger::hand_over_terminal();
     let exit_result = run_exec(
@@ -239,21 +234,19 @@ fn sign_in_verdict(
     }
 }
 
-fn attach_to_running_stack(
+fn attach_or_bring_up(
     project: &ProjectContext,
     runtime: &LockedRuntime,
-    flags: impl FnOnce() -> anyhow::Result<Vec<String>>,
-) -> anyhow::Result<Option<Started>> {
-    let mut attached = None;
-    if project_stack_runs(runtime, &project.name) {
-        attached = Some(Started {
-            container_name: project_claude_container_name(&project.name),
-            flags: flags()?,
-            _paste_watcher: PasteWatcher::spawn(project.dir.clone()),
-            detector: SessionDetector::ensure_for_attach(project, runtime),
-        });
-    }
-    Ok(attached)
+) -> anyhow::Result<Started> {
+    attach_to_running_stack(project, runtime).map_or_else(|| bring_up(project, runtime), Ok)
+}
+
+fn attach_to_running_stack(project: &ProjectContext, runtime: &LockedRuntime) -> Option<Started> {
+    project_stack_runs(runtime, &project.name).then(|| Started {
+        container_name: project_claude_container_name(&project.name),
+        _paste_watcher: PasteWatcher::spawn(project.dir.clone()),
+        detector: SessionDetector::ensure_for_attach(project, runtime),
+    })
 }
 
 pub(super) fn bring_up(
@@ -261,7 +254,7 @@ pub(super) fn bring_up(
     runtime: &LockedRuntime,
 ) -> anyhow::Result<Started> {
     let detector = SessionDetector::ensure_for_start(project, runtime);
-    let (resolved, _integrations) = compose_inputs::resolve(project)?;
+    compose_inputs::resolve(project)?;
 
     let bundle_manifest = speedwave_runtime::api::bundle::load_current_bundle_manifest()?;
     let prior_state = speedwave_runtime::api::bundle::load_bundle_state();
@@ -283,7 +276,6 @@ pub(super) fn bring_up(
 
     Ok(Started {
         container_name,
-        flags: resolved.flags,
         _paste_watcher: paste_watcher,
         detector,
     })
@@ -504,11 +496,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (runtime, handles) = MockRuntimeBuilder::new().build();
         let started =
-            attach_to_running_stack(&project_context("proj", dir.path()), &runtime, || {
-                Ok(Vec::new())
-            })
-            .unwrap()
-            .unwrap();
+            attach_to_running_stack(&project_context("proj", dir.path()), &runtime).unwrap();
         assert_eq!(
             started.container_name,
             project_claude_container_name("proj")
@@ -526,11 +514,7 @@ mod tests {
         let (runtime, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure("Error: No such container")
             .build();
-        let started =
-            attach_to_running_stack(&project_context("proj", dir.path()), &runtime, || {
-                Ok(Vec::new())
-            })
-            .unwrap();
+        let started = attach_to_running_stack(&project_context("proj", dir.path()), &runtime);
         assert!(started.is_none());
         assert!(handles.up_projects().is_empty());
     }

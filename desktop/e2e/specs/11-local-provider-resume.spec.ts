@@ -49,12 +49,12 @@ describe('Local Provider + Resume', function () {
     await waitForComposerModel(local.model);
   });
 
-  it('recalls the fact in a conversation of the earlier provider opened from history (a)', async function () {
+  it('goes on with a conversation of the earlier provider on its own model after the default changed (a)', async function () {
     this.timeout(240_000);
     await openChat();
     await resumeNewestConversation();
     await waitForConversationLoaded(2);
-    await waitForComposerModel(requireLocalLlm().model);
+    await waitForComposerModel(requireOpenrouterModel());
     expect(await conversationText()).toContain(MEMORY_ANSWER);
 
     await sendMessageAndWait(MEMORY_RECALL_PROMPT);
@@ -74,14 +74,17 @@ describe('Local Provider + Resume', function () {
     this.timeout(240_000);
     try {
       await openChat();
+      await startNewConversation();
+      await waitForComposerModel(requireLocalLlm().model);
+      await sendMessageAndWait('Reply with the single word: ok.');
       await pickComposerEffort('max');
       expect(await $('[data-testid="effort-deferred-notice"]').isExisting()).toBe(false);
       expect(await $('[data-testid="control-chip"][data-command="effort"]').isExisting()).toBe(
         false
       );
 
-      await sendMessageAndWait(`At the new effort: ${MEMORY_RECALL_PROMPT}`);
-      expect(await lastAssistantText()).toContain(MEMORY_ANSWER);
+      await sendMessageAndWait('Once more, reply with the single word: ok.');
+      expect((await lastAssistantText()).toLowerCase()).toContain('ok');
     } finally {
       clearEffortPinFile(E2E_PROJECT_NAME);
     }

@@ -431,9 +431,20 @@ pub(crate) fn provider_display_label(provider: &str) -> &'static str {
     }
 }
 
+pub(crate) fn login_env_argv() -> Vec<String> {
+    let mut argv = vec![
+        format!("ANTHROPIC_BASE_URL={}", super::PROXY_BASE_URL),
+        "env".to_string(),
+    ];
+    for key in anthropic_login_unset_keys() {
+        argv.extend(["-u".to_string(), key.to_string()]);
+    }
+    argv
+}
+
 /// Env keys `speedwave login` clears so Anthropic OAuth runs unshadowed by a
 /// non-Anthropic provider. Excludes re-exported BASE_URL + ATTRIBUTION_HEADER, which the OAuth proxy path keeps at `0`.
-pub fn anthropic_login_unset_keys() -> &'static [&'static str] {
+pub(crate) fn anthropic_login_unset_keys() -> &'static [&'static str] {
     &[
         "ANTHROPIC_AUTH_TOKEN",
         "ANTHROPIC_API_KEY",

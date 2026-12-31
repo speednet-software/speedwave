@@ -39,17 +39,6 @@ export function connectionOkText(models: readonly DiscoveredModel[]): string {
   return `Connection OK, ${models.length} models.`;
 }
 
-type LlmProviderKind = 'anthropic_oauth' | 'anthropic_api_key' | 'local' | 'open_router';
-
-/** Result of `get_active_provider_summary`. */
-export interface ActiveProviderSummary {
-  provider_id: string;
-  kind: LlmProviderKind;
-  model: string | null;
-  base_url: string | null;
-  effort_levels: string[];
-}
-
 /**
  * Whether a kind is Anthropic.
  * @param kind - Kind of an LLM configuration.

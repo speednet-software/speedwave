@@ -1,6 +1,6 @@
+use super::applied_llm::{is_default, routed_model, Access, Container};
 use super::llm::{self, ClaudeLlmEnv, LlmRoute};
 use crate::config::{LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind};
-use crate::model_id::wire_model_id;
 use speedwave_llm_config::{is_valid_model, ConversationPair};
 
 const AUTH_TOKEN_ENV: &str = "ANTHROPIC_AUTH_TOKEN";
@@ -14,9 +14,9 @@ pub(crate) struct SessionEnv {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct SessionSwitch {
+pub(crate) struct SessionProvider {
     pub(crate) entry: LlmProviderEntry,
-    pub(crate) env: SessionEnv,
+    pub(crate) env: Option<SessionEnv>,
     pub(crate) flags: Vec<String>,
 }
 
@@ -30,6 +30,7 @@ pub(crate) enum SwitchRefusal {
     AnthropicRoute(String),
     InvalidModel(String),
     Unusable(String),
+    NotApplied(String),
 }
 
 impl std::fmt::Display for SwitchRefusal {
@@ -62,115 +63,109 @@ impl std::fmt::Display for SwitchRefusal {
                 "the model stored in the configuration '{id}' is not a model id, so no session starts on it; choose another model in the configuration"
             ),
             Self::Unusable(reason) => f.write_str(reason),
+            Self::NotApplied(id) => write!(
+                f,
+                "the running containers of this project cannot serve the configuration '{id}' until its pending changes are applied"
+            ),
         }
     }
 }
 
-pub(crate) fn session_switch(
-    applied: &LlmConfig,
+pub(crate) fn session_provider(
+    settings: &LlmConfig,
+    container: &Container,
     conversation: &ConversationPair,
-) -> Result<Option<SessionSwitch>, SwitchRefusal> {
-    let target = target_entry(applied, conversation)?;
-    if serves(applied, &target) {
-        Ok(None)
-    } else {
-        switch_to(applied, target).map(Some)
+) -> Result<SessionProvider, SwitchRefusal> {
+    let entry = target_entry(settings, conversation)?;
+    if !is_default(settings, &entry) {
+        check_served(settings, container, &entry)?;
     }
-}
-
-pub(crate) fn switch_from_stale_container(
-    applied: &LlmConfig,
-    conversation: &ConversationPair,
-    rendered_model: Option<&str>,
-) -> Option<SessionSwitch> {
-    target_entry(applied, conversation)
-        .ok()
-        .filter(|target| target.kind != LlmProviderKind::AnthropicApiKey)
-        .filter(|target| routed_model(target).as_deref() != rendered_model)
-        .and_then(|target| switch_to(applied, target).ok())
+    let env = match container.access_to(settings, &entry) {
+        Access::ContainerEnvironment => Ok(None),
+        Access::OwnEnvironment => own_environment(settings, container, &entry).map(Some),
+        Access::AfterApply => Err(SwitchRefusal::NotApplied(entry.id.clone())),
+    }?;
+    Ok(SessionProvider {
+        env,
+        flags: crate::config::session_flags(Some(entry.kind)),
+        entry,
+    })
 }
 
 fn target_entry(
-    applied: &LlmConfig,
+    settings: &LlmConfig,
     conversation: &ConversationPair,
 ) -> Result<LlmProviderEntry, SwitchRefusal> {
-    let id = &conversation.pair.configuration_id;
-    let entry = applied
+    let id = conversation.configuration_id();
+    let entry = settings
         .providers
         .iter()
-        .find(|entry| &entry.id == id)
-        .ok_or_else(|| SwitchRefusal::Unknown(id.clone()))?;
+        .find(|entry| entry.id == id)
+        .ok_or_else(|| SwitchRefusal::Unknown(id.to_string()))?;
     let other_model = conversation
-        .pair
-        .model
-        .clone()
-        .filter(|model| !entry.kind.is_anthropic() && entry.model.as_ref() != Some(model));
+        .model()
+        .filter(|model| !entry.kind.is_anthropic() && entry.model.as_deref() != Some(*model));
     Ok(match other_model {
         Some(model) => LlmProviderEntry {
-            model: Some(model),
-            context_tokens: conversation.context_tokens.filter(|window| *window > 0),
+            model: Some(model.to_string()),
+            context_tokens: conversation.context_tokens().filter(|window| *window > 0),
             ..entry.clone()
         },
         None => entry.clone(),
     })
 }
 
-fn serves(applied: &LlmConfig, target: &LlmProviderEntry) -> bool {
-    applied
-        .active_provider()
-        .is_some_and(|entry| entry.id == target.id && entry.model == target.model)
-}
-
-fn routed_model(target: &LlmProviderEntry) -> Option<String> {
-    target
-        .model
-        .as_deref()
-        .filter(|_| !target.kind.is_anthropic())
-        .map(|model| wire_model_id(target.kind, &target.id, model))
-}
-
-fn switch_to(
-    applied: &LlmConfig,
-    target: LlmProviderEntry,
-) -> Result<SessionSwitch, SwitchRefusal> {
-    if let Some(refusal) = refusal_of(applied, &target) {
-        return Err(refusal);
+fn check_served(
+    settings: &LlmConfig,
+    container: &Container,
+    target: &LlmProviderEntry,
+) -> Result<(), SwitchRefusal> {
+    if !matches!(llm::llm_route(settings), Ok(LlmRoute::Proxy)) {
+        Err(off_the_proxy(settings))
+    } else if target.kind == LlmProviderKind::Local && target.has_custom_headers {
+        Err(SwitchRefusal::CustomHeaders(target.id.clone()))
+    } else if target.kind.is_anthropic() && !container.passes_anthropic(settings, target.kind) {
+        Err(SwitchRefusal::AnthropicRoute(target.id.clone()))
+    } else if routed_model(target).is_some_and(|model| !is_valid_model(&model)) {
+        Err(SwitchRefusal::InvalidModel(target.id.clone()))
+    } else {
+        Ok(())
     }
-    let switched = LlmConfig {
+}
+
+fn off_the_proxy(settings: &LlmConfig) -> SwitchRefusal {
+    match settings.active_provider() {
+        None => SwitchRefusal::NoDefault,
+        Some(_) if !settings.proxy_enabled.unwrap_or(true) => SwitchRefusal::ProxyOff,
+        Some(default) => SwitchRefusal::DefaultBypassesProxy(default.id.clone()),
+    }
+}
+
+fn own_environment(
+    settings: &LlmConfig,
+    container: &Container,
+    target: &LlmProviderEntry,
+) -> Result<SessionEnv, SwitchRefusal> {
+    check_served(settings, container, target)?;
+    let of_target = LlmConfig {
         active: Some(LlmActive {
             provider_id: target.id.clone(),
             model: target.model.clone(),
         }),
         providers: vec![target.clone()],
-        ..applied.clone()
+        ..settings.clone()
     };
-    let env = llm::proxy_llm_env(&switched).map_err(|e| SwitchRefusal::Unusable(e.to_string()))?;
-    Ok(SessionSwitch {
-        env: SessionEnv::replacing_the_applied(env),
-        flags: crate::config::session_flags(Some(target.kind)),
-        entry: target,
-    })
+    llm::proxy_llm_env(&of_target)
+        .map(SessionEnv::replacing_the_applied)
+        .map_err(|e| SwitchRefusal::Unusable(e.to_string()))
 }
 
-fn refusal_of(applied: &LlmConfig, target: &LlmProviderEntry) -> Option<SwitchRefusal> {
-    if !matches!(llm::llm_route(applied), Ok(LlmRoute::Proxy)) {
-        Some(off_the_proxy(applied))
-    } else if target.kind == LlmProviderKind::Local && target.has_custom_headers {
-        Some(SwitchRefusal::CustomHeaders(target.id.clone()))
-    } else if target.kind.is_anthropic() && target.kind != llm::anthropic_route_kind(applied) {
-        Some(SwitchRefusal::AnthropicRoute(target.id.clone()))
-    } else if routed_model(target).is_some_and(|model| !is_valid_model(&model)) {
-        Some(SwitchRefusal::InvalidModel(target.id.clone()))
-    } else {
-        None
-    }
-}
-
-fn off_the_proxy(applied: &LlmConfig) -> SwitchRefusal {
-    match applied.active_provider() {
-        None => SwitchRefusal::NoDefault,
-        Some(_) if !applied.proxy_enabled.unwrap_or(true) => SwitchRefusal::ProxyOff,
-        Some(default) => SwitchRefusal::DefaultBypassesProxy(default.id.clone()),
+impl SessionProvider {
+    pub(crate) fn exec_env(&self) -> Vec<String> {
+        self.env
+            .as_ref()
+            .map(SessionEnv::exec_argv)
+            .unwrap_or_default()
     }
 }
 
@@ -210,11 +205,14 @@ impl SessionEnv {
 
 #[cfg(test)]
 pub(crate) mod test_support {
+    use super::super::applied_llm::{AppliedLlm, Container, ProxyRoutes};
     use crate::config::{LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind};
-    use speedwave_llm_config::{ConversationPair, DefaultPair, CLAUDE_CODE_HARNESS};
+    use speedwave_llm_config::{
+        conversation_on, ConversationPair, DefaultPair, CLAUDE_CODE_HARNESS,
+    };
 
     pub(crate) fn conversation(id: &str, model: Option<&str>) -> ConversationPair {
-        ConversationPair::from(DefaultPair {
+        conversation_on(DefaultPair {
             harness: CLAUDE_CODE_HARNESS.into(),
             model: model.map(Into::into),
             configuration_id: id.into(),
@@ -231,6 +229,19 @@ pub(crate) mod test_support {
             context_tokens: None,
             has_custom_headers: false,
         }
+    }
+
+    pub(crate) fn running_as(settings: &LlmConfig) -> Container {
+        let routes = ProxyRoutes {
+            anthropic: Some(super::llm::anthropic_route_kind(settings)),
+            configurations: settings
+                .providers
+                .iter()
+                .filter(|entry| !entry.kind.is_anthropic())
+                .map(|entry| entry.id.clone())
+                .collect(),
+        };
+        Container::Recorded(AppliedLlm::rendered(settings, routes))
     }
 
     pub(crate) fn project(active: &str) -> LlmConfig {
@@ -255,14 +266,23 @@ pub(crate) mod test_support {
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
-    use super::test_support::{conversation, entry, project};
+    use super::test_support::{conversation, entry, project, running_as};
     use super::*;
     use crate::defaults::DEFAULT_FLAGS;
 
-    fn switch(applied: &LlmConfig, id: &str, model: Option<&str>) -> SessionSwitch {
-        session_switch(applied, &conversation(id, model))
-            .unwrap()
-            .unwrap()
+    fn as_configured(
+        settings: &LlmConfig,
+        conversation: &ConversationPair,
+    ) -> Result<SessionProvider, SwitchRefusal> {
+        session_provider(settings, &Container::AsConfigured, conversation)
+    }
+
+    fn switch(applied: &LlmConfig, id: &str, model: Option<&str>) -> SessionProvider {
+        as_configured(applied, &conversation(id, model)).unwrap()
+    }
+
+    fn own(provider: &SessionProvider) -> &SessionEnv {
+        provider.env.as_ref().unwrap()
     }
 
     fn pairs(env: &SessionEnv) -> Vec<(&str, &str)> {
@@ -284,9 +304,11 @@ mod tests {
     fn the_applied_configuration_needs_no_session_environment() {
         let applied = project("anthropic");
 
-        let same = session_switch(&applied, &conversation("anthropic", Some("opus"))).unwrap();
+        let same = switch(&applied, "anthropic", Some("opus"));
 
-        assert!(same.is_none());
+        assert_eq!(same.env, None);
+        assert_eq!(same.entry.id, "anthropic");
+        assert_eq!(same.flags, DEFAULT_FLAGS);
     }
 
     #[test]
@@ -296,7 +318,7 @@ mod tests {
         let switch = switch(&applied, "openrouter", Some("vendor/x"));
 
         assert_eq!(
-            pairs(&switch.env),
+            pairs(own(&switch)),
             [
                 ("ANTHROPIC_AUTH_TOKEN", "sk-no-key-required"),
                 ("ANTHROPIC_BASE_URL", "http://proxy:4000"),
@@ -320,7 +342,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            switch.env.unset,
+            own(&switch).unset,
             [
                 "ANTHROPIC_API_KEY",
                 "ANTHROPIC_DEFAULT_MODEL",
@@ -337,14 +359,14 @@ mod tests {
 
         let switch = switch(&applied, "local", Some("qwen3"));
 
-        let set = pairs(&switch.env);
+        let set = pairs(own(&switch));
         assert!(set.contains(&("ANTHROPIC_MODEL", "local/qwen3")), "{set:?}");
         assert!(
             set.contains(&("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "32768")),
             "{set:?}"
         );
         assert_eq!(
-            switch.env.unset,
+            own(&switch).unset,
             [
                 "ANTHROPIC_API_KEY",
                 "ANTHROPIC_DEFAULT_MODEL",
@@ -368,7 +390,7 @@ mod tests {
         expected.push(("ANTHROPIC_BASE_URL".into(), "http://proxy:4000".into()));
         expected.push(("CLAUDE_CODE_ATTRIBUTION_HEADER".into(), "0".into()));
         expected.sort();
-        assert_eq!(switch.env.set, expected);
+        assert_eq!(own(&switch).set, expected);
         for key in [
             "ANTHROPIC_AUTH_TOKEN",
             "ANTHROPIC_API_KEY",
@@ -380,9 +402,9 @@ mod tests {
             "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT",
         ] {
             assert!(
-                switch.env.unset.iter().any(|unset| unset == key),
+                own(&switch).unset.iter().any(|unset| unset == key),
                 "{key} stays set: {:?}",
-                switch.env.unset
+                own(&switch).unset
             );
         }
         assert_eq!(switch.flags, DEFAULT_FLAGS);
@@ -401,13 +423,13 @@ mod tests {
             let switch = switch(&project(active), "local", Some("discovered"));
 
             assert_eq!(
-                env_value(&switch.env, "ANTHROPIC_MODEL"),
+                env_value(own(&switch), "ANTHROPIC_MODEL"),
                 Some("local/discovered"),
                 "{active}"
             );
             assert_eq!(switch.entry.model.as_deref(), Some("discovered"));
             assert_eq!(
-                env_value(&switch.env, "CLAUDE_CODE_MAX_CONTEXT_TOKENS"),
+                env_value(own(&switch), "CLAUDE_CODE_MAX_CONTEXT_TOKENS"),
                 None,
                 "{active}: the window of the stored model"
             );
@@ -416,66 +438,209 @@ mod tests {
 
     #[test]
     fn the_window_of_a_conversation_belongs_to_the_model_the_configuration_does_not_store() {
-        let with_window = |model| ConversationPair {
-            context_tokens: Some(8_192),
-            ..conversation("local", Some(model))
-        };
+        let with_window =
+            |model: &str| conversation("local", None).with_model(Some(model.into()), Some(8_192));
         let window = |model| {
-            let switch = session_switch(&project("anthropic"), &with_window(model))
-                .unwrap()
-                .unwrap();
-            env_value(&switch.env, "CLAUDE_CODE_MAX_CONTEXT_TOKENS").map(str::to_string)
+            let switch = as_configured(&project("anthropic"), &with_window(model)).unwrap();
+            env_value(own(&switch), "CLAUDE_CODE_MAX_CONTEXT_TOKENS").map(str::to_string)
         };
 
         assert_eq!(window("discovered").as_deref(), Some("8192"));
         assert_eq!(window("qwen3").as_deref(), Some("32768"));
     }
 
-    #[test]
-    fn a_container_that_still_runs_another_configuration_leaves_the_session_its_own_environment() {
-        let on_openrouter = project("openrouter");
-        let stored = conversation("openrouter", Some("vendor/x"));
-        let stale = |rendered| switch_from_stale_container(&on_openrouter, &stored, rendered);
+    fn unrecorded(routed_model: Option<&str>) -> Container {
+        Container::Unrecorded {
+            routed_model: routed_model.map(str::to_string),
+        }
+    }
 
-        assert!(stale(Some("openrouter/vendor/x")).is_none());
+    #[test]
+    fn without_a_record_a_session_compares_its_model_with_the_rendered_one() {
+        let on_openrouter = project("openrouter");
+        let on_anthropic = project("anthropic");
+        let served = |settings: &LlmConfig, id: &str, rendered| {
+            session_provider(settings, &unrecorded(rendered), &conversation(id, None)).unwrap()
+        };
+
+        assert_eq!(
+            served(&on_openrouter, "openrouter", Some("openrouter/vendor/x")).env,
+            None
+        );
         for rendered in [None, Some("local/qwen3")] {
-            let switch = stale(rendered).unwrap();
             assert_eq!(
-                env_value(&switch.env, "ANTHROPIC_MODEL"),
+                env_value(
+                    own(&served(&on_openrouter, "openrouter", rendered)),
+                    "ANTHROPIC_MODEL"
+                ),
                 Some("openrouter/vendor/x")
             );
         }
-        let subscription = conversation("anthropic", None);
-        let on_anthropic = project("anthropic");
-        assert!(switch_from_stale_container(&on_anthropic, &subscription, None).is_none());
-        assert!(
-            switch_from_stale_container(&on_anthropic, &subscription, Some("local/qwen3"))
-                .is_some()
+        assert_eq!(served(&on_anthropic, "anthropic", None).env, None);
+        assert!(served(&on_anthropic, "anthropic", Some("local/qwen3"))
+            .env
+            .is_some());
+    }
+
+    #[test]
+    fn without_a_record_a_default_the_exec_cannot_bridge_keeps_the_container_environment() {
+        let mut proxy_off = project("local");
+        proxy_off.proxy_enabled = Some(false);
+        let on_key = with_a_key("anthropic-key");
+
+        for (settings, id) in [(proxy_off, "local"), (on_key, "anthropic-key")] {
+            let served = session_provider(
+                &settings,
+                &unrecorded(Some("other/model")),
+                &conversation(id, None),
+            );
+
+            assert_eq!(served.unwrap().env, None, "{id}");
+        }
+    }
+
+    fn with_a_key(active: &str) -> LlmConfig {
+        let mut settings = project(active);
+        settings.providers.push(entry(
+            "anthropic-key",
+            LlmProviderKind::AnthropicApiKey,
+            None,
+        ));
+        settings
+    }
+
+    fn started(
+        settings: &LlmConfig,
+        container: &Container,
+        id: &str,
+    ) -> Result<SessionProvider, SwitchRefusal> {
+        session_provider(settings, container, &conversation(id, None))
+    }
+
+    #[test]
+    fn a_default_the_containers_were_started_with_runs_in_their_environment() {
+        for active in ["anthropic", "openrouter", "local", "anthropic-key"] {
+            let settings = with_a_key(active);
+
+            let served = started(&settings, &running_as(&settings), active).unwrap();
+
+            assert_eq!(served.env, None, "{active}");
+        }
+    }
+
+    #[test]
+    fn a_default_moved_from_a_routed_configuration_to_the_subscription_runs_on_it_before_an_apply()
+    {
+        let running = running_as(&project("openrouter"));
+
+        let served = started(&project("anthropic"), &running, "anthropic").unwrap();
+
+        let env = own(&served);
+        assert_eq!(env_value(env, "ANTHROPIC_MODEL"), None);
+        for cleared in ["ANTHROPIC_MODEL", "ANTHROPIC_AUTH_TOKEN"] {
+            assert!(env.unset.iter().any(|key| key == cleared), "{cleared}");
+        }
+    }
+
+    #[test]
+    fn a_default_the_exec_cannot_bridge_to_asks_for_the_apply() {
+        for (running, moved_to) in [
+            ("openrouter", "anthropic-key"),
+            ("anthropic", "anthropic-key"),
+            ("anthropic-key", "anthropic"),
+        ] {
+            let container = running_as(&with_a_key(running));
+
+            let refusal = started(&with_a_key(moved_to), &container, moved_to).unwrap_err();
+
+            assert_eq!(refusal, SwitchRefusal::NotApplied(moved_to.into()));
+            assert!(refusal.to_string().contains("changes are applied"));
+        }
+    }
+
+    #[test]
+    fn a_conversation_on_the_subscription_goes_on_until_a_new_key_default_is_applied() {
+        let settings = with_a_key("anthropic-key");
+
+        let before = started(
+            &settings,
+            &running_as(&with_a_key("anthropic")),
+            "anthropic",
+        );
+        let after = started(&settings, &running_as(&settings), "anthropic");
+
+        assert!(own(&before.unwrap())
+            .unset
+            .iter()
+            .any(|key| key == "ANTHROPIC_API_KEY"));
+        assert_eq!(
+            after.unwrap_err(),
+            SwitchRefusal::AnthropicRoute("anthropic".into())
         );
     }
 
     #[test]
-    fn a_stale_container_keeps_a_session_the_proxy_does_not_serve() {
-        let mut proxy_off = project("local");
-        proxy_off.proxy_enabled = Some(false);
-        let mut on_key = project("anthropic");
-        on_key.providers[0].kind = LlmProviderKind::AnthropicApiKey;
+    fn a_conversation_goes_on_in_its_own_environment_after_the_default_moved_away() {
+        let running = running_as(&project("openrouter"));
 
-        assert!(
-            switch_from_stale_container(&proxy_off, &conversation("local", None), None).is_none()
+        let served = started(&project("anthropic"), &running, "openrouter").unwrap();
+
+        assert_eq!(
+            env_value(own(&served), "ANTHROPIC_MODEL"),
+            Some("openrouter/vendor/x")
         );
-        assert!(switch_from_stale_container(
-            &on_key,
-            &conversation("anthropic", None),
-            Some("local/qwen3")
-        )
-        .is_none());
+    }
+
+    #[test]
+    fn a_configuration_the_running_proxy_has_no_route_for_asks_for_the_apply() {
+        let mut before = project("anthropic");
+        before.providers.retain(|entry| entry.id != "openrouter");
+
+        let refusal =
+            started(&project("anthropic"), &running_as(&before), "openrouter").unwrap_err();
+
+        assert_eq!(refusal, SwitchRefusal::NotApplied("openrouter".into()));
+    }
+
+    #[test]
+    fn a_changed_model_or_window_of_the_default_reaches_the_next_session() {
+        let mut settings = project("local");
+        settings.providers[2].model = Some("qwen4".into());
+        settings.providers[2].context_tokens = Some(65_536);
+
+        let served = started(&settings, &running_as(&project("local")), "local").unwrap();
+
+        let env = own(&served);
+        assert_eq!(env_value(env, "ANTHROPIC_MODEL"), Some("local/qwen4"));
+        assert_eq!(
+            env_value(env, "CLAUDE_CODE_MAX_CONTEXT_TOKENS"),
+            Some("65536")
+        );
+    }
+
+    #[test]
+    fn a_project_moved_on_or_off_the_proxy_asks_for_the_apply() {
+        let proxied = project("local");
+        let mut direct = project("local");
+        direct.providers[2].has_custom_headers = true;
+
+        for (settings, running) in [(&direct, &proxied), (&proxied, &direct)] {
+            assert_eq!(
+                started(settings, &running_as(running), "local").unwrap_err(),
+                SwitchRefusal::NotApplied("local".into())
+            );
+        }
+        assert_eq!(
+            started(&direct, &running_as(&direct), "local").unwrap().env,
+            None
+        );
     }
 
     #[test]
     fn the_caller_header_of_the_proxy_is_never_cleared_or_replaced() {
         for (applied, target) in [("anthropic", "openrouter"), ("openrouter", "anthropic")] {
-            let env = switch(&project(applied), target, None).env;
+            let served = switch(&project(applied), target, None);
+            let env = own(&served);
 
             assert!(env.unset.iter().all(|key| key != CALLER_HEADERS_ENV));
             assert!(env.set.iter().all(|(key, _)| key != CALLER_HEADERS_ENV));
@@ -515,11 +680,11 @@ mod tests {
         });
 
         let key_on_subscription =
-            session_switch(&both, &conversation("anthropic-key", None)).unwrap_err();
+            as_configured(&both, &conversation("anthropic-key", None)).unwrap_err();
         let subscription_on_key =
-            session_switch(&on_key, &conversation("anthropic", None)).unwrap_err();
+            as_configured(&on_key, &conversation("anthropic", None)).unwrap_err();
         let key_on_routed =
-            session_switch(&routed, &conversation("anthropic-key", None)).unwrap_err();
+            as_configured(&routed, &conversation("anthropic-key", None)).unwrap_err();
 
         assert_eq!(
             key_on_subscription,
@@ -536,8 +701,9 @@ mod tests {
         assert!(key_on_routed
             .to_string()
             .contains("only while it is the default configuration"));
-        assert!(session_switch(&on_key, &conversation("openrouter", None))
+        assert!(as_configured(&on_key, &conversation("openrouter", None))
             .unwrap()
+            .env
             .is_some());
     }
 
@@ -553,19 +719,19 @@ mod tests {
         no_default.active = None;
 
         assert_eq!(
-            session_switch(&proxy_off, &conversation("openrouter", None)).unwrap_err(),
+            as_configured(&proxy_off, &conversation("openrouter", None)).unwrap_err(),
             SwitchRefusal::ProxyOff
         );
         assert_eq!(
-            session_switch(&direct_default, &conversation("anthropic", None)).unwrap_err(),
+            as_configured(&direct_default, &conversation("anthropic", None)).unwrap_err(),
             SwitchRefusal::DefaultBypassesProxy("local".into())
         );
         assert_eq!(
-            session_switch(&direct_target, &conversation("local", None)).unwrap_err(),
+            as_configured(&direct_target, &conversation("local", None)).unwrap_err(),
             SwitchRefusal::CustomHeaders("local".into())
         );
         assert_eq!(
-            session_switch(&no_default, &conversation("openrouter", None)).unwrap_err(),
+            as_configured(&no_default, &conversation("openrouter", None)).unwrap_err(),
             SwitchRefusal::NoDefault
         );
     }
@@ -591,7 +757,7 @@ mod tests {
         let mut applied = project("anthropic");
         applied.providers[1].model = Some("vendor/$(id)".into());
 
-        let refusal = session_switch(&applied, &conversation("openrouter", None)).unwrap_err();
+        let refusal = as_configured(&applied, &conversation("openrouter", None)).unwrap_err();
 
         assert_eq!(refusal, SwitchRefusal::InvalidModel("openrouter".into()));
         assert!(!refusal.to_string().contains("$("), "{refusal}");
@@ -602,9 +768,8 @@ mod tests {
         let mut applied = project("anthropic");
         applied.providers[1].model = None;
 
-        let unknown = session_switch(&applied, &conversation("nothing", None)).unwrap_err();
-        let without_model =
-            session_switch(&applied, &conversation("openrouter", None)).unwrap_err();
+        let unknown = as_configured(&applied, &conversation("nothing", None)).unwrap_err();
+        let without_model = as_configured(&applied, &conversation("openrouter", None)).unwrap_err();
 
         assert_eq!(unknown, SwitchRefusal::Unknown("nothing".into()));
         assert!(
@@ -630,8 +795,9 @@ mod tests {
             .unwrap()
             .0;
         let default = resolved.llm.active_provider().unwrap().id.clone();
-        assert!(session_switch(&resolved.llm, &conversation(&default, None))
+        assert!(as_configured(&resolved.llm, &conversation(&default, None))
             .unwrap()
+            .env
             .is_none());
         let container = llm::claude_llm_env_in(dir.path(), &resolved.llm, "acme").unwrap();
         DefaultLaunch {

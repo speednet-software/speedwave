@@ -717,7 +717,7 @@ describe('ChatSessionStore', () => {
               model: pair.model ?? null,
               configuration_id: pair.configuration_id,
               context_tokens: pair.context_tokens ?? null,
-              of_session: ran !== null,
+              state: ran === null ? 'next_new_chat' : 'running',
               configuration: configuration(pair.configuration_id),
             };
             break;
@@ -826,13 +826,13 @@ describe('ChatSessionStore', () => {
         await settle();
         expect(store.chatPair()).toMatchObject({
           configuration_id: 'local',
-          of_session: false,
+          state: 'next_new_chat',
           configuration: { name: 'name of local' },
         });
 
         started.resolve();
         await settle();
-        expect(store.chatPair()).toMatchObject({ configuration_id: 'local', of_session: true });
+        expect(store.chatPair()).toMatchObject({ configuration_id: 'local', state: 'running' });
       });
     });
 
@@ -4945,7 +4945,7 @@ describe('ChatSessionStore', () => {
         sonnetAnswer.resolve({ outcome: 'confirmed' });
         await switching;
         overrideInvoke('get_chat_pair', async () =>
-          makeChatPair('anthropic_oauth', { model: 'claude-sonnet-5', of_session: true })
+          makeChatPair('anthropic_oauth', { model: 'claude-sonnet-5', state: 'running' })
         );
         resumed.reject(new Error(`${SESSION_KEPT_MARKER}: container images are still building`));
         await resuming;

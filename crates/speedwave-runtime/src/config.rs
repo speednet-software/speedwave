@@ -2330,52 +2330,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn llm_provider_kind_matches_ts_union() {
-        let all = [
-            LlmProviderKind::AnthropicOauth,
-            LlmProviderKind::AnthropicApiKey,
-            LlmProviderKind::Local,
-            LlmProviderKind::OpenRouter,
-        ];
-        for kind in all {
-            match kind {
-                LlmProviderKind::AnthropicOauth
-                | LlmProviderKind::AnthropicApiKey
-                | LlmProviderKind::Local
-                | LlmProviderKind::OpenRouter => {}
-            }
-        }
-        let mut rust_kinds: Vec<String> = all
-            .iter()
-            .map(|k| {
-                serde_json::to_value(k)
-                    .unwrap()
-                    .as_str()
-                    .unwrap()
-                    .to_string()
-            })
-            .collect();
-        rust_kinds.sort();
-
-        let src = include_str!("../../../desktop/src/src/app/models/llm.ts");
-        let re = regex::Regex::new(r"type\s+LlmProviderKind\s*=\s*([^;]+);").unwrap();
-        let cap = re
-            .captures(src)
-            .expect("llm.ts must declare `type LlmProviderKind`");
-        let mut ts_kinds: Vec<String> = cap[1]
-            .split('|')
-            .map(|s| s.trim().trim_matches(['\'', '"']).to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        ts_kinds.sort();
-
-        assert_eq!(
-            rust_kinds, ts_kinds,
-            "TS LlmProviderKind union must match Rust LlmProviderKind serde strings"
-        );
-    }
-
     fn serde_str(kind: LlmProviderKind) -> String {
         serde_json::to_value(kind)
             .unwrap()

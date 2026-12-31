@@ -1,13 +1,16 @@
-use crate::compose::SessionSwitch;
-use crate::config::{LlmConfig, ResolvedClaudeConfig};
+use crate::chat_history::RecordedConversation;
+use crate::compose::{Container, SessionProvider, SwitchRefusal};
+use crate::config::{LlmConfig, LlmProviderEntry, ResolvedClaudeConfig};
 use crate::defaults::{resolve_model_alias, ANTHROPIC_MODELS, DEFAULT_MODEL_ALIAS};
 use crate::feature_flags::Feature;
 use crate::harness::{HarnessPlugin, Interactive};
 use crate::runtime::LockedRuntime;
 use crate::settings::{self, Layers, LlmSettings, ProjectSettings};
+use serde::{Deserialize, Serialize};
 use speedwave_llm_config::{
-    Configuration, ConversationPair, DefaultPair, EnabledHarnesses, HarnessChoice, Kind,
-    ModelUnavailable, Pair, Pairs, PinDeparture, PinnedDefault, ResolveError, CLAUDE_CODE_HARNESS,
+    conversation_on, Configuration, ConversationPair, DefaultPair, EnabledHarnesses, HarnessChoice,
+    Kind, ModelUnavailable, Pair, Pairs, PinDeparture, PinnedDefault, ResolveError,
+    CLAUDE_CODE_HARNESS,
 };
 use std::path::Path;
 
@@ -36,6 +39,8 @@ pub enum SelectionError {
         /// Why the project cannot serve it.
         reason: String,
     },
+    /// The running containers wait for an apply.
+    NotApplied(String),
     /// An organization policy sets another pair.
     PinnedByPolicy(PinDeparture),
     /// The settings cannot be read or written.
@@ -51,7 +56,7 @@ impl std::fmt::Display for SelectionError {
             Self::HarnessCannotStart(harness) => {
                 f.write_str(&crate::harness::cannot_start_sessions(harness))
             }
-            Self::NotServed { reason, .. } => f.write_str(reason),
+            Self::NotServed { reason, .. } | Self::NotApplied(reason) => f.write_str(reason),
             Self::PinnedByPolicy(departure) => write!(f, "{departure}"),
             Self::Settings(message) => f.write_str(message),
         }
@@ -60,53 +65,176 @@ impl std::fmt::Display for SelectionError {
 
 impl std::error::Error for SelectionError {}
 
+/// What a session starts.
+#[derive(Clone, Debug)]
+pub enum Start {
+    /// A new chat, on the default pair without a pick.
+    NewChat {
+        /// The pair picked for it.
+        pick: Option<Pick>,
+    },
+    /// A conversation that goes on.
+    Continue {
+        /// The conversation.
+        conversation: RecordedConversation,
+        /// The pair picked since it ran.
+        pick: Option<ConversationPair>,
+        /// Id of the message to continue from.
+        at_message: Option<String>,
+    },
+}
+
+/// A pair picked for a new chat.
+#[derive(Clone, Debug)]
+pub struct Pick {
+    /// The pair.
+    pub pair: ConversationPair,
+    /// The pair to return to when it cannot start.
+    pub earlier: Option<ConversationPair>,
+}
+
+/// Why a session runs on another pair than the one asked for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LeftPair {
+    /// The pick cannot start, the earlier pair runs.
+    KeptEarlier {
+        /// Why the pick cannot start.
+        reason: String,
+    },
+    /// The pair cannot start, the default pair runs.
+    OnDefault {
+        /// Why the pair cannot start.
+        reason: String,
+    },
+    /// The conversation has no recorded pair, the default pair runs.
+    NeverRecorded,
+}
+
 /// An interactive session to start.
 pub struct InteractiveLaunch {
-    /// The harness plugin.
-    pub plugin: &'static HarnessPlugin,
-    flags: Vec<String>,
-    switch: Option<SessionSwitch>,
+    settled: SettledPair,
+}
+
+/// An interactive session the running containers serve.
+pub struct InteractiveSession<'a> {
+    settled: &'a SettledPair,
+    provider: SessionProvider,
+}
+
+#[derive(Debug)]
+pub(crate) struct SettledPair {
+    pub(crate) plugin: &'static HarnessPlugin,
+    pub(crate) conversation: ConversationPair,
+    pub(crate) entry: LlmProviderEntry,
+    pub(crate) llm: LlmConfig,
+}
+
+#[derive(Debug)]
+pub(crate) struct TabStart {
+    pub(crate) settled: SettledPair,
+    pub(crate) left: Option<LeftPair>,
+    pub(crate) effort_pin: Option<String>,
+    pub(crate) pinned: Option<PinnedDefault>,
+}
+
+impl Start {
+    fn asked(&self) -> Option<&ConversationPair> {
+        match self {
+            Self::NewChat { pick } => pick.as_ref().map(|pick| &pick.pair),
+            Self::Continue {
+                conversation, pick, ..
+            } => pick.as_ref().or(conversation.pair()),
+        }
+    }
+
+    fn earlier(&self) -> Option<&ConversationPair> {
+        match self {
+            Self::NewChat { pick } => pick.as_ref().and_then(|pick| pick.earlier.as_ref()),
+            Self::Continue {
+                conversation, pick, ..
+            } => conversation.pair().filter(|_| pick.is_some()),
+        }
+    }
+
+    fn left_without_a_pair(&self) -> Option<LeftPair> {
+        match self {
+            Self::NewChat { .. } => None,
+            Self::Continue { .. } => Some(LeftPair::NeverRecorded),
+        }
+    }
 }
 
 impl InteractiveLaunch {
+    /// The session in the running containers of `project`.
+    pub fn in_running_containers(
+        &self,
+        project: &str,
+    ) -> Result<InteractiveSession<'_>, SelectionError> {
+        self.in_container(&running_container(crate::consts::data_dir(), project))
+    }
+
+    fn in_container(
+        &self,
+        container: &Container,
+    ) -> Result<InteractiveSession<'_>, SelectionError> {
+        Ok(InteractiveSession {
+            settled: &self.settled,
+            provider: self.settled.served_by(container)?,
+        })
+    }
+}
+
+impl InteractiveSession<'_> {
+    /// The harness plugin.
+    pub fn plugin(&self) -> &'static HarnessPlugin {
+        self.settled.plugin
+    }
+
+    /// The pair the session starts on.
+    pub fn conversation(&self) -> &ConversationPair {
+        &self.settled.conversation
+    }
+
     /// The session in the harness terminal.
-    pub fn interactive(&self, project_flags: &[String], extra: &[String]) -> Interactive {
-        let base = self
-            .switch
-            .as_ref()
-            .map_or(project_flags, |switch| switch.flags.as_slice());
-        let flags: Vec<String> = base
+    pub fn interactive(&self, extra: &[String]) -> Interactive {
+        let model = self
+            .conversation()
+            .model_to_pass(Kind::from(self.provider.entry.kind));
+        let flags: Vec<String> = self
+            .provider
+            .flags
             .iter()
-            .chain(&self.flags)
-            .chain(extra)
             .cloned()
+            .chain(model_flags(model))
+            .chain(extra.iter().cloned())
             .collect();
-        match &self.switch {
-            Some(switch) => Interactive::session_on(self.plugin, &switch.env, &flags),
-            None => Interactive::session(self.plugin, &flags),
+        match &self.provider.env {
+            Some(env) => Interactive::session_on(self.plugin(), env, &flags),
+            None => Interactive::session(self.plugin(), &flags),
         }
     }
 
     /// Whether the sign-in of the session is in order.
     pub fn check_signed_in(&self, runtime: &LockedRuntime, project: &str) -> anyhow::Result<bool> {
         crate::harness::check_signed_in(
-            self.plugin,
+            self.plugin(),
             runtime,
             project,
-            self.switch.as_ref(),
-            |_, _| Ok(()),
+            self.provider.entry.kind,
+            |_, _| Ok(self.provider.exec_env()),
         )
     }
 }
 
-pub(crate) struct TabStart {
-    pub(crate) plugin: &'static HarnessPlugin,
-    pub(crate) conversation: Option<ConversationPair>,
-    pub(crate) switch: Option<SessionSwitch>,
-    pub(crate) applied: LlmConfig,
-    pub(crate) flags: Vec<String>,
-    pub(crate) effort_pin: Option<String>,
-    pub(crate) pinned: Option<PinnedDefault>,
+impl SettledPair {
+    pub(crate) fn served_by(
+        &self,
+        container: &Container,
+    ) -> Result<SessionProvider, SelectionError> {
+        crate::compose::session_provider(&self.llm, container, &self.conversation)
+            .map_err(|refusal| refused_by(refusal, &self.conversation))
+    }
 }
 
 struct Project<'a> {
@@ -159,7 +287,8 @@ fn store_default_pair_in(
 ) -> Result<(), SelectionError> {
     let mut account_default = false;
     settings::update_in(data_dir, project, |settings| {
-        account_default = pair.model.is_none() && is_of_an_account(settings, pair);
+        account_default =
+            pair.model.is_none() && is_of_an_account(settings, &pair.configuration_id);
         if let Some(section) = settings.llm.as_mut() {
             section.set_default_pair(pair.clone());
         }
@@ -195,11 +324,37 @@ fn harness_choices_in(
     Project::read(data_dir, project)?.harness_choices()
 }
 
-pub(crate) fn tab_start(
-    project: &str,
-    asked: Option<&ConversationPair>,
-) -> Result<TabStart, SelectionError> {
-    Project::read(crate::consts::data_dir(), project)?.tab_start(asked)
+pub(crate) fn tab_start(project: &str, start: &Start) -> Result<TabStart, SelectionError> {
+    Project::read(crate::consts::data_dir(), project)?.tab_start(start)
+}
+
+pub(crate) fn running_container(data_dir: &Path, project: &str) -> Container {
+    match settings::applied_llm_in(data_dir, project) {
+        Some(applied) => Container::Recorded(applied),
+        None => Container::Unrecorded {
+            routed_model: crate::compose::rendered_service_env_in(
+                data_dir,
+                project,
+                crate::consts::CLAUDE_COMPOSE_SERVICE,
+                ROUTED_MODEL_ENV,
+            ),
+        },
+    }
+}
+
+pub(crate) fn stored_pair<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ConversationPair>, D::Error> {
+    let stored = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let pair = stored.map(|value| {
+        serde_json::from_value::<ConversationPair>(value)
+            .ok()
+            .filter(ConversationPair::is_well_formed)
+    });
+    if pair == Some(None) {
+        log::warn!("dropped an invalid stored pair of a conversation");
+    }
+    Ok(pair.flatten())
 }
 
 /// The session a request starts.
@@ -266,7 +421,7 @@ fn resolve_selection_in(
     project
         .pairs()
         .resolve(harness, model)
-        .map(Pair::to_default)
+        .map(|pair| pair.to_default())
         .map_err(|error| refusal_of(error, project.experimental))
 }
 
@@ -279,6 +434,9 @@ impl<'a> Project<'a> {
 
     fn of(data_dir: &'a Path, name: &'a str, layers: Layers) -> Self {
         let mut settings = layers.project.settings.clone();
+        settings
+            .llm
+            .get_or_insert_with(|| LlmSettings::evidenced_in(data_dir, name));
         crate::llm_policy::restrict_settings(&mut settings, &layers.limits);
         Self {
             data_dir,
@@ -299,42 +457,49 @@ impl<'a> Project<'a> {
             saved_model_in(self.data_dir, self.name).map(|saved| resolve_model_alias(&saved));
         Ok(self.choices(&pairs, saved.as_deref(), |pair| {
             self.choice_to_run(&pairs, pair)
-                .and_then(|_| startable(&pair.to_default().into(), &applied))
+                .and_then(|asked| settled(asked, &applied, &Container::AsConfigured))
                 .err()
                 .map(unavailable)
         }))
     }
 
-    fn choice_to_run(&self, pairs: &Pairs, choice: &Pair) -> Result<(), SelectionError> {
+    fn choice_to_run(
+        &self,
+        pairs: &Pairs,
+        choice: &Pair,
+    ) -> Result<ConversationPair, SelectionError> {
         let pinned = self.layers.project.pinned_default();
         let pinned_model = pinned.as_ref().and_then(PinnedDefault::model);
-        self.pair_to_run(pairs, Some(choice.to_default()))?;
+        let allowed = self.allowed(pairs, &conversation_on(choice.to_default()))?;
         match pinned_model.filter(|_| choice.model.is_none()) {
             Some(model) => Err(SelectionError::PinnedByPolicy(PinDeparture::Model(
                 model.to_string(),
             ))),
-            None => Ok(()),
+            None => Ok(allowed),
         }
     }
 
-    fn tab_start(&self, asked: Option<&ConversationPair>) -> Result<TabStart, SelectionError> {
-        let conversation = match asked {
-            Some(asked) => Some(self.launch_selection(asked)?),
-            None => self
-                .pair_to_run(&self.pairs(), None)?
-                .map(ConversationPair::from),
+    fn tab_start(&self, start: &Start) -> Result<TabStart, SelectionError> {
+        let llm = self.resolved()?.llm;
+        let container = running_container(self.data_dir, self.name);
+        let on = |pair: &ConversationPair| {
+            self.launch_selection(pair)
+                .and_then(|pair| settled(pair, &llm, &container))
         };
-        let resolved = self.resolved()?;
-        let (plugin, switch) = match &conversation {
-            Some(conversation) => self.served_now(conversation, &resolved.llm)?,
-            None => (crate::harness::claude_code(), None),
+        let on_default = || {
+            self.default_to_run(&self.pairs())
+                .and_then(|pair| settled(conversation_on(pair), &llm, &container))
+        };
+        let (settled, left) = match start.asked().map(on) {
+            None => (on_default()?, start.left_without_a_pair()),
+            Some(Err(refusal)) if is_of_the_pair(&refusal) => {
+                instead_of(refusal, start.earlier().map(on), on_default)?
+            }
+            Some(asked) => (asked?, None),
         };
         Ok(TabStart {
-            plugin,
-            conversation,
-            switch,
-            applied: resolved.llm,
-            flags: resolved.flags,
+            settled,
+            left,
             effort_pin: self.settings.effort_pin.clone(),
             pinned: self.layers.project.pinned_default(),
         })
@@ -345,12 +510,8 @@ impl<'a> Project<'a> {
         asked: &ConversationPair,
     ) -> Result<ConversationPair, SelectionError> {
         let pairs = self.pairs();
-        self.pair_to_run(&pairs, Some(asked.pair.clone()))?
+        Some(self.allowed(&pairs, asked)?)
             .filter(|pair| pairs.can_run(pair) || self.runs_anthropic_model(&pairs, pair))
-            .map(|pair| ConversationPair {
-                pair,
-                context_tokens: asked.context_tokens,
-            })
             .ok_or(SelectionError::NotAvailable)
     }
 
@@ -360,44 +521,19 @@ impl<'a> Project<'a> {
         model: Option<&str>,
     ) -> Result<InteractiveLaunch, SelectionError> {
         let pairs = self.pairs();
-        let default = self.pair_to_run(&pairs, None)?;
+        let default = self.default_to_run(&pairs);
         let model = model.filter(|model| !self.asks_for_pinned_model(model));
         let selection = match (harness, model) {
-            (None, None) => default,
+            (None, None) => conversation_on(default?),
             _ => {
+                let default = default_of(default)?;
                 let asked = self.requested(&pairs, default.as_ref(), harness, model)?;
-                self.pair_to_run(&pairs, Some(asked))?
+                self.allowed(&pairs, &conversation_on(asked))?
             }
         };
-        match selection {
-            None => Ok(InteractiveLaunch {
-                plugin: crate::harness::claude_code(),
-                flags: Vec::new(),
-                switch: None,
-            }),
-            Some(selection) => {
-                let conversation = selection.into();
-                let applied = self.resolved()?.llm;
-                let (plugin, switch) = self.served_now(&conversation, &applied)?;
-                Ok(launch_of(&conversation, &applied, plugin, switch))
-            }
-        }
-    }
-
-    fn served_now(
-        &self,
-        conversation: &ConversationPair,
-        applied: &LlmConfig,
-    ) -> Result<(&'static HarnessPlugin, Option<SessionSwitch>), SelectionError> {
-        let (plugin, switch) = startable(conversation, applied)?;
-        let switch = switch.or_else(|| {
-            crate::compose::switch_from_stale_container(
-                applied,
-                conversation,
-                self.rendered_model().as_deref(),
-            )
-        });
-        Ok((plugin, switch))
+        let llm = self.resolved()?.llm;
+        settled(selection, &llm, &Container::AsConfigured)
+            .map(|settled| InteractiveLaunch { settled })
     }
 
     fn pairs(&self) -> Pairs {
@@ -418,33 +554,24 @@ impl<'a> Project<'a> {
         )
     }
 
-    fn runs_anthropic_model(&self, pairs: &Pairs, pair: &DefaultPair) -> bool {
-        let any_model = DefaultPair {
-            model: None,
-            ..pair.clone()
-        };
-        let model = pair.model.as_deref().unwrap_or(DEFAULT_MODEL_ALIAS);
-        is_of_an_account(&self.settings, pair)
-            && pairs.contains(&any_model)
-            && crate::harness::registered_plugin(&pair.harness)
+    fn runs_anthropic_model(&self, pairs: &Pairs, pair: &ConversationPair) -> bool {
+        let model = pair.model().unwrap_or(DEFAULT_MODEL_ALIAS);
+        is_of_an_account(&self.settings, pair.configuration_id())
+            && pairs.offers(pair.harness(), pair.configuration_id())
+            && crate::harness::registered_plugin(pair.harness())
                 .is_some_and(|plugin| plugin.validate_model(model).is_ok())
     }
 
     fn default_pair(&self, pairs: &Pairs) -> Option<DefaultPair> {
-        self.pair_to_run(pairs, None).ok().flatten()
+        self.default_to_run(pairs).ok()
     }
 
-    fn pair_to_run(
-        &self,
-        pairs: &Pairs,
-        asked: Option<DefaultPair>,
-    ) -> Result<Option<DefaultPair>, SelectionError> {
+    fn default_to_run(&self, pairs: &Pairs) -> Result<DefaultPair, SelectionError> {
         match self.layers.project.pinned_default() {
             Some(pin) => pin
-                .pair_to_run(pairs, asked.as_ref())
-                .map(Some)
+                .default_to_run(pairs)
                 .map_err(SelectionError::PinnedByPolicy),
-            None => Ok(asked.or_else(|| self.stored_default(pairs))),
+            None => self.stored_default(pairs).ok_or(SelectionError::NoDefault),
         }
     }
 
@@ -453,8 +580,20 @@ impl<'a> Project<'a> {
             .llm
             .as_ref()
             .and_then(LlmSettings::default_pair)
-            .filter(|pair| pairs.contains(pair))
-            .cloned()
+            .and_then(|pair| pairs.startable(pair))
+    }
+
+    fn allowed(
+        &self,
+        pairs: &Pairs,
+        asked: &ConversationPair,
+    ) -> Result<ConversationPair, SelectionError> {
+        match self.layers.project.pinned_default() {
+            Some(pin) => pin
+                .conversation_to_run(pairs, asked)
+                .map_err(SelectionError::PinnedByPolicy),
+            None => Ok(asked.clone()),
+        }
     }
 
     fn asks_for_pinned_model(&self, model: &str) -> bool {
@@ -470,15 +609,6 @@ impl<'a> Project<'a> {
         crate::config::resolve_layers(self.data_dir, self.name, &self.layers)
             .map(|(resolved, _)| resolved)
             .map_err(|e| SelectionError::Settings(format!("{e:#}")))
-    }
-
-    fn rendered_model(&self) -> Option<String> {
-        crate::compose::rendered_service_env_in(
-            self.data_dir,
-            self.name,
-            crate::consts::CLAUDE_COMPOSE_SERVICE,
-            ROUTED_MODEL_ENV,
-        )
     }
 
     fn requested(
@@ -515,43 +645,72 @@ fn unavailable(refusal: SelectionError) -> ModelUnavailable {
     }
 }
 
-fn launch_of(
-    conversation: &ConversationPair,
-    applied: &LlmConfig,
-    plugin: &'static HarnessPlugin,
-    switch: Option<SessionSwitch>,
-) -> InteractiveLaunch {
-    let kind = switch
-        .as_ref()
-        .map(|switch| &switch.entry)
-        .or(applied.active_provider())
-        .map(|entry| Kind::from(entry.kind));
-    let model = kind.and_then(|kind| conversation.pair.model_to_pass(kind));
-    InteractiveLaunch {
-        plugin,
-        flags: model_flags(model),
-        switch,
+fn is_of_the_pair(refusal: &SelectionError) -> bool {
+    !matches!(
+        refusal,
+        SelectionError::NotApplied(_) | SelectionError::Settings(_)
+    )
+}
+
+fn instead_of(
+    refusal: SelectionError,
+    earlier: Option<Result<SettledPair, SelectionError>>,
+    on_default: impl FnOnce() -> Result<SettledPair, SelectionError>,
+) -> Result<(SettledPair, Option<LeftPair>), SelectionError> {
+    let reason = refusal.to_string();
+    match earlier.and_then(Result::ok) {
+        Some(earlier) => Ok((earlier, Some(LeftPair::KeptEarlier { reason }))),
+        None => match on_default() {
+            Ok(default) => Ok((default, Some(LeftPair::OnDefault { reason }))),
+            Err(of_default) if is_of_the_pair(&of_default) => Err(refusal),
+            Err(of_default) => Err(of_default),
+        },
     }
 }
 
-fn startable(
-    conversation: &ConversationPair,
-    applied: &LlmConfig,
-) -> Result<(&'static HarnessPlugin, Option<SessionSwitch>), SelectionError> {
-    let DefaultPair {
-        harness,
-        configuration_id,
-        ..
-    } = &conversation.pair;
-    let plugin = crate::harness::registered_plugin(harness)
-        .ok_or_else(|| SelectionError::HarnessCannotStart(harness.clone()))?;
-    let switch = crate::compose::session_switch(applied, conversation).map_err(|refusal| {
-        SelectionError::NotServed {
-            configuration: configuration_id.clone(),
-            reason: refusal.to_string(),
-        }
-    })?;
-    Ok((plugin, switch))
+fn default_of(
+    default: Result<DefaultPair, SelectionError>,
+) -> Result<Option<DefaultPair>, SelectionError> {
+    match default {
+        Err(SelectionError::NoDefault) => Ok(None),
+        other => other.map(Some),
+    }
+}
+
+fn settled(
+    conversation: ConversationPair,
+    llm: &LlmConfig,
+    container: &Container,
+) -> Result<SettledPair, SelectionError> {
+    let plugin = crate::harness::registered_plugin(conversation.harness())
+        .ok_or_else(|| SelectionError::HarnessCannotStart(conversation.harness().to_string()))?;
+    let provider = crate::compose::session_provider(llm, container, &conversation)
+        .map_err(|refusal| refused_by(refusal, &conversation))?;
+    Ok(SettledPair {
+        plugin,
+        conversation: served_on(conversation, &provider.entry),
+        entry: provider.entry,
+        llm: llm.clone(),
+    })
+}
+
+fn served_on(conversation: ConversationPair, entry: &LlmProviderEntry) -> ConversationPair {
+    if entry.kind.is_anthropic() {
+        conversation
+    } else {
+        conversation.with_model(entry.model.clone(), entry.context_tokens)
+    }
+}
+
+fn refused_by(refusal: SwitchRefusal, conversation: &ConversationPair) -> SelectionError {
+    let reason = refusal.to_string();
+    match refusal {
+        SwitchRefusal::NotApplied(_) => SelectionError::NotApplied(reason),
+        _ => SelectionError::NotServed {
+            configuration: conversation.configuration_id().to_string(),
+            reason,
+        },
+    }
 }
 
 fn model_flags(model: Option<&str>) -> Vec<String> {
@@ -574,10 +733,10 @@ pub(crate) fn configurations_of(settings: &ProjectSettings) -> Vec<Configuration
     }
 }
 
-fn is_of_an_account(settings: &ProjectSettings, pair: &DefaultPair) -> bool {
+fn is_of_an_account(settings: &ProjectSettings, configuration: &str) -> bool {
     configurations_of(settings)
         .iter()
-        .any(|entry| entry.id == pair.configuration_id && entry.kind.is_anthropic())
+        .any(|entry| entry.id == configuration && entry.kind.is_anthropic())
 }
 
 fn models_of(harness: &str, configuration: &Configuration) -> Vec<String> {
@@ -814,18 +973,29 @@ mod tests {
         }
     }
 
-    fn tab_start(dir: &Path, asked: Option<DefaultPair>) -> Result<TabStart, SelectionError> {
-        Project::read(dir, "acme")
-            .unwrap()
-            .tab_start(asked.map(ConversationPair::from).as_ref())
+    fn new_chat(pick: Option<DefaultPair>) -> Start {
+        Start::NewChat {
+            pick: pick.map(|pair| Pick {
+                pair: conversation_on(pair),
+                earlier: None,
+            }),
+        }
     }
 
-    fn env_of(start: &TabStart) -> Vec<String> {
+    fn started_as(dir: &Path, start: &Start) -> Result<TabStart, SelectionError> {
+        Project::read(dir, "acme").unwrap().tab_start(start)
+    }
+
+    fn tab_start(dir: &Path, asked: Option<DefaultPair>) -> Result<TabStart, SelectionError> {
+        started_as(dir, &new_chat(asked))
+    }
+
+    fn env_of(dir: &Path, start: &TabStart) -> Vec<String> {
         start
-            .switch
-            .as_ref()
-            .map(|switch| switch.env.exec_argv())
-            .unwrap_or_default()
+            .settled
+            .served_by(&running_container(dir, "acme"))
+            .unwrap()
+            .exec_env()
     }
 
     #[test]
@@ -836,8 +1006,11 @@ mod tests {
 
         let start = tab_start(dir.path(), Some(asked.clone())).unwrap();
 
-        assert_eq!(start.conversation, Some(asked.into()));
-        assert!(env_of(&start).contains(&"ANTHROPIC_MODEL=openrouter/vendor/x".to_string()));
+        assert_eq!(start.settled.conversation, conversation_on(asked));
+        assert_eq!(start.left, None);
+        assert!(
+            env_of(dir.path(), &start).contains(&"ANTHROPIC_MODEL=openrouter/vendor/x".to_string())
+        );
     }
 
     #[test]
@@ -850,7 +1023,11 @@ mod tests {
 
             let start = tab_start(dir.path(), Some(asked.clone())).unwrap();
 
-            assert_eq!(start.conversation, Some(asked.into()), "{model}");
+            assert_eq!(
+                start.settled.conversation,
+                conversation_on(asked),
+                "{model}"
+            );
         }
     }
 
@@ -863,14 +1040,17 @@ mod tests {
         set_default_selection_in(dir.path(), "acme", "claude-code", "vendor/x").unwrap();
         let second = tab_start(dir.path(), None).unwrap();
 
-        assert_eq!(first.conversation, Some(pair(None, "anthropic").into()));
-        assert!(first.switch.is_none());
         assert_eq!(
-            second.conversation,
-            Some(pair(Some("vendor/x"), "openrouter").into())
+            first.settled.conversation,
+            conversation_on(pair(None, "anthropic"))
+        );
+        assert_eq!(
+            second.settled.conversation,
+            conversation_on(pair(Some("vendor/x"), "openrouter"))
         );
         assert!(
-            env_of(&second).contains(&"ANTHROPIC_MODEL=openrouter/vendor/x".to_string()),
+            env_of(dir.path(), &second)
+                .contains(&"ANTHROPIC_MODEL=openrouter/vendor/x".to_string()),
             "the container was not rendered for the new default"
         );
     }
@@ -887,17 +1067,24 @@ mod tests {
         )
         .unwrap();
 
-        assert!(
-            env_of(&start).contains(&"ANTHROPIC_MODEL=openrouter/vendor/discovered".to_string())
-        );
+        assert!(env_of(dir.path(), &start)
+            .contains(&"ANTHROPIC_MODEL=openrouter/vendor/discovered".to_string()));
         assert_eq!(
             default_pair_in(dir.path(), "acme").unwrap(),
             Some(pair(Some("vendor/x"), "openrouter"))
         );
     }
 
+    fn left_on_the_default(start: &TabStart) -> &str {
+        assert_eq!(start.settled.conversation.configuration_id(), "anthropic");
+        match &start.left {
+            Some(LeftPair::OnDefault { reason }) => reason,
+            other => panic!("expected the default pair, got {other:?}"),
+        }
+    }
+
     #[test]
-    fn a_pair_the_project_does_not_have_starts_no_tab() {
+    fn a_pick_the_project_does_not_have_starts_on_the_default_pair_with_the_reason() {
         let dir = tempfile::tempdir().unwrap();
         migrated_project(dir.path());
         let other_harness = DefaultPair {
@@ -910,27 +1097,264 @@ mod tests {
             pair(Some("vendor/x"), "gone"),
             other_harness,
         ] {
-            assert!(matches!(
-                tab_start(dir.path(), Some(asked)),
-                Err(SelectionError::NotAvailable)
-            ));
+            let start = tab_start(dir.path(), Some(asked)).unwrap();
+
+            assert_eq!(left_on_the_default(&start), NOT_AVAILABLE);
         }
     }
 
     #[test]
-    fn a_tab_of_a_project_without_a_default_pair_starts_claude_code() {
+    fn a_refused_pick_returns_to_the_pair_the_tab_ran_and_not_to_a_default_changed_since() {
         let dir = tempfile::tempdir().unwrap();
-        registered_project(dir.path());
+        with_a_shared_model(dir.path());
+        let ran = conversation_on(pair(Some("vendor/x"), "openrouter"));
+        let refused = Start::NewChat {
+            pick: Some(Pick {
+                pair: conversation_on(pair(Some("vendor/x"), "gone")),
+                earlier: Some(ran.clone()),
+            }),
+        };
 
-        let start = tab_start(dir.path(), None).unwrap();
+        let start = started_as(dir.path(), &refused).unwrap();
 
-        assert_eq!(start.plugin.manifest().slug, "claude-code");
-        assert_eq!(start.conversation, None);
-        assert!(start.switch.is_none());
+        assert_eq!(start.settled.conversation, ran);
+        assert_eq!(
+            start.left,
+            Some(LeftPair::KeptEarlier {
+                reason: NOT_AVAILABLE.to_string()
+            })
+        );
     }
 
     #[test]
-    fn a_tab_on_a_pair_the_stack_cannot_serve_is_refused_with_the_reason() {
+    fn a_project_without_a_default_pair_starts_no_new_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        registered_project(dir.path());
+
+        assert!(matches!(
+            tab_start(dir.path(), None),
+            Err(SelectionError::NoDefault)
+        ));
+    }
+
+    #[test]
+    fn a_project_known_only_by_its_sign_in_starts_on_the_subscription() {
+        let dir = tempfile::tempdir().unwrap();
+        registered_project(dir.path());
+        let config = crate::claude_home::claude_config_dir(dir.path(), "acme");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join(".credentials.json"), "{}").unwrap();
+
+        let start = tab_start(dir.path(), None).unwrap();
+
+        assert_eq!(start.settled.entry.kind, LlmProviderKind::AnthropicOauth);
+    }
+
+    #[test]
+    fn a_default_whose_model_is_no_longer_listed_starts_on_its_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        settings::migrate_project_file(dir.path(), "acme", |file| {
+            file["llm"]["default"]["model"] = "claude-gone-1".into();
+            true
+        })
+        .unwrap();
+
+        let start = tab_start(dir.path(), None).unwrap();
+
+        assert_eq!(
+            start.settled.conversation,
+            conversation_on(pair(None, "anthropic"))
+        );
+    }
+
+    const SESSION: &str = "550e8400-e29b-41d4-a716-446655440000";
+
+    fn continuing(
+        dir: &Path,
+        ran: Option<DefaultPair>,
+        pick: Option<DefaultPair>,
+    ) -> Result<TabStart, SelectionError> {
+        let history = crate::chat_history::ChatHistory::open(dir, "acme").unwrap();
+        let start = Start::Continue {
+            conversation: history.recorded(SESSION, ran.map(conversation_on)).unwrap(),
+            pick: pick.map(conversation_on),
+            at_message: None,
+        };
+        started_as(dir, &start)
+    }
+
+    #[test]
+    fn a_conversation_goes_on_on_its_pair_after_the_default_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        let ran = pair(None, "anthropic");
+        set_default_selection_in(dir.path(), "acme", "claude-code", "vendor/x").unwrap();
+
+        let start = continuing(dir.path(), Some(ran.clone()), None).unwrap();
+
+        assert_eq!(start.settled.conversation, conversation_on(ran));
+        assert_eq!(start.left, None);
+    }
+
+    #[test]
+    fn a_pick_made_since_a_conversation_ran_beats_its_recorded_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        let ran = pair(Some("vendor/x"), "openrouter");
+        let picked = pair(Some("vendor/y"), "openrouter");
+
+        let start = continuing(dir.path(), Some(ran), Some(picked.clone())).unwrap();
+
+        assert_eq!(start.settled.conversation, conversation_on(picked));
+    }
+
+    #[test]
+    fn a_refused_pick_leaves_a_conversation_on_its_recorded_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        let ran = pair(Some("vendor/x"), "openrouter");
+
+        let start = continuing(
+            dir.path(),
+            Some(ran.clone()),
+            Some(pair(Some("vendor/x"), "gone")),
+        )
+        .unwrap();
+
+        assert_eq!(start.settled.conversation, conversation_on(ran));
+        assert!(matches!(start.left, Some(LeftPair::KeptEarlier { .. })));
+    }
+
+    #[test]
+    fn a_conversation_whose_configuration_is_gone_goes_on_on_the_default_with_the_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+
+        let start = continuing(dir.path(), Some(pair(None, "gone")), None).unwrap();
+
+        assert_eq!(left_on_the_default(&start), NOT_AVAILABLE);
+    }
+
+    #[test]
+    fn a_conversation_without_a_recorded_pair_goes_on_on_the_default_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+
+        let start = continuing(dir.path(), None, None).unwrap();
+
+        assert_eq!(start.settled.conversation.configuration_id(), "anthropic");
+        assert_eq!(start.left, Some(LeftPair::NeverRecorded));
+    }
+
+    #[test]
+    fn a_recorded_pair_off_a_new_pin_goes_on_on_the_pinned_pair_with_the_policy_as_the_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        set_default_selection_in(dir.path(), "acme", "claude-code", "vendor/x").unwrap();
+        let history = crate::chat_history::ChatHistory::open(dir.path(), "acme").unwrap();
+        let ran = conversation_on(pair(Some("vendor/x"), "openrouter"));
+
+        let start = under_policy(dir.path(), PINNED_CONFIGURATION)
+            .tab_start(&Start::Continue {
+                conversation: history.recorded(SESSION, Some(ran)).unwrap(),
+                pick: None,
+                at_message: None,
+            })
+            .unwrap();
+
+        assert!(left_on_the_default(&start).contains("policy of your organization"));
+    }
+
+    #[test]
+    fn a_routed_start_carries_the_model_and_the_window_of_its_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        settings::update_in(dir.path(), "acme", |s| {
+            let mut view = s.llm_view().unwrap();
+            view.providers[1].context_tokens = Some(32_768);
+            s.set_llm_view(&view);
+        })
+        .unwrap();
+
+        let start = tab_start(dir.path(), Some(pair(None, "openrouter"))).unwrap();
+
+        assert_eq!(start.settled.conversation.model(), Some("vendor/x"));
+        assert_eq!(start.settled.conversation.context_tokens(), Some(32_768));
+    }
+
+    fn containers_started_with(dir: &Path, llm: &LlmConfig) {
+        let Container::Recorded(applied) =
+            crate::compose::session_env_test_support::running_as(llm)
+        else {
+            panic!("a record");
+        };
+        let path = dir.join("compose/acme/applied.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            serde_json::json!({"version": 1, "services": {}, "llm": applied}).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn stored_view(dir: &Path) -> LlmConfig {
+        settings::load_in(dir, "acme")
+            .unwrap()
+            .settings
+            .llm_view()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_start_the_running_containers_cannot_serve_is_refused_instead_of_moving_to_another_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        let mut before = stored_view(dir.path());
+        before.providers.retain(|entry| entry.id == "anthropic");
+        containers_started_with(dir.path(), &before);
+
+        let refused = tab_start(dir.path(), Some(pair(Some("vendor/x"), "openrouter")));
+        let on_the_default = tab_start(dir.path(), None);
+
+        assert!(matches!(refused, Err(SelectionError::NotApplied(_))));
+        assert_eq!(on_the_default.unwrap().left, None);
+    }
+
+    #[test]
+    fn the_terminal_follows_a_default_moved_to_the_subscription_before_the_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        set_default_selection_in(dir.path(), "acme", "claude-code", "vendor/x").unwrap();
+        containers_started_with(dir.path(), &stored_view(dir.path()));
+        set_default_pair_in(dir.path(), "acme", &pair(None, "anthropic")).unwrap();
+
+        let argv = exec_argv(dir.path(), &started(dir.path(), None, None));
+
+        for cleared in ["ANTHROPIC_MODEL", "ANTHROPIC_AUTH_TOKEN"] {
+            assert!(
+                argv.windows(2).any(|part| part == ["-u", cleared]),
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_terminal_refuses_a_key_the_running_containers_do_not_hold_and_asks_for_the_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        with_an_anthropic_key(dir.path());
+        containers_started_with(dir.path(), &stored_view(dir.path()));
+        set_default_pair_in(dir.path(), "acme", &pair(None, "anthropic-key")).unwrap();
+
+        let launch = started(dir.path(), None, None);
+        let refused = launch.in_container(&running_container(dir.path(), "acme"));
+
+        assert!(matches!(refused, Err(SelectionError::NotApplied(_))));
+    }
+
+    #[test]
+    fn a_pick_the_proxy_does_not_serve_starts_on_the_default_pair_with_the_reason() {
         let dir = tempfile::tempdir().unwrap();
         migrated_project(dir.path());
         settings::update_in(dir.path(), "acme", |s| {
@@ -940,13 +1364,9 @@ mod tests {
         })
         .unwrap();
 
-        let refused = tab_start(dir.path(), Some(pair(Some("vendor/x"), "openrouter")));
+        let start = tab_start(dir.path(), Some(pair(Some("vendor/x"), "openrouter"))).unwrap();
 
-        assert!(refused
-            .map(|_| ())
-            .unwrap_err()
-            .to_string()
-            .contains("only on the default configuration"));
+        assert!(left_on_the_default(&start).contains("only on the default configuration"));
     }
 
     const GATEWAY: &str =
@@ -1010,19 +1430,18 @@ mod tests {
 
         let launch = started(dir.path(), None, None);
 
-        assert_eq!(launch.plugin.manifest().slug, "claude-code");
-        assert!(launch.flags.is_empty());
+        assert_eq!(launch.settled.plugin.manifest().slug, "claude-code");
+        assert!(model_flag(dir.path(), &launch).is_empty());
     }
 
     #[test]
-    fn a_project_without_a_default_pair_still_starts_claude_code_without_a_request() {
+    fn a_project_without_a_default_pair_starts_no_terminal_session() {
         let dir = tempfile::tempdir().unwrap();
         registered_project(dir.path());
 
-        let launch = started(dir.path(), None, None);
+        let refused = interactive_launch_in(dir.path(), "acme", None, None);
 
-        assert_eq!(launch.plugin.manifest().slug, "claude-code");
-        assert!(launch.flags.is_empty());
+        assert!(matches!(refused, Err(SelectionError::NoDefault)));
     }
 
     #[test]
@@ -1038,8 +1457,8 @@ mod tests {
         );
 
         let expected = ["--model".to_string(), first_anthropic_model().to_string()];
-        assert_eq!(plain.flags, expected);
-        assert_eq!(named.flags, expected);
+        assert_eq!(model_flag(dir.path(), &plain), expected);
+        assert_eq!(model_flag(dir.path(), &named), expected);
         assert_eq!(
             default_pair_in(dir.path(), "acme").unwrap().unwrap().model,
             None
@@ -1059,12 +1478,14 @@ mod tests {
         set_default_pair_in(dir.path(), "acme", &pair).unwrap();
         let expected = ["--model".to_string(), first.to_string()];
 
-        assert_eq!(started(dir.path(), None, None).flags, expected);
-        assert_eq!(started(dir.path(), None, Some(first)).flags, expected);
-        assert_eq!(
-            started(dir.path(), Some("claude-code"), None).flags,
-            expected
-        );
+        for (harness, model) in [
+            (None, None),
+            (None, Some(first)),
+            (Some("claude-code"), None),
+        ] {
+            let launch = started(dir.path(), harness, model);
+            assert_eq!(model_flag(dir.path(), &launch), expected);
+        }
     }
 
     #[test]
@@ -1073,18 +1494,38 @@ mod tests {
         migrated_project(dir.path());
         set_default_selection_in(dir.path(), "acme", "claude-code", "vendor/x").unwrap();
 
-        assert!(started(dir.path(), None, None).flags.is_empty());
-        assert!(started(dir.path(), None, Some("vendor/x")).flags.is_empty());
+        for model in [None, Some("vendor/x")] {
+            assert!(model_flag(dir.path(), &started(dir.path(), None, model)).is_empty());
+        }
     }
 
-    fn exec_argv(launch: &InteractiveLaunch, project_flags: &[String]) -> Vec<String> {
+    fn exec_argv(dir: &Path, launch: &InteractiveLaunch) -> Vec<String> {
         let (runtime, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
         launch
-            .interactive(project_flags, &["--resume-flag".to_string()])
+            .in_container(&running_container(dir, "acme"))
+            .unwrap()
+            .interactive(&["--resume-flag".to_string()])
             .run(&runtime, "acme_claude")
             .unwrap();
         let calls = handles.exec_calls.lock().unwrap();
         calls[0].argv.clone()
+    }
+
+    fn model_flag(dir: &Path, launch: &InteractiveLaunch) -> Vec<String> {
+        let argv = exec_argv(dir, launch);
+        argv.windows(2)
+            .find(|part| part[0] == MODEL_FLAG)
+            .map(<[String]>::to_vec)
+            .unwrap_or_default()
+    }
+
+    fn default_flags_then(last: &str) -> Vec<String> {
+        crate::defaults::DEFAULT_FLAGS
+            .iter()
+            .copied()
+            .chain([last])
+            .map(str::to_string)
+            .collect()
     }
 
     #[test]
@@ -1092,10 +1533,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         migrated_project(dir.path());
         let before = default_pair_in(dir.path(), "acme").unwrap();
-        let project_flags = vec!["--project-only".to_string()];
 
         let launch = started(dir.path(), None, Some("vendor/x@openrouter"));
-        let argv = exec_argv(&launch, &project_flags);
+        let argv = exec_argv(dir.path(), &launch);
 
         let command = argv
             .iter()
@@ -1111,13 +1551,7 @@ mod tests {
         }
         let cleared = env.iter().position(|arg| arg == "env").unwrap();
         assert!(env[cleared..].contains(&"ANTHROPIC_API_KEY".to_string()));
-        let mut flags: Vec<String> = crate::defaults::DEFAULT_FLAGS
-            .iter()
-            .map(|flag| flag.to_string())
-            .collect();
-        flags.push("--resume-flag".to_string());
-        assert_eq!(argv[command + 1..], flags);
-        assert!(launch.flags.is_empty());
+        assert_eq!(argv[command + 1..], default_flags_then("--resume-flag"));
         assert_eq!(default_pair_in(dir.path(), "acme").unwrap(), before);
     }
 
@@ -1129,9 +1563,12 @@ mod tests {
         let first = first_anthropic_model();
 
         let launch = started(dir.path(), None, Some(&format!("{first}@anthropic")));
-        let argv = exec_argv(&launch, &[]);
+        let argv = exec_argv(dir.path(), &launch);
 
-        assert_eq!(launch.flags, ["--model".to_string(), first.to_string()]);
+        assert_eq!(
+            model_flag(dir.path(), &launch),
+            ["--model".to_string(), first.to_string()]
+        );
         let cleared = argv.iter().position(|arg| arg == "env").unwrap();
         for key in ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL"] {
             assert!(argv[cleared..].contains(&key.to_string()), "{argv:?}");
@@ -1149,44 +1586,14 @@ mod tests {
     }
 
     #[test]
-    fn a_start_on_the_default_configuration_keeps_the_project_flags_and_sets_no_environment() {
+    fn a_start_on_the_default_configuration_sets_no_environment() {
         let dir = tempfile::tempdir().unwrap();
         migrated_project(dir.path());
-        let project_flags = vec!["--project-only".to_string()];
 
-        let argv = exec_argv(&started(dir.path(), None, None), &project_flags);
+        let argv = exec_argv(dir.path(), &started(dir.path(), None, None));
 
-        assert_eq!(
-            argv[2..],
-            ["/usr/local/bin/claude", "--project-only", "--resume-flag"]
-        );
-    }
-
-    #[test]
-    fn a_terminal_session_follows_a_default_the_running_container_was_not_rendered_for() {
-        let dir = tempfile::tempdir().unwrap();
-        migrated_project(dir.path());
-        let rendered = crate::compose::compose_output_path_in(dir.path(), "acme").unwrap();
-        std::fs::create_dir_all(rendered.parent().unwrap()).unwrap();
-        std::fs::write(
-            &rendered,
-            "services:\n  claude:\n    environment:\n      - ANTHROPIC_CUSTOM_MODEL_OPTION=openrouter/vendor/x\n",
-        )
-        .unwrap();
-
-        let on_the_subscription = exec_argv(&started(dir.path(), None, None), &[]);
-        set_default_selection_in(dir.path(), "acme", "claude-code", "vendor/x").unwrap();
-        let on_the_rendered_model = exec_argv(&started(dir.path(), None, None), &[]);
-
-        let cleared = ["-u".to_string(), "ANTHROPIC_MODEL".to_string()];
-        assert!(
-            on_the_subscription.windows(2).any(|pair| pair == cleared),
-            "{on_the_subscription:?}"
-        );
-        assert_eq!(
-            on_the_rendered_model[2..],
-            ["/usr/local/bin/claude", "--resume-flag"]
-        );
+        assert_eq!(argv[2], "/usr/local/bin/claude");
+        assert_eq!(argv[3..], default_flags_then("--resume-flag"));
     }
 
     #[test]
@@ -1259,7 +1666,7 @@ mod tests {
             .interactive_launch(None, Some(first))
             .unwrap_or_else(|e| panic!("{e}"));
 
-        assert_eq!(launch.flags, ["--model".to_string(), first.to_string()]);
+        assert_eq!(launch.settled.conversation.model(), Some(first));
     }
 
     #[test]
@@ -1270,8 +1677,10 @@ mod tests {
         let project = under_policy(dir.path(), &pinning(first, "anthropic"));
 
         let one_off = project.interactive_launch(None, Some(ANTHROPIC_MODELS[1].id));
-        let of_a_tab =
-            project.launch_selection(&pair(Some(ANTHROPIC_MODELS[1].id), "anthropic").into());
+        let of_a_tab = project.launch_selection(&conversation_on(pair(
+            Some(ANTHROPIC_MODELS[1].id),
+            "anthropic",
+        )));
 
         assert_eq!(refusal(one_off), PinDeparture::Model(first.into()));
         assert_eq!(refusal(of_a_tab), PinDeparture::Model(first.into()));
@@ -1289,14 +1698,14 @@ mod tests {
                 .interactive_launch(None, model)
                 .unwrap_or_else(|e| panic!("{e}"));
 
-            assert_eq!(launch.flags, ["--model".to_string(), one_million.clone()]);
+            assert_eq!(launch.settled.conversation.model(), Some(&*one_million));
         }
         for model in [None, Some("default")] {
             assert_eq!(
                 project
-                    .launch_selection(&pair(model, "anthropic").into())
+                    .launch_selection(&conversation_on(pair(model, "anthropic")))
                     .ok(),
-                Some(pair(Some(&one_million), "anthropic").into())
+                Some(conversation_on(pair(Some(&one_million), "anthropic")))
             );
         }
     }
@@ -1315,11 +1724,9 @@ mod tests {
                 refusal(project.interactive_launch(None, Some("vendor/x"))),
                 expected
             );
-            assert_eq!(refusal(project.tab_start(None)), expected);
-            assert_eq!(
-                refusal(project.tab_start(Some(&pair(Some(model), configuration).into()))),
-                expected
-            );
+            for asked in [None, Some(pair(Some(model), configuration))] {
+                assert_eq!(refusal(project.tab_start(&new_chat(asked))), expected);
+            }
             let choices = project.harness_choices().unwrap();
             assert!(choices[0].models.iter().all(|m| {
                 m.unavailable
@@ -1351,8 +1758,8 @@ mod tests {
     fn a_tab_pair_is_permitted_only_within_the_pinned_part() {
         let dir = tempfile::tempdir().unwrap();
         migrated_project(dir.path());
-        let within = ConversationPair::from(pair(Some(first_anthropic_model()), "anthropic"));
-        let outside = ConversationPair::from(pair(Some("vendor/x"), "openrouter"));
+        let within = conversation_on(pair(Some(first_anthropic_model()), "anthropic"));
+        let outside = conversation_on(pair(Some("vendor/x"), "openrouter"));
         let project = under_policy(dir.path(), PINNED_CONFIGURATION);
 
         assert_eq!(project.launch_selection(&within).ok(), Some(within));
