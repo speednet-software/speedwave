@@ -59,6 +59,8 @@ copy_tree "$REPO_ROOT/crates/speedwave-crypto" "$DEST/build-context/containers/c
 copy_tree "$REPO_ROOT/crates/claude-code-adapter" "$DEST/build-context/containers/crates/claude-code-adapter"
 copy_tree "$REPO_ROOT/crates/harness-protocol" "$DEST/build-context/containers/crates/harness-protocol"
 copy_tree "$REPO_ROOT/crates/speedwave-runtime/harnesses/claude-code/container" "$DEST/build-context/containers/crates/speedwave-runtime/harnesses/claude-code/container"
+copy_tree "$REPO_ROOT/crates/opencode-adapter" "$DEST/build-context/containers/crates/opencode-adapter"
+copy_tree "$REPO_ROOT/crates/speedwave-runtime/harnesses/opencode/container" "$DEST/build-context/containers/crates/speedwave-runtime/harnesses/opencode/container"
 
 mkdir -p "$DEST/build-context/containers/mcp-servers/policies"
 cp "$MCP_SERVERS_DIR/policies/rules.yaml" "$DEST/build-context/containers/mcp-servers/policies/"

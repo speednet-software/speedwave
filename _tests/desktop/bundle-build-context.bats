@@ -182,6 +182,17 @@ teardown() {
     [ -f "$DEST/build-context/containers/claude-adapter/src/main.rs" ]
 }
 
+@test "bundle script vendors crates/opencode-adapter and the OpenCode container scripts into containers/crates for the opencode build context" {
+    local DEST="$SHARED_DEST"
+    [ -f "$DEST/build-context/containers/crates/opencode-adapter/Cargo.toml" ]
+    [ -d "$DEST/build-context/containers/crates/opencode-adapter/src" ]
+    [ ! -d "$DEST/build-context/containers/crates/opencode-adapter/target" ]
+    [ -f "$DEST/build-context/containers/opencode-adapter/Cargo.lock" ]
+    [ -f "$DEST/build-context/containers/opencode-adapter/src/main.rs" ]
+    [ -s "$DEST/build-context/containers/crates/speedwave-runtime/harnesses/opencode/container/prepare.sh" ]
+    [ -s "$DEST/build-context/containers/crates/speedwave-runtime/harnesses/opencode/container/setup.sh" ]
+}
+
 @test "bundle script vendors the Claude Code container setup script into containers/crates for the claude build context" {
     local DEST="$SHARED_DEST"
     [ -s "$DEST/build-context/containers/crates/speedwave-runtime/harnesses/claude-code/container/setup.sh" ]
@@ -260,7 +271,7 @@ EOF
 
     REAL_TAR="$real_tar" TAR_STUB_LOG="$stub_log" PATH="$stub_dir:$PATH" run "$SCRIPT"
     [ "$status" -eq 0 ]
-    [ "$(wc -l <"$stub_log" | tr -d ' ')" -eq 7 ]
+    [ "$(wc -l <"$stub_log" | tr -d ' ')" -eq 9 ]
     [ -f "$DEST/build-context/containers/proxy/src/main.rs" ]
     [ -f "$DEST/build-context/containers/crates/pii-engine/Cargo.toml" ]
     [ -f "$DEST/build-context/containers/crates/access-policy/Cargo.toml" ]

@@ -1,0 +1,92 @@
+FROM rust:1.101.0-alpine@sha256:8d4d01b8a90fa378730b35ca7a07c6dae02c95a3b4ca5e4905807206f26ae997 AS adapter-builder
+
+RUN apk add --no-cache musl-dev
+
+WORKDIR /build
+
+COPY opencode-adapter /build/containers/opencode-adapter
+COPY crates/opencode-adapter /build/crates/opencode-adapter
+WORKDIR /build/containers/opencode-adapter
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    cargo build --release --locked && \
+    ./target/release/speedwave-opencode-system-config > /build/opencode.json
+
+FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6
+
+ENV HOME=/home/speedwave
+RUN mkdir -p /home/speedwave && chown 1000:1000 /home/speedwave
+
+RUN printf '%s\n' \
+        'Types: deb' \
+        'URIs: http://deb.debian.org/debian' \
+        'Suites: trixie-backports' \
+        'Components: main' \
+        'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+        > /etc/apt/sources.list.d/trixie-backports.sources && \
+    apt-get update -o Acquire::Retries=3 && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        bash \
+        ca-certificates \
+        curl \
+        jq \
+        ncurses-term \
+        python3 \
+        python3-pip \
+        python3-venv \
+        tzdata \
+        tzdata-legacy \
+        wget \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -t trixie-backports git \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN dpkg --compare-versions "$(dpkg-query -W -f='${Version}' git)" ge 1:2.48 && git --version && jq --version && python3 --version && curl --version >/dev/null
+
+RUN git config --system worktree.useRelativePaths true
+
+RUN mkdir -p /speedwave/resources && \
+    chown -R 1000:1000 /speedwave
+
+RUN mkdir -p /workspace && \
+    chown 1000:1000 /workspace
+
+ARG OPENCODE_VERSION
+ARG OPENCODE_SHA512_ARM64=781bca7009c4016446afe6526a7c7bb4f9255abb66bcfe6a8e158b306ad478b9b7ba1d755941c9ca3c977fb9b6094d954b85b01fdcc8469cb3c94e3a921aa727
+ARG OPENCODE_SHA512_X64_BASELINE=562fba10e15ff0b79b9191cec1fd46c96e0510316af4727ff819fd82763d99ee84a954fb5f550a1c45bbe8ede1efe52281f4e9c657fcdebd07c1d1cf70468a43
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+        arm64) package=cli-linux-arm64; sum="${OPENCODE_SHA512_ARM64}" ;; \
+        amd64) package=cli-linux-x64-baseline; sum="${OPENCODE_SHA512_X64_BASELINE}" ;; \
+        *) echo "unsupported architecture" >&2; exit 1 ;; \
+    esac; \
+    dir="$(mktemp -d)"; \
+    curl -fsSL --retry 3 -o "${dir}/opencode.tgz" "https://registry.npmjs.org/@opencode/${package}/-/${package}-${OPENCODE_VERSION}.tgz"; \
+    echo "${sum}  ${dir}/opencode.tgz" | sha512sum -c -; \
+    tar -xzf "${dir}/opencode.tgz" -C "${dir}" package/bin/opencode; \
+    install -m 755 "${dir}/package/bin/opencode" /usr/local/bin/opencode; \
+    rm -rf "${dir}"; \
+    /usr/local/bin/opencode --version
+
+COPY --from=adapter-builder --chmod=755 /build/containers/opencode-adapter/target/release/speedwave-opencode-adapter /usr/local/bin/speedwave-opencode-adapter
+COPY --from=adapter-builder --chmod=644 /build/opencode.json /etc/opencode/opencode.json
+COPY --chmod=644 crates/speedwave-runtime/harnesses/opencode/container/prepare.sh /usr/local/lib/speedwave-harness/prepare.sh
+COPY --chmod=644 crates/speedwave-runtime/harnesses/opencode/container/setup.sh /usr/local/lib/speedwave-harness/setup.sh
+COPY --chmod=755 osc52-copy.sh /usr/local/bin/osc52-copy.sh
+COPY --chmod=755 git-transport.sh /usr/local/bin/git-transport.sh
+COPY --chmod=755 git-credential-speedwave.sh /usr/local/bin/git-credential-speedwave.sh
+COPY --chmod=644 speedwave-secret-env.sh /usr/local/bin/speedwave-secret-env.sh
+COPY --chmod=755 speedwave-exec.sh /usr/local/bin/speedwave-exec
+RUN ln -s osc52-copy.sh /usr/local/bin/pbcopy && \
+    ln -s osc52-copy.sh /usr/local/bin/xclip && \
+    ln -s osc52-copy.sh /usr/local/bin/xsel && \
+    ln -s osc52-copy.sh /usr/local/bin/wl-copy && \
+    ln -s osc52-copy.sh /usr/local/bin/clip.exe && \
+    ln -s osc52-copy.sh /usr/local/bin/powershell.exe
+
+COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
+
+USER 1000
+WORKDIR /home/speedwave
+
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
