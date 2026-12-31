@@ -588,11 +588,7 @@ fn llm_config_response(
     stored: &ProjectSettings,
     limits: &Limits,
 ) -> LlmConfigResponse {
-    let mut llm = stored
-        .claude
-        .as_ref()
-        .and_then(|c| c.llm.clone())
-        .unwrap_or_default();
+    let mut llm = stored.llm_view().unwrap_or_default();
     llm.sync_has_api_key_from_disk_in(data_dir, project);
     let managed_by_policy = speedwave_runtime::api::llm_policy::restrict_llm(&mut llm, limits);
     let default_base_url = llm
@@ -626,11 +622,7 @@ pub struct ActiveProviderSummary {
 pub(crate) fn active_provider_summary_from(
     project_settings: &ProjectSettings,
 ) -> Result<ActiveProviderSummary, String> {
-    let llm = project_settings
-        .claude
-        .as_ref()
-        .and_then(|c| c.llm.clone())
-        .unwrap_or_default();
+    let llm = project_settings.llm_view().unwrap_or_default();
     let entry = llm
         .active_provider()
         .ok_or("no active provider configured")?;
@@ -1161,16 +1153,7 @@ fn apply_llm_config(
         return Err(anyhow::anyhow!("context_tokens must be greater than 0"));
     }
 
-    match &mut project.claude {
-        Some(c) => c.llm = Some(update),
-        None => {
-            project.claude = Some(config::ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(update),
-            });
-        }
-    }
+    project.set_llm_view(&update);
     Ok(())
 }
 
@@ -1184,10 +1167,8 @@ fn apply_set_provider_model(
     if trimmed.is_empty() {
         return Err(anyhow::anyhow!("model must not be empty"));
     }
-    let llm = project
-        .claude
-        .as_mut()
-        .and_then(|c| c.llm.as_mut())
+    let mut llm = project
+        .llm_view()
         .ok_or_else(|| anyhow::anyhow!("provider '{provider_id}' not in config"))?;
     let entry = llm
         .providers
@@ -1213,7 +1194,8 @@ fn apply_set_provider_model(
             active.model = Some(trimmed.to_string());
         }
     }
-    config::sync_llm_legacy_fields(llm);
+    config::sync_llm_legacy_fields(&mut llm);
+    project.set_llm_view(&llm);
     Ok(())
 }
 
@@ -1380,12 +1362,8 @@ async fn prepare_llm_update(
     loaded: &ProjectSettings,
     limits: &Limits,
 ) -> Result<PreparedLlmUpdate, String> {
-    let stored_providers = loaded
-        .claude
-        .as_ref()
-        .and_then(|c| c.llm.as_ref())
-        .map(|llm| llm.providers.as_slice())
-        .unwrap_or(&[]);
+    let stored_llm = loaded.llm_view().unwrap_or_default();
+    let stored_providers = stored_llm.providers.as_slice();
     speedwave_runtime::api::llm_policy::ensure_llm_update_allowed(
         limits,
         update.provider.as_deref(),
@@ -1540,11 +1518,7 @@ fn persist_llm_update(
         has_custom_headers: new_has_custom_headers,
         ..Default::default()
     };
-    let stored = stored_settings
-        .claude
-        .as_ref()
-        .and_then(|c| c.llm.clone())
-        .unwrap_or_default();
+    let stored = stored_settings.llm_view().unwrap_or_default();
     merged.providers = match update.providers {
         Some(mut providers) => {
             preserve_stored_entry_models(&mut providers, &stored.providers);
@@ -1777,22 +1751,20 @@ fn store_provider_key(
 }
 
 fn mark_provider_key(stored: &mut ProjectSettings, provider_id: &str, has_key: bool) {
-    if let Some(llm) = stored.claude.as_mut().and_then(|c| c.llm.as_mut()) {
+    stored.edit_llm_view(|llm| {
         if let Some(provider) = llm.providers.iter_mut().find(|p| p.id == provider_id) {
             provider.has_api_key = has_key;
         } else {
             log::warn!("provider '{provider_id}' not in config — has_api_key not updated");
         }
-    }
+    });
 }
 
 #[tauri::command]
 pub fn clear_active_llm_provider(project: String) -> Result<(), String> {
     log::info!("clearing active LLM provider");
     crate::settings_edit::edit_project(&project, |stored| {
-        if let Some(llm) = stored.claude.as_mut().and_then(|c| c.llm.as_mut()) {
-            llm.active = None;
-        }
+        stored.edit_llm_view(|llm| llm.active = None);
         Ok(())
     })
 }
@@ -1824,12 +1796,7 @@ fn resolve_credential_action(
 }
 
 fn lookup_has_flag(stored: &ProjectSettings, pick: impl Fn(&config::LlmConfig) -> bool) -> bool {
-    stored
-        .claude
-        .as_ref()
-        .and_then(|c| c.llm.as_ref())
-        .map(pick)
-        .unwrap_or(false)
+    stored.llm_view().as_ref().map(pick).unwrap_or(false)
 }
 
 fn apply_credential_action(
@@ -1969,8 +1936,8 @@ mod tests {
         .map(|_| ())
     }
 
-    fn llm_of(project: &ProjectSettings) -> &LlmConfig {
-        project.claude.as_ref().unwrap().llm.as_ref().unwrap()
+    fn llm_of(project: &ProjectSettings) -> LlmConfig {
+        project.llm_view().unwrap()
     }
 
     #[test]
@@ -2051,7 +2018,7 @@ mod tests {
         );
         assert!(claude.settings.is_some(), "settings should be preserved");
         assert_eq!(
-            claude.llm.as_ref().unwrap().provider.as_deref(),
+            project.llm_view().unwrap().provider.as_deref(),
             Some("ollama")
         );
     }
@@ -2795,7 +2762,7 @@ mod tests {
 
         let llm = llm_of(&stored);
         assert_eq!(llm.active.clone().unwrap().provider_id, "anthropic");
-        assert_eq!(provider_ids(llm), vec!["anthropic", "openrouter"]);
+        assert_eq!(provider_ids(&llm), vec!["anthropic", "openrouter"]);
     }
 
     #[test]

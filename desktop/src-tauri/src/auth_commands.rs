@@ -149,17 +149,13 @@ fn apply_anthropic_key(
     key_present: bool,
 ) {
     use speedwave_runtime::api::config::{self, AnthropicEvidence, LlmProviderKind};
-    let llm = stored
-        .claude
-        .get_or_insert_with(Default::default)
-        .llm
-        .get_or_insert_with(Default::default);
+    let mut llm = stored.llm_view().unwrap_or_default();
     let evidence = if key_present {
         AnthropicEvidence::ApiKey
     } else {
         AnthropicEvidence::detect_in(data_dir, project)
     };
-    config::migrate_llm(llm, evidence);
+    config::migrate_llm(&mut llm, evidence);
     if key_present && llm.is_unconfigured() {
         llm.set_active_to_anthropic();
     }
@@ -176,7 +172,8 @@ fn apply_anthropic_key(
         provider.kind = kind;
         provider.has_api_key = key_present;
     }
-    config::sync_llm_legacy_fields(llm);
+    config::sync_llm_legacy_fields(&mut llm);
+    stored.set_llm_view(&llm);
 }
 
 #[tauri::command]
@@ -253,11 +250,7 @@ fn migrated_llm_for(
     project_settings: &ProjectSettings,
     evidence: speedwave_runtime::api::config::AnthropicEvidence,
 ) -> speedwave_runtime::api::config::LlmConfig {
-    let mut llm = project_settings
-        .claude
-        .as_ref()
-        .and_then(|c| c.llm.clone())
-        .unwrap_or_default();
+    let mut llm = project_settings.llm_view().unwrap_or_default();
     speedwave_runtime::api::config::migrate_llm(&mut llm, evidence);
     llm
 }
@@ -1162,7 +1155,7 @@ mod tests {
     }
 
     fn stored_llm(stored: &ProjectSettings) -> speedwave_runtime::api::config::LlmConfig {
-        stored.claude.clone().and_then(|c| c.llm).unwrap()
+        stored.llm_view().unwrap()
     }
 
     fn anthropic_entry(

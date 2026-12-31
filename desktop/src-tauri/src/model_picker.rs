@@ -1094,9 +1094,10 @@ mod tests {
     #[test]
     fn picker_rows_exist_for_anthropic_providers_only() {
         let mut cfg = anthropic_oauth_config();
-        let llm = cfg.claude.as_mut().unwrap().llm.as_mut().unwrap();
-        llm.providers[0].kind = LlmProviderKind::Local;
-        llm.providers[0].base_url = Some("http://host.docker.internal:11434".to_string());
+        cfg.edit_llm_view(|llm| {
+            llm.providers[0].kind = LlmProviderKind::Local;
+            llm.providers[0].base_url = Some("http://host.docker.internal:11434".to_string());
+        });
 
         let err = picker_for(&cfg, &idle_registry("proj").0, "proj").unwrap_err();
         assert!(err.contains("Anthropic providers only"), "{err}");
