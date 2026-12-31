@@ -29,6 +29,7 @@ fn inputs() -> LaunchInputs {
         effort_pin: Some("high".to_string()),
         rendered_model: None,
         session_env: None,
+        pinned: None,
     }
 }
 
@@ -334,4 +335,59 @@ fn a_tab_on_the_pinned_configuration_or_without_a_pair_starts_under_the_organiza
 
     assert_eq!(chosen.provider.entry_id, "anthropic");
     assert_eq!(unpinned.provider.entry_id, "anthropic");
+}
+
+fn pinned_model(model: &str) -> speedwave_llm_config::PinnedDefault {
+    speedwave_llm_config::PinnedDefault::of(
+        Some(&selection("claude-code", Some(model), "anthropic")),
+        speedwave_llm_config::PinnedFields {
+            harness: true,
+            model: true,
+            configuration: true,
+        },
+    )
+    .expect("a pin")
+}
+
+#[test]
+fn a_tab_model_off_the_organization_pin_of_the_model_is_refused_and_names_the_policy() {
+    let mut under_pin = inputs();
+    under_pin.pinned = Some(pinned_model("opus"));
+    let mut chosen = request();
+    chosen.model_override = Some("sonnet".to_string());
+
+    let Err(error) = assemble(&chosen, under_pin) else {
+        panic!("refused");
+    };
+
+    assert_eq!(
+        error.to_string(),
+        "the policy of your organization sets the model of this project to 'opus', so a session cannot start on another one"
+    );
+}
+
+#[test]
+fn a_model_saved_in_the_project_off_the_organization_pin_is_refused_without_a_tab_model() {
+    let mut under_pin = inputs();
+    under_pin.model_pin = Some("sonnet".to_string());
+    under_pin.pinned = Some(pinned_model("opus"));
+
+    let Err(error) = assemble(&request(), under_pin) else {
+        panic!("refused");
+    };
+
+    assert!(error.to_string().contains("'opus'"), "{error}");
+}
+
+#[test]
+fn the_pinned_model_itself_starts_under_the_organization_pin_and_the_session_keeps_the_pin() {
+    let mut under_pin = inputs();
+    under_pin.pinned = Some(pinned_model("opus"));
+    let mut chosen = request();
+    chosen.model_override = Some("opus".to_string());
+
+    let plan = assemble(&chosen, under_pin).expect("a plan");
+
+    assert_eq!(plan.pinned, Some(pinned_model("opus")));
+    assert_eq!(start_of(plan)["model"], "opus");
 }

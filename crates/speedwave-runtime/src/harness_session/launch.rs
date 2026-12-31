@@ -26,6 +26,7 @@ pub(super) struct LaunchInputs {
     effort_pin: Option<String>,
     rendered_model: Option<String>,
     session_env: Option<SessionEnv>,
+    pinned: Option<PinnedDefault>,
 }
 
 pub(super) struct Plan {
@@ -33,6 +34,7 @@ pub(super) struct Plan {
     pub(super) provider: Provider,
     pub(super) spawn_impose: Option<String>,
     pub(super) session_env: Option<SessionEnv>,
+    pub(super) pinned: Option<PinnedDefault>,
 }
 
 struct Served {
@@ -74,6 +76,7 @@ pub(super) fn read_inputs(request: &SessionRequest) -> Result<LaunchInputs, Open
         effort_pin,
         rendered_model,
         session_env: served.session_env,
+        pinned,
     })
 }
 
@@ -91,7 +94,10 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
         .and_then(|selection| selection.model.as_deref()));
     let is_anthropic = inputs.provider.kind.is_anthropic();
     let model = if is_anthropic {
-        Some(launch_model_id(inputs.model_pin.as_deref(), model_override).map_err(refused)?)
+        let model = launch_model_id(inputs.model_pin.as_deref(), model_override)
+            .and_then(|model| permitted(inputs.pinned.as_ref(), model))
+            .map_err(refused)?;
+        Some(model)
     } else {
         if let Some(model) = model_override {
             log::info!(
@@ -140,6 +146,7 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
         provider: inputs.provider,
         spawn_impose,
         session_env: inputs.session_env,
+        pinned: inputs.pinned,
     })
 }
 
@@ -248,6 +255,13 @@ fn launch_model_id(pin: Option<&str>, model_override: Option<&str>) -> Result<St
             .filter(|m| harness.validate_model(m).is_ok())
             .map(str::to_string)
             .unwrap_or_else(|| DEFAULT_MODEL_ALIAS.to_string())),
+    }
+}
+
+fn permitted(pinned: Option<&PinnedDefault>, model: String) -> Result<String, String> {
+    match pinned.and_then(|pin| pin.model_departure(Some(&model))) {
+        Some(departure) => Err(departure.to_string()),
+        None => Ok(model),
     }
 }
 

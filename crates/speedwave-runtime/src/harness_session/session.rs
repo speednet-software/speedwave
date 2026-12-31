@@ -21,7 +21,7 @@ use super::types::{OpenError, OperationError, OperationFailure, SessionError, Se
 use crate::config::LlmProviderKind;
 
 use crate::log_file;
-use speedwave_llm_config::DefaultPair;
+use speedwave_llm_config::{DefaultPair, PinDeparture, PinnedDefault};
 
 use serde_json::Value;
 
@@ -129,6 +129,7 @@ struct Owner {
 struct Launched {
     model: Option<String>,
     effort: Option<String>,
+    pinned: Option<PinnedDefault>,
 }
 
 /// A running conversation with a harness.
@@ -292,6 +293,7 @@ fn connect(
         CoreMessage::StartSession { model, effort, .. } => Launched {
             model: model.clone(),
             effort: effort.clone(),
+            pinned: plan.pinned.clone(),
         },
         _ => Launched::default(),
     };
@@ -549,9 +551,13 @@ impl HarnessSession {
     pub fn send_message(&self, blocks: &[WireContentBlock]) -> Result<(), SessionError> {
         let text = joined_text(blocks);
         check_message(&text)?;
+        let typed_model = typed_model(&text);
+        if let Some(departure) = typed_model.and_then(|model| self.pin_departure(model)) {
+            return Err(SessionError::Invalid(departure.to_string()));
+        }
         let shared = self.shared();
         shared.ensure_running()?;
-        if parsed_command(&text).is_some_and(|(command, _)| command == "model") {
+        if typed_model.is_some() {
             shared.settle_model();
         }
         shared.awaiting_turn();
@@ -627,6 +633,24 @@ impl HarnessSession {
 
     /// Switches the model of the session.
     pub fn switch_model(&self, model: &str) -> Result<ModelSwitchOutcome, ControlError> {
+        match self.pin_departure(model) {
+            Some(departure) => Ok(ModelSwitchOutcome::Refused {
+                reason: departure.to_string(),
+            }),
+            None => self.ask_for_model(model),
+        }
+    }
+
+    fn pin_departure(&self, model: &str) -> Option<PinDeparture> {
+        let model = self.shared().catalog_id(model);
+        self.owner
+            .launched
+            .pinned
+            .as_ref()
+            .and_then(|pin| pin.model_departure(Some(&model)))
+    }
+
+    fn ask_for_model(&self, model: &str) -> Result<ModelSwitchOutcome, ControlError> {
         let shared = self.shared();
         shared.settle_model();
         let pending =
@@ -820,6 +844,12 @@ fn control_chip(text: &str) -> Option<super::events::StreamEvent> {
             uuid: None,
         },
     )
+}
+
+fn typed_model(text: &str) -> Option<&str> {
+    parsed_command(text)
+        .filter(|(command, _)| *command == "model")
+        .map(|(_, model)| model)
 }
 
 fn parsed_command(text: &str) -> Option<(&str, &str)> {

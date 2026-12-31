@@ -70,21 +70,27 @@ impl PinnedDefault {
         }
     }
 
+    /// The pinned model when a session of the pinned pair would run `model` instead.
+    pub fn model_departure(&self, model: Option<&str>) -> Option<PinDeparture> {
+        self.pair
+            .as_ref()
+            .and_then(|pinned| pinned.model.as_deref())
+            .filter(|pinned| self.fields.model && model != Some(*pinned))
+            .map(|pinned| PinDeparture::Model(pinned.to_string()))
+    }
+
     fn field_departure(
         &self,
         pinned: &DefaultPair,
         candidate: &DefaultPair,
     ) -> Option<PinDeparture> {
-        let model = pinned.model.as_ref().filter(|_| self.fields.model);
         if self.fields.harness && candidate.harness != pinned.harness {
             Some(PinDeparture::Harness(pinned.harness.clone()))
         } else if self.fields.configuration && candidate.configuration_id != pinned.configuration_id
         {
             Some(PinDeparture::Configuration(pinned.configuration_id.clone()))
         } else {
-            model
-                .filter(|model| candidate.model.as_ref() != Some(*model))
-                .map(|model| PinDeparture::Model(model.clone()))
+            self.model_departure(candidate.model.as_deref())
         }
     }
 }
@@ -186,6 +192,39 @@ mod tests {
         assert_eq!(
             departure(model, &pair("claude-code", Some("haiku"), "anthropic")),
             Some(PinDeparture::Model("opus".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_pinned_model_refuses_another_model_of_a_running_session_and_accepts_itself() {
+        let departure = |model| pinned(WHOLE).and_then(|pin| pin.model_departure(model));
+
+        assert_eq!(departure(Some("opus")), None);
+        assert_eq!(
+            departure(Some("sonnet")),
+            Some(PinDeparture::Model("opus".to_string()))
+        );
+        assert_eq!(
+            departure(None),
+            Some(PinDeparture::Model("opus".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_pin_that_leaves_the_model_free_accepts_every_model_of_a_running_session() {
+        let configuration = PinnedFields {
+            configuration: true,
+            ..PinnedFields::default()
+        };
+        let without_model = PinnedDefault::of(Some(&pair("claude-code", None, "anthropic")), WHOLE);
+
+        assert_eq!(
+            pinned(configuration).and_then(|pin| pin.model_departure(Some("sonnet"))),
+            None
+        );
+        assert_eq!(
+            without_model.and_then(|pin| pin.model_departure(Some("sonnet"))),
+            None
         );
     }
 

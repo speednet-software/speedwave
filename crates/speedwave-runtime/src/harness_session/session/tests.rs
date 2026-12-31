@@ -82,6 +82,7 @@ fn plan() -> Plan {
         provider: provider(LlmProviderKind::AnthropicOauth),
         spawn_impose: None,
         session_env: None,
+        pinned: None,
     }
 }
 
@@ -463,6 +464,100 @@ fn a_timeout_the_adapter_reports_is_an_unconfirmed_model_switch() {
     assert_eq!(
         switch.join().expect("thread").expect("an outcome"),
         ModelSwitchOutcome::Unconfirmed
+    );
+    session.stop();
+}
+
+const MODEL_PINNED_TO_OPUS: &str = "the policy of your organization sets the model of this project to 'opus', so a session cannot start on another one";
+
+fn started_under_a_pin_of(
+    model: &str,
+    provider: Provider,
+) -> (HarnessSession, SessionEvents, Adapter) {
+    let (transport, mut adapter) = wire(fast());
+    adapter.say_ready();
+    let mut plan = plan();
+    plan.pinned = speedwave_llm_config::PinnedDefault::of(
+        Some(&DefaultPair {
+            harness: "claude-code".to_string(),
+            model: Some(model.to_string()),
+            configuration_id: provider.entry_id.clone(),
+        }),
+        speedwave_llm_config::PinnedFields {
+            harness: true,
+            model: true,
+            configuration: true,
+        },
+    );
+    plan.provider = provider;
+    let (session, events) = connect(transport, plan, fast(), None, None).expect("starts");
+    assert!(matches!(adapter.hear(), CoreMessage::StartSession { .. }));
+    (session, events, adapter)
+}
+
+#[test]
+fn a_switch_to_a_model_off_the_organization_pin_is_refused_before_the_adapter() {
+    let (session, _events, mut adapter) =
+        started_under_a_pin_of("opus", provider(LlmProviderKind::AnthropicOauth));
+
+    let outcome = session.switch_model("sonnet").expect("an outcome");
+
+    assert_eq!(
+        outcome,
+        ModelSwitchOutcome::Refused {
+            reason: MODEL_PINNED_TO_OPUS.to_string()
+        }
+    );
+    session.interrupt().expect("sent");
+    assert_eq!(adapter.hear(), CoreMessage::InterruptTurn);
+    session.stop();
+}
+
+#[test]
+fn a_switch_to_the_pinned_model_reaches_the_adapter_under_its_wire_id() {
+    let routed = Provider {
+        kind: LlmProviderKind::OpenRouter,
+        entry_id: "openrouter".to_string(),
+        entry_model: Some("vendor/x".to_string()),
+    };
+    let (session, _events, mut adapter) = started_under_a_pin_of("vendor/x", routed);
+    let asking = session.clone();
+
+    let switch = std::thread::spawn(move || asking.switch_model("openrouter/vendor/x"));
+
+    match adapter.hear() {
+        CoreMessage::SetModel { request_id, model } => {
+            assert_eq!(model, "openrouter/vendor/x");
+            adapter.say(&format!(
+                r#"{{"type":"control_reply","request_id":"{request_id}","result":{{"status":"failure","error":{{"class":"timeout","subtype":"set_model","timeout_ms":20000}}}}}}"#
+            ));
+        }
+        other => panic!("expected set_model, got {other:?}"),
+    }
+    assert_eq!(
+        switch.join().expect("thread").expect("an outcome"),
+        ModelSwitchOutcome::Unconfirmed
+    );
+    session.stop();
+}
+
+#[test]
+fn a_typed_model_command_off_the_organization_pin_is_refused_before_the_adapter() {
+    let (session, _events, mut adapter) =
+        started_under_a_pin_of("opus", provider(LlmProviderKind::AnthropicOauth));
+
+    let refused = session.send_message(&text("/model sonnet"));
+
+    assert_eq!(
+        refused.expect_err("refused").to_string(),
+        MODEL_PINNED_TO_OPUS
+    );
+    session.send_message(&text("/model opus")).expect("sent");
+    assert_eq!(
+        adapter.hear(),
+        CoreMessage::UserMessage {
+            blocks: text("/model opus")
+        }
     );
     session.stop();
 }

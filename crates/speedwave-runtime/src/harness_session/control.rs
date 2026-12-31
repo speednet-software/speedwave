@@ -77,9 +77,9 @@ pub enum ModelSwitchOutcome {
     Confirmed,
     /// The harness gave no answer in time.
     Unconfirmed,
-    /// The harness refused the switch.
+    /// The harness or a policy of the organization refused the switch.
     Refused {
-        /// Reason the harness gave.
+        /// Why it was refused.
         reason: String,
     },
 }

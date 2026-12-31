@@ -134,6 +134,10 @@ impl Shared {
         self.discarding.store(false, Ordering::SeqCst);
     }
 
+    pub(super) fn catalog_id(&self, wire_id: &str) -> String {
+        crate::model_id::normalize_observed(wire_id, &self.provider.entry_id)
+    }
+
     pub(super) fn settle_model(&self) {
         self.settled.store(true, Ordering::SeqCst);
     }
