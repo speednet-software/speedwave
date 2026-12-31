@@ -8,6 +8,7 @@ paths:
   - 'containers/proxy/**'
   - 'desktop/src-tauri/src/llm_cmd.rs'
   - 'desktop/src-tauri/src/llm_cmd/**'
+  - 'desktop/src-tauri/src/llm_configurations_cmd.rs'
   - 'desktop/src-tauri/src/containers_cmd.rs'
   - 'desktop/src-tauri/src/http_util.rs'
   - 'desktop/src/src/app/settings/llm-provider/**'
@@ -56,7 +57,7 @@ Every session routes through the per-project Rust forwarder `proxy` (port 4000, 
 
 ## When designing or fixing any feature, ask
 
-- Does it talk to an LLM? It goes claude container → proxy — no host-side LLM calls except the discovery probe in `llm_cmd.rs`.
+- Does it talk to an LLM? It goes claude container → proxy — no host-side LLM calls except the discovery probe in `llm_cmd.rs`, which `llm_configurations_cmd.rs::test_llm_configuration` also runs (only for a server you run and for OpenRouter; the Anthropic key, the OpenAI key and a subscription have no host-side test).
 - Does it add a provider kind or change routing? Update the renderer (`compose/proxy.rs::render_proxy_config`; the ChatGPT and OpenAI key kinds render only through `responses_routes`, from `ResolvedClaudeConfig::responses_configurations`, and only when a registered harness description accepts the kind, so the subscription route stays bound to the trusted harness identity; the OpenAI key is swapped in from `/tokens` as `SPW_KEY_<ID>` and never reaches `claude`), the injection (`compose/llm.rs`), the forwarder's routing/header logic, and the security-test expectations in the same change.
 - Does it touch the forwarder's deps? Bump `containers/proxy/Cargo.toml` + its `Cargo.lock` together; build `--locked`.
 - Does it surface usage numbers? Decide which source of truth (invariant 6) and document the choice.
