@@ -673,8 +673,18 @@ mod tests {
     #[test]
     fn an_unknown_wire_format_is_rejected() {
         assert!(
-            error_of(|v| v["wire_formats"] = json!(["openai-responses"]))
-                .contains("unknown variant")
+            error_of(|v| v["wire_formats"] = json!(["openai-chat"])).contains("unknown variant")
+        );
+    }
+
+    #[test]
+    fn the_responses_wire_format_is_accepted() {
+        let mut value = bundled();
+        value["wire_formats"] = json!(["anthropic-messages", "openai-responses"]);
+
+        assert_eq!(
+            parse(&value).unwrap().wire_formats,
+            [WireFormat::AnthropicMessages, WireFormat::OpenAiResponses]
         );
     }
 
