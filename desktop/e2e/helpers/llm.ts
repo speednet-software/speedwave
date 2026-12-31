@@ -91,18 +91,8 @@ export async function configureOpenRouter(apiKey: string): Promise<void> {
   }
   await typeInto('llm-config-api-key', apiKey);
   await (await $('[data-testid="llm-config-test"]')).click();
-  const success = await $('[data-testid="llm-config-test-ok"]');
-  const failure = await $('[data-testid="llm-config-test-error"]');
-  await browser.waitUntil(
-    async () => (await success.isExisting()) || (await failure.isExisting()),
-    {
-      timeout: 60_000,
-      timeoutMsg: 'OpenRouter connection test never settled',
-    }
-  );
-  if (await failure.isExisting()) {
-    throw new Error(`OpenRouter connection test failed: ${await failure.getText()}`);
-  }
+  const failure = await waitForConnectionTestOutcome('OpenRouter');
+  if (failure) throw new Error(`OpenRouter connection test failed: ${failure}`);
   await saveConfigurationForm();
   await makeDefaultPair(OPENROUTER_NAME);
 }
@@ -204,11 +194,18 @@ async function clickUntil(
 }
 
 export async function waitForLocalConnectionTestOutcome(timeout = 60_000): Promise<string | null> {
+  return waitForConnectionTestOutcome('local', timeout);
+}
+
+async function waitForConnectionTestOutcome(
+  what: string,
+  timeout = 60_000
+): Promise<string | null> {
   const success = '[data-testid="llm-config-test-ok"]';
   const failure = '[data-testid="llm-config-test-error"]';
   await browser.waitUntil(
     async () => (await $(success).isExisting()) || (await $(failure).isExisting()),
-    { timeout, timeoutMsg: 'local connection test never settled' }
+    { timeout, timeoutMsg: `${what} connection test never settled` }
   );
   const error = await $(failure);
   return (await error.isExisting()) ? await error.getText() : null;

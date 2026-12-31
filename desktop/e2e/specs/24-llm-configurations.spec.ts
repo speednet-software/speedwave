@@ -34,6 +34,13 @@ async function tabPair(): Promise<TabPair | null> {
   });
 }
 
+async function defaultConfigurationId(): Promise<string | null> {
+  const pair = await invokeOr<{ configuration_id: string } | null>(null, 'get_default_llm_pair', {
+    project: await defaultProjectSlug(),
+  });
+  return pair?.configuration_id ?? null;
+}
+
 async function openRouterWithModel(): Promise<StoredConfiguration & { model: string }> {
   const configuration = await configurationOfKind('open_router');
   const model = configuration?.model ?? null;
@@ -106,9 +113,11 @@ describe('LLM configurations', function () {
     expect(await $('[data-testid="composer-harness-badge"]').isExisting()).toBe(false);
   });
 
-  it('moves the tab to a model of another configuration picked in the model list', async function () {
+  it('moves the tab to a model of another configuration picked in the model list and leaves the default pair alone', async function () {
     this.timeout(2 * RESTART_WAIT_MS + 60_000);
     const openRouter = await openRouterWithModel();
+    const local = await configurationOfKind('local');
+    expect(await defaultConfigurationId()).toBe(local?.id);
     const mark = await chatSpawn(await activeTabId());
 
     await pickComposerPair(openRouter.id, openRouter.model);
@@ -126,6 +135,7 @@ describe('LLM configurations', function () {
     );
     await waitForReadySession(mark, RESTART_WAIT_MS);
     expect((await tabPair())?.model).toBe(openRouter.model);
+    expect(await defaultConfigurationId()).toBe(local?.id);
     await browser.waitUntil(
       async () => (await composerConfigurationName()).includes(openRouter.name),
       {
@@ -144,5 +154,6 @@ describe('LLM configurations', function () {
     expect((await lastAssistantText()).toLowerCase()).toContain('ok');
     expect((await tabPair())?.configuration_id).toBe(openRouter.id);
     expect(await composerConfigurationName()).toContain(openRouter.name);
+    expect(await defaultConfigurationId()).toBe((await configurationOfKind('local'))?.id);
   });
 });
