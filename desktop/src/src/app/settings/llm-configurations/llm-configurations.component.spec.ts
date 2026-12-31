@@ -228,6 +228,17 @@ describe('LlmConfigurationsComponent', () => {
     expect(q('llm-action-test', q('llm-config-openai'))).not.toBeNull();
   });
 
+  it('labels a local server that has an address as server ok', async () => {
+    backend.list.configurations = [
+      view({ id: 'local', kind: 'local', name: 'Local server', status: 'server_configured' }),
+    ];
+    await render();
+
+    expect(
+      q('llm-config-local').querySelector('[data-testid="llm-config-status"]')?.textContent
+    ).toBe('server ok');
+  });
+
   it('shows sign in for a subscription that is not signed in and opens the sign-in terminal', async () => {
     backend.list.configurations[0] = view({ status: 'not_signed_in' });
     await render();

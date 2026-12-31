@@ -62,13 +62,13 @@ const STATUS_TEXT: Record<ConfigurationStatus, { text: string; good: boolean }> 
   not_signed_in: { text: 'not signed in', good: false },
   key_ok: { text: 'key ok', good: true },
   key_missing: { text: 'key missing', good: false },
-  server_configured: { text: 'server configured', good: true },
+  server_configured: { text: 'server ok', good: true },
   server_missing: { text: 'no address', good: false },
 };
 
 const NO_MODEL_LABEL = 'account default';
 
-/** Project tab that lists the LLM configurations and the default pair for new chats. */
+/** LLM configurations and the default pair of a project. */
 @Component({
   selector: 'app-llm-configurations',
   imports: [AuthTerminalComponent, LlmConfigurationFormComponent],
