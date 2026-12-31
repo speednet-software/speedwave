@@ -140,6 +140,15 @@ Two optional keys, both added to the generated schema and fixtures and both left
 2. **`step_field` in the `report` of `op.prepared`.** When a field of the page decided the `user_step` (a password, one-time code or payment card field, the target's own or one of its form), the report carries the field's label, at most 512 characters, after the extension's secret filter. This is the one piece of page text the report carries; Desktop puts it between untrusted-content markers in the `USER_STEP` message to the agent (`crates/browser-policy/src/decide.rs::field_step_denial`) and records nothing of it in the journal. The sentence "It carries no element name, no page text" of point 2 of the amendment of 2026-12-18 ("page actions at the act level") no longer holds for this key.
 3. **Older Desktop.** Both keys go only to a Desktop that announced `act.screenshots`, through the downgrade rule of the amendment of 2026-12-23, point 5 (`browser-extension/src/sw/link.ts::stageTwoBody`): for any other Desktop the extension drops them, and that Desktop words the user step as before.
 
+## Amendment (2026-12-31): shared primitives in `speedwave-secure-channel`
+
+The cryptographic primitives and the envelope elements that `speedwave-browser-protocol` defined moved to the leaf crate `crates/secure-channel` (`speedwave-secure-channel`), which the remote client protocol of [ADR-148](ADR-148-remote-protocol.md) uses as well.
+
+1. **What moved.** `Bytes` and its aliases, `InvalidValue`, `push_lp`, the macros `wire_enum!` and `checked_string!`, `EcdhKeyPair`, `SharedSecret`, `PairingKey`, `DirectionKey`, `sha256`, `hmac_sha256`, `hkdf_sha256`, `proofs_match`, `commitment`, `verify_commitment` and `VersionRange` with `negotiate`.
+2. **What stays here.** The domain labels, the pairing and authentication transcripts, `Envelope`, `FrameSender`, `FrameReceiver`, the frame types, error codes and limits. The names in the `pub use` list of `crates/browser-protocol/src/lib.rs` are unchanged; the moved items are re-exported from `speedwave-secure-channel`.
+3. **Output unchanged.** The schema and every fixture of this crate stay byte for byte as they were. The existing drift tests and the `browser-extension` lane check it, and that lane also runs when `crates/secure-channel` changes.
+4. **Decisions unchanged.** Points 1 to 8 and the other amendments stand as written.
+
 [^1]: Chrome Web Store rollback: "A rollback requires a new version number under which the previous version of your extension will be re-published": https://developer.chrome.com/docs/webstore/rollback
 
 [^2]: RFC 8259, section 4: names within an object SHOULD be unique, and implementations differ when they are not: https://www.rfc-editor.org/rfc/rfc8259#section-4
