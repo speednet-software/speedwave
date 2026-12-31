@@ -86,6 +86,8 @@ pub(crate) struct HarnessInteractive {
 pub(crate) enum WireFormat {
     #[serde(rename = "anthropic-messages")]
     AnthropicMessages,
+    #[serde(rename = "openai-responses")]
+    OpenAiResponses,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]

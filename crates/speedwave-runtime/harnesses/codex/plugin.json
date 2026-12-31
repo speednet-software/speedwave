@@ -1,0 +1,58 @@
+{
+  "kind": "harness",
+  "slug": "codex",
+  "name": "Codex",
+  "version_pin": "0.180.0",
+  "image": {
+    "context_dir": "containers",
+    "containerfile": "containers/Containerfile.codex",
+    "version_arg": "CODEX_VERSION",
+    "hash_inputs": [
+      "containers/Containerfile.codex",
+      "containers/entrypoint.sh",
+      "containers/osc52-copy.sh",
+      "containers/git-transport.sh",
+      "containers/git-credential-speedwave.sh",
+      "containers/speedwave-secret-env.sh",
+      "containers/speedwave-exec.sh",
+      "containers/codex-adapter",
+      "crates/codex-adapter",
+      "crates/harness-protocol",
+      "crates/speedwave-runtime/harnesses/codex/container"
+    ]
+  },
+  "adapter": {
+    "command": ["/usr/local/bin/speedwave-codex-adapter"]
+  },
+  "container": {
+    "prepare": "/usr/local/lib/speedwave-harness/prepare.sh",
+    "setup": "/usr/local/lib/speedwave-harness/setup.sh"
+  },
+  "interactive": {
+    "command": [
+      "/usr/local/bin/codex",
+      "--no-daemon",
+      "--sandbox",
+      "danger-full-access",
+      "--ask-for-approval",
+      "never"
+    ]
+  },
+  "wire_formats": ["openai-responses"],
+  "model_access": ["producer_subscription", "api_key"],
+  "capabilities": {
+    "control_channel": false,
+    "plan_limits": false
+  },
+  "config_dir": ".codex",
+  "credentials": {
+    "login_proof": ".codex/auth.json",
+    "logout_files": [".codex/auth.json"]
+  },
+  "login": {
+    "command": ["/usr/local/bin/codex", "login"]
+  },
+  "auth_probe": {
+    "command": ["/usr/local/bin/codex", "login", "status"]
+  }
+}

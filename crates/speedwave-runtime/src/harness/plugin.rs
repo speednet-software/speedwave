@@ -1,5 +1,7 @@
 use super::claude_code_rules;
 
+use super::codex_rules;
+
 use super::manifest::{parse_harness_manifest, HarnessManifest};
 
 use super::trust;
@@ -7,6 +9,8 @@ use super::trust;
 use std::sync::LazyLock;
 
 const CLAUDE_CODE_MANIFEST: &str = include_str!("../../harnesses/claude-code/plugin.json");
+
+const CODEX_MANIFEST: &str = include_str!("../../harnesses/codex/plugin.json");
 
 /// A harness plugin as Speedwave runs it: the manifest plus the name of the image Speedwave built for it.
 #[derive(Debug)]
@@ -31,6 +35,17 @@ static CLAUDE_CODE: LazyLock<HarnessPlugin> =
         ),
         Err(e) => panic!("the bundled Claude Code plugin manifest is invalid: {e:#}"),
     });
+
+static CODEX: LazyLock<HarnessPlugin> =
+    LazyLock::new(|| match parse_harness_manifest(CODEX_MANIFEST) {
+        Ok(manifest) => {
+            HarnessPlugin::new(manifest, crate::build::IMAGE_CODEX, codex_rules::rules())
+        }
+        Err(e) => panic!("the bundled Codex plugin manifest is invalid: {e:#}"),
+    });
+
+static REGISTERED: LazyLock<[&'static HarnessPlugin; 2]> =
+    LazyLock::new(|| [claude_code(), codex()]);
 
 impl HarnessPlugin {
     fn new(
@@ -82,6 +97,16 @@ pub fn claude_code_version() -> &'static str {
 /// The Claude Code plugin that ships with Speedwave.
 pub fn claude_code() -> &'static HarnessPlugin {
     &CLAUDE_CODE
+}
+
+/// The Codex plugin that ships with Speedwave.
+pub fn codex() -> &'static HarnessPlugin {
+    &CODEX
+}
+
+/// Every harness plugin that ships with Speedwave, Claude Code first.
+pub fn registered_plugins() -> &'static [&'static HarnessPlugin] {
+    REGISTERED.as_slice()
 }
 
 #[cfg(test)]
@@ -136,6 +161,41 @@ mod tests {
         assert_eq!(
             def.build_args,
             [(image.version_arg.as_str(), claude_code_version())]
+        );
+    }
+
+    #[test]
+    fn the_bundled_codex_plugin_passes_validation_and_holds_the_subscription_route() {
+        let manifest = parse_harness_manifest(CODEX_MANIFEST).unwrap();
+
+        assert_eq!(manifest.slug, "codex");
+        assert_eq!(&manifest, codex().manifest());
+        assert!(codex().grants_subscription_route());
+    }
+
+    #[test]
+    fn a_plugin_declaring_the_codex_slug_with_another_image_gets_no_subscription_route() {
+        let impostor = test_support::plugin(codex().manifest().clone(), "speedwave-harness-codex");
+
+        assert_eq!(impostor.manifest().slug, "codex");
+        assert!(!impostor.grants_subscription_route());
+    }
+
+    #[test]
+    fn the_registry_holds_both_bundled_plugins_with_distinct_slugs_and_images() {
+        let slugs: Vec<&str> = registered_plugins()
+            .iter()
+            .map(|plugin| plugin.manifest().slug.as_str())
+            .collect();
+        let images: Vec<&str> = registered_plugins()
+            .iter()
+            .map(|plugin| plugin.image_name())
+            .collect();
+
+        assert_eq!(slugs, ["claude-code", "codex"]);
+        assert_eq!(
+            images,
+            [crate::build::IMAGE_CLAUDE, crate::build::IMAGE_CODEX]
         );
     }
 }

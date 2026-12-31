@@ -1,6 +1,7 @@
 mod auth;
 mod claude_code_history;
 mod claude_code_rules;
+mod codex_rules;
 mod interactive;
 mod manifest;
 mod plugin;
@@ -14,7 +15,7 @@ pub use claude_code_history::{
 pub use interactive::Interactive;
 pub(crate) use manifest::WireFormat;
 pub use manifest::{HarnessCapabilities, HarnessManifest};
-pub use plugin::{claude_code, claude_code_version, HarnessPlugin};
+pub use plugin::{claude_code, claude_code_version, codex, registered_plugins, HarnessPlugin};
 
 #[cfg(test)]
 pub(crate) use plugin::test_support;

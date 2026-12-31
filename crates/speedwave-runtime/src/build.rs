@@ -16,6 +16,7 @@ pub struct ImageDef {
 const MCP_IMAGE_PREFIX: &str = "speedwave-mcp-";
 
 pub(crate) const IMAGE_CLAUDE: &str = "speedwave-claude";
+pub(crate) const IMAGE_CODEX: &str = "speedwave-codex";
 pub(crate) const IMAGE_PROXY: &str = "proxy";
 pub(crate) const IMAGE_MCP_HUB: &str = "speedwave-mcp-hub";
 pub(crate) const IMAGE_MCP_SLACK: &str = "speedwave-mcp-slack";
