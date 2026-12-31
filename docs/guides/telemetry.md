@@ -30,6 +30,7 @@ Some console settings stop a session from starting or working. When Claude Code 
 - A setting that disables bypass-permissions mode. Speedwave starts Claude Code with `--dangerously-skip-permissions`.
 - A list of allowed models that does not contain the chosen model.
 - A failed fetch of the console settings at start.
+- An `env` that sets `ANTHROPIC_CUSTOM_HEADERS`. It replaces the header with which Speedwave's proxy recognises the session, and the proxy then refuses every request with 401.
 - A list of MCP servers that leaves out or denies Speedwave's hub: `allowedMcpServers` without an entry for `speedwave-hub`, or `deniedMcpServers` with one. Every integration reaches Claude Code through this one server, so the session starts without any integration. An allowlist with `serverUrl` entries has to match the hub by URL; its name is not enough there ([Claude Code documentation](https://code.claude.com/docs/en/managed-mcp)).
 
 If the console sets `ANTHROPIC_BASE_URL` or `HTTPS_PROXY`, the conversation can go around Speedwave's proxy. The console can also turn on sending the content of the conversation to the telemetry collector. Speedwave does not block either of these yet.

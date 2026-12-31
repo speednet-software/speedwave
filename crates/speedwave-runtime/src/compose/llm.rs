@@ -99,13 +99,6 @@ fn configured_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
     Ok(route)
 }
 
-fn custom_headers_skip_proxy(llm: &LlmConfig) -> bool {
-    llm.proxy_enabled.unwrap_or(true)
-        && llm
-            .active_provider()
-            .is_some_and(|entry| entry.kind == LlmProviderKind::Local && entry.has_custom_headers)
-}
-
 pub(super) fn claude_llm_env_in(
     data_dir: &Path,
     llm: &LlmConfig,
@@ -129,6 +122,13 @@ pub(super) fn claude_llm_plain_env(
         LlmRoute::Proxy => proxy_llm_env(llm).map(|env| env.plain),
         LlmRoute::Direct => legacy_plain_env(llm),
     }
+}
+
+fn custom_headers_skip_proxy(llm: &LlmConfig) -> bool {
+    llm.proxy_enabled.unwrap_or(true)
+        && llm
+            .active_provider()
+            .is_some_and(|entry| entry.kind == LlmProviderKind::Local && entry.has_custom_headers)
 }
 
 fn no_provider_llm_env() -> ClaudeLlmEnv {

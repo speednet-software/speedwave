@@ -1,7 +1,10 @@
 //! Security validation framework over rendered compose YAML + host filesystem.
 //! Gate that blocks `compose_up` on any hardening/token/volume violation.
 
-use crate::claude_managed::{file_sets_proxy_address, proxy_address, ProxyAddress};
+use crate::claude_managed::{
+    file_sets_proxy_address, managed_settings_path, managed_settings_target, proxy_address,
+    ProxyAddress,
+};
 use crate::config::ResolvedClaudeConfig;
 use crate::consts;
 use crate::engine_path::{str_to_engine_path, to_engine_path, vm_path_join};
@@ -455,9 +458,7 @@ pub enum SecurityRule {
     ))]
     SecretSlotMount,
 
-    /// The native managed-settings.json mount on claude is :ro from the per-project managed dir
-    /// at the exact `/etc/claude-code/` target, and claude gets the proxy address from it or
-    /// from its environment.
+    /// Checks the managed settings mount and the proxy address of claude.
     #[strum(to_string = "MANAGED_SETTINGS_MOUNT")]
     #[strum(props(
         description = "claude managed-settings.json mount is :ro from the managed dir at the exact path, and claude gets the proxy address from it or from its environment"
@@ -1505,7 +1506,7 @@ impl SecurityCheck {
             .cloned()
             .unwrap_or_default();
         let target = managed_settings_target();
-        let expected_source = match to_engine_path(&crate::claude_managed::managed_settings_path(
+        let expected_source = match to_engine_path(&managed_settings_path(
             data_dir,
             project,
             expected_paths.proxy_address,
@@ -2001,7 +2002,7 @@ impl SecurityCheck {
             .cloned()
             .unwrap_or_default();
         let expected = expected_paths.project_engine_path();
-        let managed_target = format!("/etc/claude-code/{}", crate::consts::MANAGED_SETTINGS_FILE);
+        let managed_target = managed_settings_target();
         let claude_home_suffix = format!("/{}/{project}", crate::consts::CLAUDE_HOME_SUBDIR);
         let usage_suffix = format!("/usage/{project}/proxy");
         let fixed_targets: [(&str, &str, &str); 3] = [
@@ -2817,10 +2818,6 @@ fn mounts_managed_settings(claude: &serde_yaml_ng::Value) -> bool {
                 .filter_map(|volume| volume.as_str())
                 .any(|volume| extract_volume_for_target(volume, &target).is_some())
         })
-}
-
-fn managed_settings_target() -> String {
-    format!("/etc/claude-code/{}", consts::MANAGED_SETTINGS_FILE)
 }
 
 /// Helper: extract services as Vec<(name, &Value)> from a compose YAML doc

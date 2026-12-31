@@ -16,14 +16,17 @@ pub(crate) struct ManagedSettings {
     env: HashMap<String, String>,
 }
 
-pub(crate) fn proxy_address(resolved: &ResolvedClaudeConfig) -> ProxyAddress {
-    match llm_route(&resolved.llm) {
-        Ok(LlmRoute::Direct) => ProxyAddress::NotUsed,
-        Ok(LlmRoute::Proxy) if accepts_organization_settings(resolved) => {
-            ProxyAddress::ManagedSettings
-        }
-        Ok(LlmRoute::Proxy | LlmRoute::NoProvider) | Err(_) => ProxyAddress::Environment,
+pub(crate) fn write_managed_settings(
+    data_dir: &Path,
+    project: &str,
+    resolved: &ResolvedClaudeConfig,
+) -> anyhow::Result<()> {
+    if let Some(settings) = managed_settings(data_dir, project, resolved) {
+        create_owner_only_dir_chain(&claude_managed_dir(data_dir, project))?;
+        let content = serde_json::to_string_pretty(&serde_json::json!({ "env": settings.env }))?;
+        speedwave_fs::write_restricted_file_atomic_if_changed(&settings.host_path, &content)?;
     }
+    Ok(())
 }
 
 pub(crate) fn managed_settings(
@@ -48,6 +51,14 @@ pub(crate) fn managed_settings(
     })
 }
 
+pub(crate) fn file_sets_proxy_address(data_dir: &Path, project: &str) -> bool {
+    let path = managed_settings_path(data_dir, project, ProxyAddress::ManagedSettings);
+    std::fs::read(path)
+        .ok()
+        .and_then(|content| serde_json::from_slice::<serde_json::Value>(&content).ok())
+        .is_some_and(|settings| settings["env"][ANTHROPIC_BASE_URL_ENV] == PROXY_BASE_URL)
+}
+
 pub(crate) fn managed_settings_path(
     data_dir: &Path,
     project: &str,
@@ -60,44 +71,18 @@ pub(crate) fn managed_settings_path(
     claude_managed_dir(data_dir, project).join(file)
 }
 
-pub(crate) fn write_managed_settings(
-    data_dir: &Path,
-    project: &str,
-    resolved: &ResolvedClaudeConfig,
-) -> anyhow::Result<()> {
-    if let Some(settings) = managed_settings(data_dir, project, resolved) {
-        create_owner_only_dir_chain(&claude_managed_dir(data_dir, project))?;
-        let content = serde_json::to_string_pretty(&serde_json::json!({ "env": settings.env }))?;
-        speedwave_fs::write_restricted_file_atomic_if_changed(&settings.host_path, &content)?;
+pub(crate) fn managed_settings_target() -> String {
+    format!("/etc/claude-code/{MANAGED_SETTINGS_FILE}")
+}
+
+pub(crate) fn proxy_address(resolved: &ResolvedClaudeConfig) -> ProxyAddress {
+    match llm_route(&resolved.llm) {
+        Ok(LlmRoute::Direct) => ProxyAddress::NotUsed,
+        Ok(LlmRoute::Proxy) if accepts_organization_settings(resolved) => {
+            ProxyAddress::ManagedSettings
+        }
+        Ok(LlmRoute::Proxy | LlmRoute::NoProvider) | Err(_) => ProxyAddress::Environment,
     }
-    Ok(())
-}
-
-pub(crate) fn file_sets_proxy_address(data_dir: &Path, project: &str) -> bool {
-    let path = managed_settings_path(data_dir, project, ProxyAddress::ManagedSettings);
-    std::fs::read(path)
-        .ok()
-        .and_then(|content| serde_json::from_slice::<serde_json::Value>(&content).ok())
-        .is_some_and(|settings| settings["env"][ANTHROPIC_BASE_URL_ENV] == PROXY_BASE_URL)
-}
-
-fn accepts_organization_settings(resolved: &ResolvedClaudeConfig) -> bool {
-    let anthropic_login = resolved
-        .llm
-        .active_provider()
-        .is_some_and(|provider| provider.kind == LlmProviderKind::AnthropicOauth);
-    anthropic_login
-        && !resolved.telemetry.any_locked
-        && !crate::pii_policy::resolved_protection_active(
-            resolved.pii_ner_enabled,
-            &resolved.pii_policy,
-        )
-}
-
-fn claude_managed_dir(data_dir: &Path, project: &str) -> PathBuf {
-    data_dir
-        .join(crate::consts::CLAUDE_MANAGED_SUBDIR)
-        .join(project)
 }
 
 fn create_owner_only_dir_chain(dir: &Path) -> anyhow::Result<()> {
@@ -122,6 +107,25 @@ fn create_owner_only_dir_chain(dir: &Path) -> anyhow::Result<()> {
     }
     speedwave_fs::set_owner_only_dir(dir)
         .map_err(|e| anyhow::anyhow!("failed to restrict permissions on {}: {e}", dir.display()))
+}
+
+fn claude_managed_dir(data_dir: &Path, project: &str) -> PathBuf {
+    data_dir
+        .join(crate::consts::CLAUDE_MANAGED_SUBDIR)
+        .join(project)
+}
+
+fn accepts_organization_settings(resolved: &ResolvedClaudeConfig) -> bool {
+    let anthropic_login = resolved
+        .llm
+        .active_provider()
+        .is_some_and(|provider| provider.kind == LlmProviderKind::AnthropicOauth);
+    anthropic_login
+        && !resolved.telemetry.any_locked
+        && !crate::pii_policy::resolved_protection_active(
+            resolved.pii_ner_enabled,
+            &resolved.pii_policy,
+        )
 }
 
 #[cfg(test)]
