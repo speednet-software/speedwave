@@ -10,7 +10,7 @@ use serde::Serialize;
 pub struct Pair {
     /// Slug of the harness plugin.
     pub harness: String,
-    /// The model, or none for the account default.
+    /// The model.
     pub model: Option<String>,
     /// Id of the configuration the harness runs on.
     pub configuration_id: String,
@@ -19,7 +19,7 @@ pub struct Pair {
 }
 
 impl Pair {
-    /// The pair as the project stores its default.
+    /// The pair without its name.
     pub fn to_default(&self) -> DefaultPair {
         DefaultPair {
             harness: self.harness.clone(),
@@ -29,10 +29,10 @@ impl Pair {
     }
 }
 
-/// One model of a harness and the configuration that serves it.
+/// One model of a harness.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ModelChoice {
-    /// The model, or none for the account default.
+    /// The model.
     pub model: Option<String>,
     /// Id of the configuration the model runs on.
     pub configuration_id: String,
@@ -40,25 +40,25 @@ pub struct ModelChoice {
     pub configuration_name: String,
     /// The saved model an account default starts.
     pub saved_model: Option<String>,
-    /// Why a session cannot start on it now, none when it can.
+    /// Why no session can start on it.
     pub unavailable: Option<ModelUnavailable>,
 }
 
-/// Why a session cannot start on a model now.
+/// Why no session can start on a model.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ModelUnavailable {
     /// The sentence the person reads.
     pub reason: String,
-    /// True when an organization policy sets the pair of the project.
+    /// An organization policy is the reason.
     pub by_policy: bool,
 }
 
-/// Why a harness cannot be picked and what would make it pickable.
+/// Why a harness cannot be picked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Unavailable {
-    /// The reason, as a sentence.
+    /// The reason.
     pub reason: String,
-    /// The kinds of configuration that would let the harness run.
+    /// The kinds the harness accepts.
     pub accepts: Vec<Kind>,
 }
 
@@ -69,11 +69,11 @@ pub struct HarnessChoice {
     pub slug: String,
     /// The name the person sees.
     pub name: String,
-    /// The harness is behind the experimental flag.
+    /// The harness is experimental.
     pub experimental: bool,
-    /// What the harness can start, empty when it is unavailable.
+    /// The models of the harness.
     pub models: Vec<ModelChoice>,
-    /// Set when no configuration of the project works with the harness.
+    /// Why the harness cannot be picked.
     pub unavailable: Option<Unavailable>,
 }
 
@@ -159,7 +159,7 @@ impl Pair {
 }
 
 impl ResolveError {
-    /// The error with the experimental flag named as the reason when it hides the harness.
+    /// The error that names the experimental flag.
     pub fn naming_the_flag(self, all: &[HarnessDescription], experimental: bool) -> Self {
         match self {
             Self::HarnessUnavailable(harness)
@@ -173,13 +173,13 @@ impl ResolveError {
 }
 
 impl DefaultPair {
-    /// The model a session of this pair names explicitly on `kind`; the environment carries a routed one.
+    /// The model to pass on the command line.
     pub fn model_to_pass(&self, kind: Kind) -> Option<&str> {
         self.model.as_deref().filter(|_| kind.is_anthropic())
     }
 }
 
-/// Every pair a project can start, for the enabled harnesses.
+/// Every pair a project can start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pairs {
     harnesses: Vec<String>,
@@ -227,12 +227,12 @@ impl Pairs {
         }
     }
 
-    /// The pairs, grouped by harness and configuration in the order they were given.
+    /// All pairs.
     pub fn all(&self) -> &[Pair] {
         &self.pairs
     }
 
-    /// Whether a conversation can run on `pair`, listed or not.
+    /// Whether a conversation can run on `pair`.
     pub fn can_run(&self, pair: &DefaultPair) -> bool {
         let any_model = DefaultPair {
             model: None,
@@ -258,7 +258,7 @@ impl Pairs {
         })
     }
 
-    /// The enabled harnesses with their models, or with the reason they cannot run.
+    /// The harnesses with their models.
     pub fn choices(
         &self,
         enabled: &EnabledHarnesses<'_>,

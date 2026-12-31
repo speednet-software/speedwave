@@ -288,7 +288,7 @@ describe('ComposerComponent', () => {
     });
   });
 
-  describe('draft held for a resume (SPEED-1045)', () => {
+  describe('draft held for a resume', () => {
     async function attachImage(): Promise<void> {
       await component
         .attachmentDraft()
@@ -1202,7 +1202,7 @@ describe('ComposerComponent', () => {
     });
   });
 
-  describe('non-image attachments (SPEED-801)', () => {
+  describe('non-image attachments', () => {
     let uploads: FileAttachmentStub;
 
     function flush(): Promise<void> {
@@ -1414,7 +1414,7 @@ describe('ComposerComponent', () => {
     });
   });
 
-  describe('attach menu (SPEED-74)', () => {
+  describe('attach menu', () => {
     type PickItem = 'composer-attach-files' | 'composer-attach-images';
 
     let uploads: FileAttachmentStub;
@@ -1630,7 +1630,7 @@ describe('ComposerComponent', () => {
     });
   });
 
-  describe('attachmentDraft binding (SPEED-785)', () => {
+  describe('attachmentDraft binding', () => {
     function stripItems(): NodeListOf<HTMLLIElement> {
       return rootEl.querySelectorAll<HTMLLIElement>('[data-testid="composer-attachment-strip"] li');
     }

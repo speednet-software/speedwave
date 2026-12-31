@@ -80,7 +80,7 @@ pub struct SessionLog {
 pub struct SessionRequest {
     /// Name of the Speedwave project.
     pub project: String,
-    /// The harness, model and configuration the session starts from.
+    /// The pair the session starts on.
     pub selection: Option<ConversationPair>,
     /// Conversation to resume.
     pub resume: Option<Resume>,
@@ -560,7 +560,7 @@ impl HarnessSession {
         self.shared().provider_kind()
     }
 
-    /// The pair the session runs on, when the project had one to start it on.
+    /// The pair the session runs on.
     pub fn conversation(&self) -> Option<ConversationPair> {
         self.shared().conversation()
     }
@@ -660,7 +660,7 @@ impl HarnessSession {
         parse_session_info(&self.query(ControlQuery::Initialize)?)
     }
 
-    /// Switches the model of the session, `context_tokens` being its context window when known.
+    /// Switches the model of the session.
     pub fn switch_model(
         &self,
         model: &str,

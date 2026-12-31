@@ -5,12 +5,12 @@ use crate::validation::ValidationError;
 pub enum Credential {
     /// An API key.
     Key,
-    /// Custom headers, one per line.
+    /// Custom headers.
     Headers,
 }
 
 impl Credential {
-    /// The words a message names the credential with.
+    /// The name of the credential in a message.
     pub fn label(self) -> &'static str {
         match self {
             Self::Key => "key",

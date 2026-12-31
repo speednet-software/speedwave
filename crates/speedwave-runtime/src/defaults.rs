@@ -98,8 +98,7 @@ impl AnthropicPlan {
 /// One model of the static Anthropic catalog.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AnthropicModelInfo {
-    /// Stable API alias (no snapshot date). Never compose-injected for Anthropic (SPEED-541);
-    /// the pin persists via the in-container `settings.json` `model` key (SPEED-539/ADR-088).
+    /// Model id without a snapshot date.
     pub id: &'static str,
     /// Display label shown in the dropdown ("Opus 5", "Sonnet 5", …).
     pub family: &'static str,
@@ -583,7 +582,7 @@ mod tests {
             env.get("CLAUDE_CODE_NO_FLICKER").map(|s| s.as_str()),
             Some("1"),
             "CLAUDE_CODE_NO_FLICKER=1 mitigates PTY backpressure by emitting smaller \
-             ANSI updates via Claude Code's alt-screen renderer. See issue #451."
+             ANSI updates via Claude Code's alt-screen renderer"
         );
     }
 

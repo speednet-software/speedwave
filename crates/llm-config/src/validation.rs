@@ -26,9 +26,9 @@ pub enum ValidationError {
     DuplicateId(String),
     /// Two configurations share a kind.
     DuplicateKind(Kind),
-    /// A name is empty, too long, padded or holds a control character.
+    /// A name is not valid.
     InvalidName(String),
-    /// A model is no word a provider can name a model with.
+    /// A model is not a model id.
     InvalidModel(String),
     /// A local server has no address or no model.
     IncompleteLocalServer,
@@ -72,7 +72,7 @@ impl std::fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
-/// Checks the configurations against the rules in force.
+/// Checks the configurations.
 pub fn validate(configurations: &[Configuration]) -> Result<(), ValidationError> {
     validate_with(configurations, Rules::CURRENT)
 }
@@ -85,7 +85,7 @@ fn validate_with(configurations: &[Configuration], rules: Rules) -> Result<(), V
         .try_for_each(|configuration| check(configuration, rules, &mut ids, &mut kinds))
 }
 
-/// Checks that a configuration the person saves has what its kind needs.
+/// Checks that a configuration has what its kind needs.
 pub fn validate_complete(configuration: &Configuration) -> Result<(), ValidationError> {
     let incomplete = configuration.kind == Kind::LocalServer
         && (configuration.base_url.is_none() || configuration.model.is_none());
@@ -140,7 +140,7 @@ fn check<'a>(
     }
 }
 
-/// Whether `model` is one word a provider can name a model with.
+/// Whether `model` is a model id.
 pub fn is_valid_model(model: &str) -> bool {
     !model.is_empty() && !model.starts_with('-') && model.chars().all(is_model_character)
 }

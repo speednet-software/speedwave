@@ -56,7 +56,7 @@ interface DiscoveryTarget {
   baseUrl: string;
 }
 
-/** The single event this component emits on any selection (Task 16 contract). */
+/** A pick of the model selector. */
 export interface ModelSelection {
   catalogId: string;
   wireId: string;
@@ -470,7 +470,6 @@ export class ModelSelectorComponent {
 
   private lastModelError = '';
 
-  /** Loads what the badge, the list and the effort slider show for the pair of the tab. */
   constructor() {
     effect(() => {
       const id = this.projectId();
@@ -550,7 +549,7 @@ export class ModelSelectorComponent {
     );
   });
 
-  /** Opens the combobox and starts loading its options. */
+  /** Opens the combobox. */
   openCombobox(): void {
     if (this.streaming()) return;
     this.effortOpen.set(false);

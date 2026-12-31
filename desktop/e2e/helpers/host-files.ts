@@ -45,7 +45,6 @@ export function clearModelPinFile(project: string): void {
   fs.writeFileSync(settingsPath, JSON.stringify(raw, null, 2));
 }
 
-/** Reads the project's settings.json `model` key (the model an account default starts), or null. */
 export function readModelPin(project: string): string | null {
   const settingsPath = settingsJsonPath(project);
   if (!fs.existsSync(settingsPath)) return null;

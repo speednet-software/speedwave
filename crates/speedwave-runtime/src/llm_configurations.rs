@@ -21,7 +21,7 @@ pub struct HarnessRef {
     pub name: String,
 }
 
-/// What the person needs to do next with a configuration.
+/// Status of a configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfigurationStatus {
@@ -46,7 +46,7 @@ pub struct ConfigurationView {
     pub id: String,
     /// What the configuration connects to.
     pub kind: Kind,
-    /// Where the kind sits in the menu.
+    /// The menu group.
     pub group: KindGroup,
     /// The name the person sees.
     pub name: String,
@@ -54,24 +54,24 @@ pub struct ConfigurationView {
     pub base_url: Option<String>,
     /// The model the configuration routes.
     pub model: Option<String>,
-    /// Context window of the model, when known.
+    /// Context window of the model.
     pub context_tokens: Option<u32>,
     /// A key is stored.
     pub has_api_key: bool,
     /// Custom headers are stored.
     pub has_custom_headers: bool,
-    /// What the person needs to do next.
+    /// Status of the configuration.
     pub status: ConfigurationStatus,
-    /// The enabled harnesses the configuration works with.
+    /// The harnesses it works with.
     pub works_with: Vec<HarnessRef>,
-    /// A harness plugin that can sign in to the configuration is installed.
+    /// A harness can sign in to it.
     pub can_sign_in: bool,
 }
 
-/// The configurations of a project the person may see.
+/// The configurations of a project.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ConfigurationList {
-    /// The configurations, in the order they were added.
+    /// The configurations.
     pub configurations: Vec<ConfigurationView>,
     /// An organization policy hides configurations.
     pub managed_by_policy: bool,
@@ -82,11 +82,11 @@ pub struct ConfigurationList {
 pub struct KindOption {
     /// The kind.
     pub kind: Kind,
-    /// The name a new configuration of the kind starts with.
+    /// The name of the kind.
     pub name: String,
-    /// Where the kind sits in the menu.
+    /// The menu group.
     pub group: KindGroup,
-    /// The enabled harnesses the kind works with.
+    /// The harnesses it works with.
     pub works_with: Vec<HarnessRef>,
     /// The kind can be added now.
     pub enabled: bool,
@@ -104,7 +104,7 @@ pub enum CredentialChange {
     Replace(String),
 }
 
-/// What a new configuration is made of.
+/// A new configuration.
 pub struct NewConfiguration {
     /// What the configuration connects to.
     pub kind: Kind,
@@ -114,7 +114,7 @@ pub struct NewConfiguration {
     pub base_url: Option<String>,
     /// The model the configuration routes.
     pub model: Option<String>,
-    /// Context window of the model, when known.
+    /// Context window of the model.
     pub context_tokens: Option<u32>,
     /// The key to store.
     pub api_key: Option<String>,
@@ -145,11 +145,11 @@ pub enum ConfigurationError {
     ManagedByPolicy,
     /// No enabled harness accepts the kind.
     KindNotOffered(Kind),
-    /// The project has no such configuration the person may see.
+    /// The project has no such configuration.
     Unknown(String),
-    /// A value or the whole section breaks a rule.
+    /// A value breaks a rule.
     Invalid(String),
-    /// No installed harness plugin signs in to or out of the configuration.
+    /// No harness signs in to the kind.
     NoHarnessPlugin(Kind),
     /// The settings or the secret store cannot be read or written.
     Storage(String),
@@ -208,7 +208,7 @@ pub fn offered_kinds(project: &str) -> Result<Vec<KindOption>, ConfigurationErro
     Scope::load(crate::consts::data_dir(), project)?.kinds()
 }
 
-/// Adds a configuration and stores its key and headers.
+/// Adds a configuration.
 pub fn add_configuration(
     project: &str,
     new: NewConfiguration,
@@ -216,7 +216,7 @@ pub fn add_configuration(
     Scope::load(crate::consts::data_dir(), project)?.add(new)
 }
 
-/// Changes a configuration and its stored key and headers.
+/// Changes a configuration.
 pub fn edit_configuration(
     project: &str,
     id: &str,
@@ -225,12 +225,12 @@ pub fn edit_configuration(
     Scope::load(crate::consts::data_dir(), project)?.edit(id, edit)
 }
 
-/// Removes a configuration with its key and headers.
+/// Removes a configuration.
 pub fn remove_configuration(project: &str, id: &str) -> Result<(), ConfigurationError> {
     Scope::load(crate::consts::data_dir(), project)?.remove(id)
 }
 
-/// Removes the credentials a subscription configuration holds in the project.
+/// Signs out of a subscription.
 pub fn sign_out_of_configuration(project: &str, id: &str) -> Result<(), ConfigurationError> {
     Scope::load(crate::consts::data_dir(), project)?.sign_out(id)
 }

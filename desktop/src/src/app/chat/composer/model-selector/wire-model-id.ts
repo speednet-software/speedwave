@@ -1,8 +1,7 @@
 import type { ConfigurationKind } from '../../../models/llm-configuration';
 
 /**
- * Mirrors Rust `model_id::wire_model_id` (Task 8): anthropic kinds pass the
- * catalog id through; proxy-routed kinds get `<entryId>/` prefixed exactly once.
+ * Wire id of a catalog model id.
  * @param kind - Configuration kind deciding passthrough vs. prefix.
  * @param entryId - Provider entry id used as the wire route prefix.
  * @param catalogId - Provider-native model id, possibly already wire-shaped.

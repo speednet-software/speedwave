@@ -23,20 +23,20 @@ const ROUTED_MODEL_ENV: &str = "ANTHROPIC_CUSTOM_MODEL_OPTION";
 pub enum SelectionError {
     /// The request names no single pair.
     Resolve(ResolveError),
-    /// The pair is not one the project can start.
+    /// The project cannot start the pair.
     NotAvailable,
-    /// The request needs a default pair and the project has none.
+    /// The project has no default pair.
     NoDefault,
-    /// The harness is known and cannot start a session.
+    /// The harness cannot start a session.
     HarnessCannotStart(String),
-    /// The running project cannot serve a session on the configuration.
+    /// The project cannot serve the configuration.
     NotServed {
         /// Id of the configuration asked for.
         configuration: String,
         /// Why the project cannot serve it.
         reason: String,
     },
-    /// An organization policy sets the pair of the project and the pair departs from it.
+    /// An organization policy sets another pair.
     PinnedByPolicy(PinDeparture),
     /// The settings cannot be read or written.
     Settings(String),
@@ -60,7 +60,7 @@ impl std::fmt::Display for SelectionError {
 
 impl std::error::Error for SelectionError {}
 
-/// The harness plugin and the flags of an interactive session.
+/// An interactive session to start.
 pub struct InteractiveLaunch {
     /// The harness plugin.
     pub plugin: &'static HarnessPlugin,
@@ -87,7 +87,7 @@ impl InteractiveLaunch {
         }
     }
 
-    /// True when the configuration of the session needs no harness login, or the harness is signed in.
+    /// Whether the sign-in of the session is in order.
     pub fn check_signed_in(&self, runtime: &LockedRuntime, project: &str) -> anyhow::Result<bool> {
         crate::harness::check_signed_in(
             self.plugin,
@@ -126,7 +126,7 @@ fn available_pairs_in(data_dir: &Path, project: &str) -> Result<Pairs, Selection
     Ok(Project::read(data_dir, project)?.pairs())
 }
 
-/// The default pair of the project that can be started.
+/// The default pair of the project.
 pub fn default_pair(project: &str) -> Result<Option<DefaultPair>, SelectionError> {
     default_pair_in(crate::consts::data_dir(), project)
 }
@@ -172,7 +172,7 @@ fn store_default_pair_in(
     Ok(())
 }
 
-/// The model saved in the harness of the project, which an account default starts.
+/// The saved model an account default starts.
 pub fn saved_model(project: &str) -> Option<String> {
     saved_model_in(crate::consts::data_dir(), project).map(|model| resolve_model_alias(&model))
 }
@@ -183,7 +183,7 @@ pub(crate) fn saved_model_in(data_dir: &Path, project: &str) -> Option<String> {
         .filter(|model| crate::harness::claude_code().validate_model(model).is_ok())
 }
 
-/// The harnesses the pickers list, each with its models or the reason it cannot start.
+/// The harnesses the pickers list.
 pub fn harness_choices(project: &str) -> Result<Vec<HarnessChoice>, SelectionError> {
     harness_choices_in(crate::consts::data_dir(), project)
 }
@@ -202,7 +202,7 @@ pub(crate) fn tab_start(
     Project::read(crate::consts::data_dir(), project)?.tab_start(asked)
 }
 
-/// The session a harness and model request starts.
+/// The session a request starts.
 pub fn interactive_launch(
     project: &str,
     harness: Option<&str>,
@@ -220,7 +220,7 @@ fn interactive_launch_in(
     Project::read(data_dir, project)?.interactive_launch(harness, model)
 }
 
-/// The listed pair the default names.
+/// The default pair with its name.
 pub fn default_choice(project: &str) -> Result<Option<Pair>, SelectionError> {
     default_choice_in(crate::consts::data_dir(), project)
 }
@@ -236,7 +236,7 @@ fn default_choice_in(data_dir: &Path, project: &str) -> Result<Option<Pair>, Sel
     }))
 }
 
-/// Makes a harness and a model the default pair.
+/// Stores the pair a harness and a model name.
 pub fn set_default_selection(
     project: &str,
     harness: &str,

@@ -18,7 +18,7 @@ pub struct OpenCard {
     /// Whether a turn was running when the entry was written.
     #[serde(default)]
     pub turn_in_progress: bool,
-    /// Pair the conversation runs on; `None` for a card that follows the default pair of the project.
+    /// Pair the conversation runs on.
     #[serde(default, deserialize_with = "valid_pair")]
     pub pair: Option<ConversationPair>,
 }

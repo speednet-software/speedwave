@@ -1,7 +1,7 @@
 use crate::configuration::{Configuration, DefaultPair};
 use crate::kind::{AccessClass, Kind, WireFormat};
 
-/// What the compatibility rule needs to know about a harness.
+/// What a harness accepts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HarnessDescription {
     /// Slug of the harness plugin.
@@ -12,9 +12,9 @@ pub struct HarnessDescription {
     pub accepted_access: Vec<AccessClass>,
     /// Request formats the plugin accepts.
     pub accepted_wire_formats: Vec<WireFormat>,
-    /// The plugin is the one Speedwave ships and builds the image of.
+    /// Speedwave ships the plugin.
     pub preinstalled_trusted: bool,
-    /// The harness is shown only while the experimental flag is on.
+    /// The harness is experimental.
     pub experimental: bool,
 }
 
@@ -34,14 +34,14 @@ impl HarnessDescription {
     }
 }
 
-/// The harnesses a person can use right now.
+/// The harnesses a person can use.
 #[derive(Clone, Debug)]
 pub struct EnabledHarnesses<'a> {
     harnesses: Vec<&'a HarnessDescription>,
 }
 
 impl<'a> EnabledHarnesses<'a> {
-    /// The harnesses of `all` that are not hidden behind the experimental flag.
+    /// The harnesses of `all` a person can use.
     pub fn of(all: &'a [HarnessDescription], experimental_enabled: bool) -> Self {
         Self {
             harnesses: all
@@ -55,7 +55,7 @@ impl<'a> EnabledHarnesses<'a> {
         &self.harnesses
     }
 
-    /// The pair a new configuration starts on as the first default.
+    /// The first pair of a configuration.
     pub fn first_pair(&self, configuration: &Configuration) -> Option<DefaultPair> {
         self.working_with(configuration.kind)
             .first()
@@ -75,7 +75,7 @@ impl<'a> EnabledHarnesses<'a> {
             .collect()
     }
 
-    /// The kinds some enabled harness accepts, in the order of the menu.
+    /// The kinds an enabled harness accepts.
     pub fn kinds(&self) -> Vec<Kind> {
         Kind::ALL
             .into_iter()

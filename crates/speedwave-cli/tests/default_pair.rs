@@ -1,4 +1,4 @@
-//! `speedwave default` shows, lists and sets the default harness and model pair of a project.
+//! The `speedwave default` command.
 
 #![expect(
     clippy::expect_used,

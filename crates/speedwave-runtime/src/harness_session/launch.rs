@@ -22,7 +22,7 @@ pub(super) struct Provider {
     pub(super) other_entries: Vec<String>,
 }
 
-/// What a start would run on, checked before anything is stopped for it.
+/// A start that passed its checks.
 pub struct CheckedStart {
     conversation: Option<ConversationPair>,
     plugin: &'static HarnessPlugin,
@@ -30,12 +30,12 @@ pub struct CheckedStart {
 }
 
 impl CheckedStart {
-    /// The pair the start runs on, when the project has one.
+    /// The pair the start runs on.
     pub fn conversation(&self) -> Option<&ConversationPair> {
         self.conversation.as_ref()
     }
 
-    /// True when the configuration of the start needs no harness login, or the harness is signed in.
+    /// Whether the sign-in of the start is in order.
     pub fn check_signed_in(
         &self,
         runtime: &LockedRuntime,
@@ -103,7 +103,7 @@ pub(super) struct Plan {
     pub(super) conversation: Option<ConversationPair>,
 }
 
-/// Checks the pair a start of the project asks for.
+/// Checks the pair a start asks for.
 pub fn check_start(
     project: &str,
     asked: Option<&ConversationPair>,

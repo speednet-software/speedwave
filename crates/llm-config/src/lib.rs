@@ -1,4 +1,4 @@
-//! LLM configurations, their kinds, the default pair and the compatibility rule with harnesses.
+//! LLM configurations and their rules.
 
 mod compatibility;
 mod configuration;

@@ -49,7 +49,7 @@ export class ClaudeControlService {
   }
 
   /**
-   * Session-info state of a tab (signal read); `unavailable` until the backend reports one.
+   * Session-info state of a tab.
    * @param tabId - Tab of the chat session.
    */
   sessionInfoState(tabId: string): ClaudeSessionInfoState {

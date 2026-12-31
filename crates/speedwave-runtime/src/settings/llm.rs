@@ -20,7 +20,7 @@ const LLM_SETTINGS_VERSION: u32 = 1;
 const TRANSLATED_LEGACY_FIELDS: [&str; 4] =
     ["schema_version", "proxy_enabled", "providers", "active"];
 
-/// The LLM configurations of a project and the default pair new chats start with.
+/// The LLM settings of a project.
 #[derive(Serialize, Clone, Debug, PartialEq, JsonSchema)]
 pub struct LlmSettings {
     #[serde(default = "current_version")]

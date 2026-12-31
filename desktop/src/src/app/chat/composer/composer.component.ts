@@ -366,7 +366,6 @@ export class ComposerComponent implements AfterViewInit {
 
   readonly returnedText = input('');
 
-  /** Per-tab attachment state (`ChatSessionStore.composerAttachments`, SPEED-785) — never instance-held, so it survives a tab switch. */
   readonly attachmentDraft = input.required<ComposerAttachments>();
 
   readonly submitted = output<{
@@ -658,8 +657,7 @@ export class ComposerComponent implements AfterViewInit {
   }
 
   /**
-   * Picked-files handler for the "+" menu (SPEED-74): attaches like a drop, then returns the caret to the
-   * field without resetting a height the user dragged, as a drop or paste leaves it.
+   * Attaches the files picked in the "+" menu.
    * @param picked - Files the dialog returned and the menu's notices about refused ones.
    */
   onPicked(picked: PickedFiles): void {

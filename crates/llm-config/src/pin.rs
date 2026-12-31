@@ -13,7 +13,7 @@ pub struct PinnedFields {
     pub configuration: bool,
 }
 
-/// The default pair of a project as far as an organization policy sets it.
+/// What an organization policy pins.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PinnedDefault {
     pair: Option<DefaultPair>,
@@ -62,7 +62,7 @@ impl std::fmt::Display for PinDeparture {
 }
 
 impl PinnedDefault {
-    /// The pin of `fields` on `pair`, or none when the policy sets no field.
+    /// The pin of `fields` on `pair`.
     pub fn of(pair: Option<&DefaultPair>, fields: PinnedFields) -> Option<Self> {
         (fields != PinnedFields::default()).then(|| Self {
             pair: pair.cloned(),
@@ -70,7 +70,7 @@ impl PinnedDefault {
         })
     }
 
-    /// The pair of `pairs` a session starts on: the pinned one, or `asked` within the pin.
+    /// The pair a session starts on.
     pub fn pair_to_run(
         &self,
         pairs: &Pairs,
@@ -114,7 +114,7 @@ impl PinnedDefault {
         }
     }
 
-    /// The model a session asked to run `asked` runs.
+    /// The model a session runs.
     pub fn model_to_run<'a>(
         &'a self,
         asked: Option<&'a str>,
@@ -128,7 +128,7 @@ impl PinnedDefault {
         }
     }
 
-    /// Refuses a model that `others`, the configurations beside the one a session runs on, serve.
+    /// Refuses a model one of `others` serves.
     pub fn check_route(&self, asked: &str, others: &[String]) -> Result<(), PinDeparture> {
         let leaves = asked
             .split_once('/')

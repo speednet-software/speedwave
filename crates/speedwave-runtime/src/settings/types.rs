@@ -152,7 +152,7 @@ pub struct ProjectSettings {
 }
 
 impl ProjectSettings {
-    /// The single-provider view of the LLM settings the renderers read.
+    /// The single-provider view of the LLM settings.
     pub fn llm_view(&self) -> Option<LlmConfig> {
         match &self.llm {
             Some(section) => Some(section.to_config()),
@@ -160,7 +160,7 @@ impl ProjectSettings {
         }
     }
 
-    /// Stores `view` as the LLM settings and drops the legacy field.
+    /// Stores `view` as the LLM settings.
     pub fn set_llm_view(&mut self, view: &LlmConfig) {
         self.llm
             .get_or_insert_with(|| LlmSettings::from_config(&LlmConfig::default()))

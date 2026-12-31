@@ -9,10 +9,7 @@ interface DiscoveryRefresh {
   fresh: boolean;
 }
 
-/**
- * Last known good discovery result per project, provider and base URL, held outside the composer's
- * model selector so a failed probe falls back to it instead of an empty list.
- */
+/** Models last discovered for each provider. */
 @Injectable({ providedIn: 'root' })
 export class DiscoveredModelsService {
   private readonly tauri = inject(TauriService);
@@ -20,7 +17,7 @@ export class DiscoveredModelsService {
   private readonly held = signal<ReadonlyMap<string, DiscoveredModel[]>>(new Map());
 
   /**
-   * Models last discovered for a provider (signal read), or `null` when none ever were.
+   * Models last discovered for a provider.
    * @param project - Project the provider is configured in.
    * @param provider - Discovery provider name, `openrouter` or `local`.
    * @param baseUrl - Probed base URL, empty for OpenRouter.
@@ -30,7 +27,7 @@ export class DiscoveredModelsService {
   }
 
   /**
-   * Re-probes the provider with the key stored in the project, keeping the last known models when the probe fails.
+   * Probes a provider.
    * @param project - Project the provider is configured in.
    * @param provider - Discovery provider name, `openrouter` or `local`.
    * @param baseUrl - Base URL to probe, empty for OpenRouter.

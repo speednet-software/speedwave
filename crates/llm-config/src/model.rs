@@ -1,13 +1,12 @@
-/// The alias that asks for the default model of the account.
+/// Alias of the account default.
 pub const DEFAULT_MODEL_ALIAS: &str = "default";
 
-/// Suffix Claude Code appends to a model id to select its 1M context window.
+/// Suffix of a model id with a 1M context window.
 pub const ONE_MILLION_SUFFIX: &str = "[1m]";
 
 const ANTHROPIC_ID_PREFIX: &str = "claude-";
 
-/// A wire model id without its `[1m]` suffixes and without a `-YYYYMMDD` snapshot
-/// date: the identity one picker row and one display label stand for.
+/// A model id without its window suffix and snapshot date.
 pub fn canonical_anthropic_model_id(id: &str) -> &str {
     let mut base = id.trim();
     while let Some(stripped) = base.strip_suffix(ONE_MILLION_SUFFIX) {

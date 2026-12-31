@@ -116,7 +116,7 @@ pub enum AdapterMessage {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         response_ids: Vec<String>,
     },
-    /// The harness switched the model for a `/model` command the person typed.
+    /// The harness carried out a typed `/model`.
     ModelCommandAccepted {
         /// The model the command named.
         model: String,

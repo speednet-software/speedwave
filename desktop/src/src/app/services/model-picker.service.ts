@@ -32,7 +32,7 @@ export class ModelPickerService {
   }
 
   /**
-   * Last fetched picker of a configuration (signal read), or `null` before the first fetch.
+   * Last fetched picker of a configuration.
    * @param project - Project of the configuration.
    * @param configurationId - Configuration the rows belong to.
    */

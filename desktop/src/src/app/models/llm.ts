@@ -41,10 +41,7 @@ export function connectionOkText(models: readonly DiscoveredModel[]): string {
 
 type LlmProviderKind = 'anthropic_oauth' | 'anthropic_api_key' | 'local' | 'open_router';
 
-/**
- * Mirror of Rust `containers_cmd::ActiveProviderSummary` (`get_active_provider_summary`);
- * `effort_levels` is `defaults::EFFORT_LEVELS`, the effort slider order.
- */
+/** Result of `get_active_provider_summary`. */
 export interface ActiveProviderSummary {
   provider_id: string;
   kind: LlmProviderKind;
@@ -54,7 +51,7 @@ export interface ActiveProviderSummary {
 }
 
 /**
- * True for either Anthropic-backed kind.
+ * Whether a kind is Anthropic.
  * @param kind - Kind of an LLM configuration.
  */
 export function isAnthropicKind(kind: ConfigurationKind): boolean {

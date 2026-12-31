@@ -274,7 +274,7 @@ export function isNotAuthenticatedError(msg: string): boolean {
   return msg.includes('not authenticated');
 }
 
-/** Composer model-selector pick handed to `applyModelSelection` (Task 16 contract). */
+/** Argument of `applyModelSelection`. */
 export interface ModelSelectionInput {
   catalogId: string;
   wireId: string;
@@ -602,9 +602,9 @@ export class ChatSessionStore {
   }
 
   /**
-   * Takes over the conversation and the pair of a saved card.
-   * @param sessionId - Session of the card; null for a card without a conversation.
-   * @param pair - Pair of the card; null when none was saved.
+   * Takes over a saved card.
+   * @param sessionId - Session of the card.
+   * @param pair - Pair of the card.
    */
   restorePair(sessionId: string | null, pair: ChatSelection | null): void {
     this._lastKnownSessionId = sessionId;
@@ -683,7 +683,7 @@ export class ChatSessionStore {
   }
 
   /**
-   * Takes a composer model pick for this tab only (ADR-092).
+   * Takes a composer model pick.
    * @param sel - Selected model triad emitted by the model selector.
    */
   async applyModelSelection(sel: ModelSelectionInput): Promise<void> {
@@ -2381,7 +2381,7 @@ export class ChatSessionStore {
     }
   }
 
-  /** A container restart began: interrupts a streaming turn. */
+  /** Interrupts a streaming turn before a container restart. */
   async interruptForRestart(): Promise<void> {
     const streaming = this.isStreaming;
     await this.interruptTurn();

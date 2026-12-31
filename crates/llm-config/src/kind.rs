@@ -6,19 +6,19 @@ pub const CLAUDE_CODE_HARNESS: &str = "claude-code";
 
 const CODEX_HARNESS: &str = "codex";
 
-/// Where a kind sits in the "add configuration" menu.
+/// Menu group of a kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KindGroup {
-    /// Signs in with a subscription of a model producer.
+    /// Subscriptions.
     Subscription,
-    /// Holds an API key of a hosted service.
+    /// API keys.
     ApiKey,
-    /// Points at a server the user runs.
+    /// Servers the person runs.
     OwnServer,
 }
 
-/// What a harness must accept for a configuration to work with it.
+/// How a configuration gets access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccessClass {
@@ -50,7 +50,7 @@ pub enum Kind {
     /// Anthropic through an API key.
     #[serde(rename = "anthropic_api_key")]
     AnthropicApiKey,
-    /// A server the user runs, speaking Anthropic Messages.
+    /// A server the person runs.
     #[serde(rename = "local")]
     LocalServer,
     /// OpenRouter.
@@ -100,7 +100,7 @@ impl Kind {
         }
     }
 
-    /// The slug of the one harness a subscription kind works with.
+    /// The harness that owns a subscription.
     pub fn subscription_owner(self) -> Option<&'static str> {
         match self {
             Self::AnthropicSubscription => Some(CLAUDE_CODE_HARNESS),
@@ -138,7 +138,7 @@ impl Kind {
         matches!(self, Self::LocalServer | Self::OpenRouter)
     }
 
-    /// True for the two Anthropic kinds.
+    /// Whether the kind is Anthropic.
     pub fn is_anthropic(self) -> bool {
         matches!(self, Self::AnthropicSubscription | Self::AnthropicApiKey)
     }

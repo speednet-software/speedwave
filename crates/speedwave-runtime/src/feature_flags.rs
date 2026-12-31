@@ -13,7 +13,7 @@ pub enum Feature {
     Browser,
     /// File drop into CLI sessions.
     CliFileDrop,
-    /// Harnesses other than Claude Code and the kinds only they accept.
+    /// Harnesses other than Claude Code.
     ExperimentalHarnesses,
 }
 

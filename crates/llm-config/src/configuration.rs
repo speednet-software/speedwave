@@ -18,7 +18,7 @@ pub struct Configuration {
     /// The model the configuration routes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Context window of the model, when known.
+    /// Context window of the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u32>,
     /// A key is stored.
@@ -30,7 +30,7 @@ pub struct Configuration {
 }
 
 impl Configuration {
-    /// A configuration of `kind` with its default name and no stored values.
+    /// A configuration of `kind` with its default name.
     pub fn new(id: impl Into<String>, kind: Kind) -> Self {
         Self {
             id: id.into(),
@@ -44,7 +44,7 @@ impl Configuration {
         }
     }
 
-    /// An id for a new configuration of `kind` that none of `existing` has.
+    /// An unused id for a configuration of `kind`.
     pub fn unused_id(kind: Kind, existing: &[Configuration]) -> String {
         let stem = kind.id_stem();
         let taken = |id: &str| existing.iter().any(|c| c.id == id);
@@ -56,12 +56,12 @@ impl Configuration {
     }
 }
 
-/// The harness, model and configuration new chats and the CLI start with.
+/// A harness, a model and a configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DefaultPair {
     /// Slug of the harness plugin.
     pub harness: String,
-    /// The model, or none for the account default.
+    /// The model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The configuration the harness runs on.
@@ -71,23 +71,23 @@ pub struct DefaultPair {
 /// The pair one conversation runs on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationPair {
-    /// The harness, the model and the configuration.
+    /// The pair.
     #[serde(flatten)]
     pub pair: DefaultPair,
-    /// Context window of a model the configuration does not store, when known.
+    /// Context window of the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u32>,
 }
 
 impl ConversationPair {
-    /// Whether the pair names a harness and a configuration, and no model it could not start.
+    /// Whether every field of the pair is valid.
     pub fn is_well_formed(&self) -> bool {
         !self.pair.harness.is_empty()
             && !self.pair.configuration_id.is_empty()
             && self.pair.model.as_deref().is_none_or(is_valid_model)
     }
 
-    /// The pair after its session took `model` of the configuration `configuration_id`.
+    /// The pair after a switch of its session.
     pub fn on_model(
         &self,
         configuration_id: &str,

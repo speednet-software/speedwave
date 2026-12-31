@@ -12,7 +12,7 @@ pub struct LegacyProvider {
     pub base_url: Option<String>,
     /// The model the provider routes.
     pub model: Option<String>,
-    /// Context window of the model, when known.
+    /// Context window of the model.
     pub context_tokens: Option<u32>,
     /// A key is stored.
     pub has_api_key: bool,
@@ -25,20 +25,20 @@ pub struct LegacyProvider {
 pub struct LegacyActive {
     /// Slug of the selected provider.
     pub provider_id: String,
-    /// The model the selection points at.
+    /// The selected model.
     pub model: Option<String>,
 }
 
-/// The configurations and the default pair a provider list becomes.
+/// A migrated provider list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Migrated {
-    /// One configuration per provider, in order.
+    /// The configurations.
     pub configurations: Vec<Configuration>,
-    /// The pair the selected provider becomes, when there is one.
+    /// The default pair.
     pub default: Option<DefaultPair>,
 }
 
-/// Turns a provider list and its selection into configurations and a default pair run by `harness`.
+/// Migrates a provider list to configurations.
 pub fn migrate_providers(
     providers: &[LegacyProvider],
     active: Option<&LegacyActive>,
