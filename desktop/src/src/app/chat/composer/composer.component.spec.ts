@@ -6,7 +6,7 @@ import { CdkTextareaAutosize } from '@angular/cdk/text-field';
 import { ComposerComponent } from './composer.component';
 import { ComposerAttachments } from './composer-attachments';
 import { ChatStateService } from '../../services/chat-state.service';
-import { ProjectStateService, type AuthStatusResponse } from '../../services/project-state.service';
+import { ProjectStateService } from '../../services/project-state.service';
 import { TauriService } from '../../services/tauri.service';
 import { LoggerService } from '../../services/logger.service';
 import { FileAttachmentService } from '../../services/file-attachment.service';
@@ -14,12 +14,11 @@ import { ImagePreprocessorService } from '../../services/image-preprocessor.serv
 import type { StagedAttachment } from '../../models/chat';
 import { MockTauriService } from '../../testing/mock-tauri.service';
 import { makeMockLogger } from '../../testing/mock-logger';
-import { makeChatPair } from '../../testing/chat-pair';
+import { makeShownPair } from '../../testing/chat-pair';
 import { makeStagedFile, makeStagedImage } from '../../testing/attachments';
 import { makeDragEvent, makePasteEvent } from '../../testing/drag-events';
 import { createDeferred } from '../../testing/deferred';
 import { SlashService } from '../slash/slash.service';
-import { SETTLED_PENDING_CHANGES } from '../../testing/pending-changes';
 
 class ChatStateStub {
   readonly activeTabProject = signal<string | null>(null);
@@ -886,7 +885,7 @@ describe('ComposerComponent', () => {
     });
 
     it('forwards the tab and its pair to the model selector and the harness to the harness selector', () => {
-      const pair = makeChatPair('local', { harness: 'claude-code', model: 'qwen' });
+      const pair = makeShownPair('local', { harness: 'claude-code', model: 'qwen' });
       fixture.componentRef.setInput('tabId', 'tab-1');
       fixture.componentRef.setInput('pair', pair);
       fixture.detectChanges();
@@ -1688,14 +1687,6 @@ describe('ComposerComponent', () => {
 });
 
 describe('ComposerComponent slash discovery with the real project and slash services', () => {
-  const READY: AuthStatusResponse = {
-    status: 'ready',
-    api_key_configured: false,
-    oauth_authenticated: true,
-    needs_anthropic_auth: true,
-    provider_configured: true,
-  };
-
   let projectState: ProjectStateService;
   let slash: SlashService;
   let discoveries: number;
@@ -1704,7 +1695,8 @@ describe('ComposerComponent slash discovery with the real project and slash serv
     discoveries = 0;
     const tauri = new MockTauriService();
     tauri.invokeHandler = (cmd) => {
-      if (cmd === 'get_pending_changes') return Promise.resolve(SETTLED_PENDING_CHANGES);
+      if (cmd === 'get_provider_readiness') return Promise.resolve({ status: 'ready' });
+      if (cmd === 'check_containers_running') return Promise.resolve(true);
       if (cmd !== 'list_slash_commands') return Promise.resolve(undefined);
       discoveries++;
       return Promise.resolve({ commands: [], source: 'Init' });
@@ -1728,8 +1720,8 @@ describe('ComposerComponent slash discovery with the real project and slash serv
   }
 
   async function signIn(): Promise<void> {
-    projectState.forceUnconfigured('acme');
-    projectState.applyAuthStatus('acme', READY);
+    projectState['setStatus']('acme', 'no_provider');
+    void projectState.refreshReadiness('acme');
     for (let i = 0; i < 10; i++) await Promise.resolve();
   }
 

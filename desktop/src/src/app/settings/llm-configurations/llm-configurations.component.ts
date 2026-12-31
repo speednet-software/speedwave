@@ -226,7 +226,7 @@ const STATUS_TEXT: Record<ConfigurationStatus, { text: string; good: boolean }> 
               <app-auth-terminal
                 [project]="project()"
                 [configurationId]="config.id"
-                (done)="onSignInDone($event)"
+                (done)="onSignInDone()"
               />
             }
             @if (form(); as open) {
@@ -386,6 +386,7 @@ export class LlmConfigurationsComponent {
   private readonly log = inject(LoggerService);
 
   readonly project = input.required<string>();
+  readonly signInTo = input<string | null>(null);
   readonly errorOccurred = output<string>();
 
   protected readonly primary =
@@ -459,6 +460,7 @@ export class LlmConfigurationsComponent {
       const project = this.project();
       if (project) void this.reload(project);
     });
+    effect(() => this.signingIn.set(this.signInTo()));
   }
 
   protected value(event: Event): string {
@@ -502,16 +504,16 @@ export class LlmConfigurationsComponent {
     this.signingIn.set(config.id);
   }
 
-  protected async onSignInDone(signedIn: boolean): Promise<void> {
-    if (signedIn) {
-      this.signingIn.set(null);
-      await this.afterChange();
-    }
+  protected async onSignInDone(): Promise<void> {
+    this.signingIn.set(null);
+    void this.chatState.signInChanged(this.project());
+    await this.afterChange();
   }
 
   protected async logOut(config: ConfigurationView): Promise<void> {
     await this.guard(async () => {
       await signOutOfLlmConfiguration(this.tauri, { project: this.project(), id: config.id });
+      void this.chatState.signInChanged(this.project());
       await this.afterChange();
     });
   }

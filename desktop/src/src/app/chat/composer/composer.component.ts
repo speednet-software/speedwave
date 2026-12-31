@@ -33,7 +33,7 @@ import {
   type ModelSelection,
 } from './model-selector/model-selector.component';
 import { HarnessSelectorComponent } from './harness-selector/harness-selector.component';
-import type { ChatPair, ModelChoice } from '../../models/llm-configuration';
+import type { ModelChoice, ShownPair } from '../../models/llm-configuration';
 import {
   ImagePreprocessorService,
   isSupportedImageType,
@@ -246,8 +246,6 @@ const PLAN_MODE_PREFIX =
             [projectId]="projectId()"
             [streaming]="streaming()"
             [modelError]="modelError()"
-            [sessionModel]="model()"
-            [pickedModel]="pickedModel()"
             [tabId]="tabId()"
             [pair]="pair()"
             [sessionAwaited]="sessionAwaited()"
@@ -346,11 +344,9 @@ export class ComposerComponent implements AfterViewInit {
 
   readonly model = input('');
 
-  readonly pickedModel = input('');
-
   readonly tabId = input('');
 
-  readonly pair = input<ChatPair | null>(null);
+  readonly pair = input<ShownPair | null>(null);
 
   readonly sessionAwaited = input(false);
 

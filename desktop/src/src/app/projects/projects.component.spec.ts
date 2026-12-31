@@ -94,6 +94,18 @@ describe('ProjectsComponent', () => {
     expect(settings().slug()).toBe('figma');
   });
 
+  it('hands the sign-in a chat asked for to the settings of its project only', async () => {
+    await open('/projects/speedwave/llm?signIn=anthropic');
+    harness.detectChanges();
+    expect(settings().signInTo()).toBe('anthropic');
+
+    list().selectedChange.emit('resql');
+    await harness.fixture.whenStable();
+    harness.detectChanges();
+
+    expect(settings().signInTo()).toBeNull();
+  });
+
   it('selecting a project in the list changes the route and keeps the subsection', async () => {
     await open('/projects/speedwave/ide');
     harness.detectChanges();

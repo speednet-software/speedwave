@@ -15,9 +15,9 @@
     (closed)="onContextOverflowFresh()"
   />
 }
-@if (restartConfirmOpen()) {
+@if (chat.activeStore().restartAsked()) {
   <app-modal-overlay
-    [open]="restartConfirmOpen()"
+    [open]="true"
     kicker="⚠ restart conversation"
     kickerColor="amber"
     modalTitle="Restart conversation?"
@@ -32,14 +32,14 @@
     (closed)="onRestartCancel()"
   />
 }
-@if (pairChangeOpen()) {
+@if (chat.activeStore().pairChange(); as change) {
   <app-modal-overlay
-    [open]="pairChangeOpen()"
+    [open]="true"
     kicker="new chat"
     kickerColor="amber"
-    [modalTitle]="pairChangeTitle()"
-    [body]="pairChangeBody()"
-    [primaryLabel]="pairChangeConfirmLabel()"
+    [modalTitle]="'Start a new chat with ' + change.targetName + '?'"
+    [body]="change.reason + ' This conversation stays in the history.'"
+    [primaryLabel]="'New chat with ' + change.targetName"
     secondaryLabel="Cancel"
     testId="pair-change-overlay"
     primaryTestId="pair-change-confirm"
@@ -49,24 +49,27 @@
     (closed)="onPairChangeCancel()"
   />
 }
-@if (signedOutName()) {
+@if (signInNeeded() && !signInPutOff()) {
   <app-modal-overlay
     [open]="true"
     kicker="signed out"
     kickerColor="amber"
-    [modalTitle]="'Signed out of ' + signedOutName()"
-    body="Sign in again to continue this chat. Your messages are kept."
+    [modalTitle]="signInTitle()"
+    [body]="signInBody()"
     primaryLabel="Sign in"
     secondaryLabel="Not now"
     testId="sign-in-overlay"
     primaryTestId="sign-in-confirm"
     secondaryTestId="sign-in-dismiss"
     (primary)="onSignInConfirm()"
-    (secondary)="onSignInDismiss()"
-    (closed)="onSignInDismiss()"
+    (secondary)="onSignInPutOff()"
+    (closed)="onSignInPutOff()"
   />
 }
-@if (chat.activeTabStatus() === 'ready' || chat.sessionAuthFailed()) {
+@if (
+  chat.activeTabStatus() === 'ready' ||
+  (chat.activeTabStatus() === 'no_provider' && chat.hasConversation())
+) {
   <section
     class="relative flex h-full overflow-hidden bg-[var(--bg)]"
     data-testid="chat-view"
@@ -160,6 +163,40 @@
               </button>
             </div>
           }
+          @if (signInPutOff() && signInNeeded(); as needed) {
+            <div
+              class="mono mb-2 flex items-center gap-2 rounded ring-1 ring-amber-500/40 bg-amber-500/[0.06] px-3 py-2 text-[12px] text-amber-300"
+              data-testid="tab-signed-out"
+              role="status"
+            >
+              <span>This chat waits for the sign-in to {{ needed.name }}.</span>
+              <button
+                type="button"
+                class="mono ml-auto underline"
+                data-testid="tab-sign-in"
+                (click)="onSignInConfirm()"
+              >
+                Sign in
+              </button>
+            </div>
+          }
+          @if (chat.activeStore().startError(); as reason) {
+            <div
+              class="mono mb-2 flex items-center gap-2 rounded border border-red-500/40 bg-red-500/5 px-3 py-2 text-[12px] text-red-300"
+              data-testid="tab-start-error"
+              role="alert"
+            >
+              <span class="min-w-0 break-words">This chat did not start: {{ reason }}</span>
+              <button
+                type="button"
+                class="mono ml-auto shrink-0 underline"
+                data-testid="tab-start-retry"
+                (click)="chat.retryFailedStart()"
+              >
+                Try again
+              </button>
+            </div>
+          }
           @if (deferredEffortLabel()) {
             <div
               class="mono mb-2 rounded ring-1 ring-amber-500/40 bg-amber-500/[0.06] px-3 py-2 text-[12px] text-amber-300"
@@ -184,11 +221,10 @@
             [streaming]="chat.isStreamingFromState()"
             [sendBlocked]="chat.sessionStartInFlightFromState"
             [holdsDraftOnSend]="holdsDraftOnSend"
-            [disabled]="chat.sessionAuthFailed()"
+            [disabled]="chat.activeStore().inputBlocked()"
             [sessionAwaited]="chat.sessionAwaitedFromState()"
             [queuedText]="chat.pendingQueueFromState()?.text ?? ''"
             [model]="chat.sessionStatsFromState()?.model ?? ''"
-            [pickedModel]="chat.pickedModel()"
             [tabId]="chat.activeTabId()"
             [pair]="chatPair()"
             [projectId]="chat.activeTabProject() ?? ''"
@@ -239,24 +275,6 @@
       (closed)="ui.closeMemory()"
     />
   </section>
-} @else if (chat.activeTabStatus() === 'auth_required') {
-  <div class="flex h-full min-h-0 flex-col bg-[var(--bg)]">
-    <app-chat-header viewTitle="Chat" [compact]="true" />
-    <section
-      class="flex flex-1 flex-col items-center justify-center p-8"
-      data-testid="chat-view-blocked"
-    >
-      <div class="mono max-w-md text-center text-[12.5px] text-[var(--ink-dim)]">
-        <p class="text-[var(--amber)]">⚠ auth required</p>
-        <p class="mt-2">Sign in to Anthropic or configure an API key to start chatting.</p>
-        <a
-          [routerLink]="llmPath()"
-          class="mono mt-4 inline-block text-[var(--accent)] hover:underline"
-          >open settings →</a
-        >
-      </div>
-    </section>
-  </div>
 } @else if (chat.activeTabStatus() === 'no_provider') {
   <div class="flex h-full min-h-0 flex-col bg-[var(--bg)]">
     <app-chat-header viewTitle="Chat" [compact]="true" />
@@ -267,24 +285,6 @@
       <div class="mono max-w-md text-center text-[12.5px] text-[var(--ink-dim)]">
         <p class="text-[var(--amber)]">⚠ no LLM provider</p>
         <p class="mt-2">No LLM provider selected. Choose a provider to start chatting.</p>
-        <a
-          [routerLink]="llmPath()"
-          class="mono mt-4 inline-block text-[var(--accent)] hover:underline"
-          >open settings →</a
-        >
-      </div>
-    </section>
-  </div>
-} @else if (chat.activeTabStatus() === 'apply_required') {
-  <div class="flex h-full min-h-0 flex-col bg-[var(--bg)]">
-    <app-chat-header viewTitle="Chat" [compact]="true" />
-    <section
-      class="flex flex-1 flex-col items-center justify-center p-8"
-      data-testid="chat-view-apply-required"
-    >
-      <div class="mono max-w-md text-center text-[12.5px] text-[var(--ink-dim)]">
-        <p class="text-[var(--amber)]">⚠ changes not applied</p>
-        <p class="mt-2">Open the project's settings and apply the changes to start chatting.</p>
         <a
           [routerLink]="llmPath()"
           class="mono mt-4 inline-block text-[var(--accent)] hover:underline"

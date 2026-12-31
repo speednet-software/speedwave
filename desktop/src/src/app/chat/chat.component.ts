@@ -24,6 +24,7 @@ import {
   openUrl,
 } from '../services/tauri-commands.generated';
 import { ChatStateService } from '../services/chat-state.service';
+import type { PairChange } from '../services/chat-session-store';
 import { PlanUsageService } from '../services/plan-usage.service';
 import { SpinIconComponent } from '../shared/spin-icon.component';
 import {
@@ -33,7 +34,7 @@ import {
 } from '../services/project-state.service';
 import { UiStateService } from '../services/ui-state.service';
 import { LlmPairsService } from '../services/llm-pairs.service';
-import type { ChatSelection, ModelChoice } from '../models/llm-configuration';
+import type { ModelChoice } from '../models/llm-configuration';
 import { WindowFocusService } from '../services/window-focus.service';
 import { LoggerService } from '../services/logger.service';
 import type { ConversationSummary, ChatAttachment, StagedTranscript } from '../models/chat';
@@ -52,7 +53,7 @@ import { ConversationsSidebarComponent } from './conversations-sidebar/conversat
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
 import { capitalizeLevel } from './composer/model-selector/effort-slider.component';
 import { onRequestCounter } from '../shared/request-counter';
-import { projectSectionPath } from '../projects/project-sections';
+import { SIGN_IN_PARAM, projectSectionPath } from '../projects/project-sections';
 
 const START_FAILED_LABEL: Partial<Record<ProjectStatus, string>> = {
   checking: 'checking containers failed',
@@ -150,17 +151,17 @@ export class ChatComponent implements OnInit, OnDestroy {
     return (step && START_FAILED_LABEL[step]) || 'project start failed';
   });
 
-  readonly contextOverflowOpen = signal(false);
+  private readonly contextOverflowTab = signal<string | null>(null);
+  readonly contextOverflowOpen = computed(
+    () => this.contextOverflowTab() === this.chat.activeTabId()
+  );
   private contextOverflowResolve: ((choice: 'resume' | 'fresh') => void) | null = null;
 
-  readonly restartConfirmOpen = signal(false);
-  readonly restartConfirmBody = signal('');
-
-  protected readonly pairChangeOpen = signal(false);
-  protected readonly pairChangeTitle = signal('');
-  protected readonly pairChangeBody = signal('');
-  protected readonly pairChangeConfirmLabel = signal('');
-  private pendingSelection: ChatSelection | null = null;
+  protected readonly restartConfirmBody = computed(() =>
+    this.chat.isStreamingFromState()
+      ? 'The response in progress will be discarded.'
+      : 'The current conversation will be discarded.'
+  );
 
   protected readonly chatPair = computed(() => this.chat.chatPair());
   private readonly harnessModels = computed<ModelChoice[]>(() => {
@@ -175,13 +176,17 @@ export class ChatComponent implements OnInit, OnDestroy {
     this.harnessModels().filter((m) => m.configuration_id !== this.chatPair()?.configuration_id)
   );
 
-  private readonly signInDismissedFor = signal<string | null>(null);
-  protected readonly signedOutName = computed(() => {
-    const configuration = this.chatPair()?.configuration;
-    const signedOut =
-      configuration?.status === 'not_signed_in' && this.signInDismissedFor() !== configuration.id;
-    return signedOut ? configuration.name : '';
+  protected readonly signInNeeded = computed(() => this.chat.activeStore().signInNeeded());
+  protected readonly signInPutOff = computed(() => this.chat.activeStore().signInPutOff());
+  protected readonly signInTitle = computed(() => {
+    const name = this.signInNeeded()?.name;
+    return this.chat.hasConversation() ? `Signed out of ${name}` : `Sign in to ${name}`;
   });
+  protected readonly signInBody = computed(() =>
+    this.chat.hasConversation()
+      ? 'Sign in again to continue this chat. Your messages are kept.'
+      : 'This chat runs on it and starts once you are signed in.'
+  );
 
   @ViewChild('composer') private composer?: ComposerComponent;
   @ViewChild(ChatMessageListComponent) private messageList?: ChatMessageListComponent;
@@ -201,7 +206,6 @@ export class ChatComponent implements OnInit, OnDestroy {
   private readonly pairs = inject(LlmPairsService);
   private readonly windowFocus = inject(WindowFocusService);
   private unsubProjectReady: (() => void) | null = null;
-  private unsubAuthWatch: (() => void) | null = null;
 
   /** Read-only aliases over the UI-state signals; the template binds these. */
   get showHistory(): boolean {
@@ -231,7 +235,8 @@ export class ChatComponent implements OnInit, OnDestroy {
     });
 
     effect(() => {
-      if (this.windowFocus.focused()) void this.chat.refreshChatPair();
+      this.chat.activeTabId();
+      if (this.windowFocus.focused()) untracked(() => void this.chat.refreshChatPair());
     });
 
     effect(() => {
@@ -376,13 +381,7 @@ export class ChatComponent implements OnInit, OnDestroy {
     await Promise.all([this.chat.init(), this.refreshGitBranch()]);
     this.cdr.markForCheck();
 
-    this.unsubAuthWatch = this.projectState.onChange(() => {
-      if (this.chat.activeTabStatus() === 'auth_required' && !this.chat.sessionAuthFailed()) {
-        void this.router.navigateByUrl(this.llmPath());
-      }
-    });
-
-    this.chat.setResumeDecider(() => this.promptResumeOrFresh());
+    this.chat.setResumeDecider((tabId) => this.promptResumeOrFresh(tabId));
 
     this.unsubProjectReady = this.projectState.onProjectReady(async () => {
       const wasHistoryOpen = this.showHistory;
@@ -618,12 +617,7 @@ export class ChatComponent implements OnInit, OnDestroy {
    */
   async newConversation(): Promise<void> {
     if (this.chat.isStreaming || this.chat.hasConversation()) {
-      this.restartConfirmBody.set(
-        this.chat.isStreaming
-          ? 'The response in progress will be discarded.'
-          : 'The current conversation will be discarded.'
-      );
-      this.restartConfirmOpen.set(true);
+      this.chat.activeStore().restartAsked.set(true);
       this.cdr.markForCheck();
       return;
     }
@@ -631,35 +625,39 @@ export class ChatComponent implements OnInit, OnDestroy {
   }
 
   protected async onPairChangeConfirm(): Promise<void> {
-    this.pairChangeOpen.set(false);
-    await this.applyPairChange();
+    this.closeDrawers();
+    await this.chat.activeStore().confirmPairChange();
+    this.composer?.focusInput();
   }
 
   protected onPairChangeCancel(): void {
-    this.pairChangeOpen.set(false);
-    this.pendingSelection = null;
-    this.cdr.markForCheck();
+    this.chat.activeStore().cancelPairChange();
   }
 
   protected async onSignInConfirm(): Promise<void> {
     const project = this.chat.activeTabProject();
-    this.signInDismissedFor.set(this.chatPair()?.configuration?.id ?? null);
-    if (project) await this.router.navigateByUrl(projectSectionPath(project, 'llm'));
+    const needed = this.signInNeeded();
+    this.onSignInPutOff();
+    if (project && needed) {
+      await this.router.navigate(['/projects', project, 'llm'], {
+        queryParams: { [SIGN_IN_PARAM]: needed.configurationId },
+      });
+    }
   }
 
-  protected onSignInDismiss(): void {
-    this.signInDismissedFor.set(this.chatPair()?.configuration?.id ?? null);
+  protected onSignInPutOff(): void {
+    this.chat.activeStore().signInPutOff.set(true);
   }
 
   /** User confirmed the restart: closes the dialog and performs the reset. */
   async onRestartConfirm(): Promise<void> {
-    this.restartConfirmOpen.set(false);
+    this.chat.activeStore().restartAsked.set(false);
     await this.resetConversation();
   }
 
   /** User dismissed the restart confirmation (Cancel, backdrop, or Esc): no reset. */
   onRestartCancel(): void {
-    this.restartConfirmOpen.set(false);
+    this.chat.activeStore().restartAsked.set(false);
     this.cdr.markForCheck();
   }
 
@@ -670,45 +668,36 @@ export class ChatComponent implements OnInit, OnDestroy {
     const first = harness?.models.find((m) => !m.unavailable);
     if (harness && first) {
       const current = harnesses.find((h) => h.slug === this.chatPair()?.harness)?.name ?? '';
-      this.requestPairChange(
-        { harness: slug, model: first.model, configuration_id: first.configuration_id },
-        harness.name,
-        `${runsOn(current)}A chat keeps its harness, so ${harness.name} starts a new chat in this tab.`
-      );
+      void this.requestPairChange({
+        selection: {
+          harness: slug,
+          model: first.model,
+          configuration_id: first.configuration_id,
+        },
+        targetName: harness.name,
+        reason: `${runsOn(current)}A chat keeps its harness, so ${harness.name} starts a new chat in this tab.`,
+      });
     }
   }
 
   protected onPairSelected(choice: ModelChoice): void {
     const pair = this.chatPair();
     if (pair) {
-      this.requestPairChange(
-        { harness: pair.harness, model: choice.model, configuration_id: choice.configuration_id },
-        choice.configuration_name,
-        `${runsOn(pair.configuration?.name ?? '')}A chat keeps its configuration, so ${choice.configuration_name} starts a new chat in this tab.`
-      );
+      void this.requestPairChange({
+        selection: {
+          harness: pair.harness,
+          model: choice.model,
+          configuration_id: choice.configuration_id,
+        },
+        targetName: choice.configuration_name,
+        reason: `${runsOn(pair.configuration?.name ?? '')}A chat keeps its configuration, so ${choice.configuration_name} starts a new chat in this tab.`,
+      });
     }
   }
 
-  private requestPairChange(selection: ChatSelection, targetName: string, reason: string): void {
-    this.pendingSelection = selection;
-    if (this.chat.hasConversation()) {
-      this.pairChangeTitle.set(`Start a new chat with ${targetName}?`);
-      this.pairChangeBody.set(`${reason} This conversation stays in the history.`);
-      this.pairChangeConfirmLabel.set(`New chat with ${targetName}`);
-      this.pairChangeOpen.set(true);
-      this.cdr.markForCheck();
-    } else {
-      void this.applyPairChange();
-    }
-  }
-
-  private async applyPairChange(): Promise<void> {
-    const selection = this.pendingSelection;
-    this.pendingSelection = null;
-    if (selection) {
-      this.chat.chooseSelection(selection);
-      await this.resetConversation();
-    }
+  private async requestPairChange(change: PairChange): Promise<void> {
+    if (!this.chat.hasConversation()) this.closeDrawers();
+    await this.chat.activeStore().requestPairChange(change);
   }
 
   private async loadPairs(project: string): Promise<void> {
@@ -721,13 +710,17 @@ export class ChatComponent implements OnInit, OnDestroy {
 
   /** Clears all chat + drawer state and re-runs the chat session bootstrap. */
   private async resetConversation(): Promise<void> {
-    this.ui.closeSidebar();
-    this.ui.closeMemory();
-    this.closeWorkSteps();
+    this.closeDrawers();
     this.chat.resetForNewConversation();
     this.cdr.markForCheck();
     await this.chat.init();
     this.composer?.focusInput();
+  }
+
+  private closeDrawers(): void {
+    this.ui.closeSidebar();
+    this.ui.closeMemory();
+    this.closeWorkSteps();
   }
 
   protected openWorkSteps(group: WorkStepsGroup): void {
@@ -788,29 +781,28 @@ export class ChatComponent implements OnInit, OnDestroy {
       this.unsubProjectReady();
       this.unsubProjectReady = null;
     }
-    if (this.unsubAuthWatch) {
-      this.unsubAuthWatch();
-      this.unsubAuthWatch = null;
-    }
     this.chat.setResumeDecider(null);
     this.contextOverflowResolve?.('fresh');
     this.contextOverflowResolve = null;
-    this.contextOverflowOpen.set(false);
+    this.contextOverflowTab.set(null);
   }
 
-  /** Resolves `'fresh'` on programmatic close (destroy or Esc), not just user choice. */
-  promptResumeOrFresh(): Promise<'resume' | 'fresh'> {
+  /**
+   * Asks whether the conversation of a tab resumes; `'fresh'` on programmatic close (destroy or Esc).
+   * @param tabId - The tab that asks.
+   */
+  promptResumeOrFresh(tabId: string): Promise<'resume' | 'fresh'> {
     this.contextOverflowResolve?.('fresh');
     return new Promise<'resume' | 'fresh'>((resolve) => {
       this.contextOverflowResolve = resolve;
-      this.contextOverflowOpen.set(true);
+      this.contextOverflowTab.set(tabId);
       this.cdr.markForCheck();
     });
   }
 
   /** Called when the user chooses "Resume anyway" in the context-overflow dialog. */
   onContextOverflowResume(): void {
-    this.contextOverflowOpen.set(false);
+    this.contextOverflowTab.set(null);
     const resolve = this.contextOverflowResolve;
     this.contextOverflowResolve = null;
     resolve?.('resume');
@@ -818,7 +810,7 @@ export class ChatComponent implements OnInit, OnDestroy {
 
   /** Called when the user chooses "Start fresh" in the context-overflow dialog. */
   onContextOverflowFresh(): void {
-    this.contextOverflowOpen.set(false);
+    this.contextOverflowTab.set(null);
     const resolve = this.contextOverflowResolve;
     this.contextOverflowResolve = null;
     resolve?.('fresh');

@@ -69,7 +69,11 @@ import { PROJECT_SECTIONS, type ProjectSection } from '../project-sections';
             <app-project-general [project]="project()" />
           }
           @case ('llm') {
-            <app-llm-configurations [project]="project()" (errorOccurred)="error.set($event)" />
+            <app-llm-configurations
+              [project]="project()"
+              [signInTo]="signInTo()"
+              (errorOccurred)="error.set($event)"
+            />
           }
           @case ('security') {
             <div class="space-y-8">
@@ -99,6 +103,7 @@ export class ProjectSettingsComponent {
   readonly project = input.required<string>();
   readonly section = input.required<ProjectSection>();
   readonly slug = input<string | null>(null);
+  readonly signInTo = input<string | null>(null);
 
   protected readonly sections = PROJECT_SECTIONS;
   protected readonly error = signal('');

@@ -24,9 +24,9 @@ import { isAnthropicKind } from '../../../models/llm';
 import type { ModelPicker, ModelPickerRow } from '../../../models/model-picker';
 import {
   modelLabel,
-  type ChatPair,
   type ConfigurationKind,
   type ModelChoice,
+  type ShownPair,
 } from '../../../models/llm-configuration';
 import { normalizeObserved, wireModelId } from './wire-model-id';
 import { EffortSliderComponent, capitalizeLevel } from './effort-slider.component';
@@ -312,13 +312,9 @@ export class ModelSelectorComponent {
 
   readonly modelError = input('');
 
-  readonly sessionModel = input('');
-
-  readonly pickedModel = input('');
-
   readonly tabId = input('');
 
-  readonly pair = input<ChatPair | null>(null);
+  readonly pair = input<ShownPair | null>(null);
 
   readonly sessionAwaited = input(false);
 
@@ -348,10 +344,6 @@ export class ModelSelectorComponent {
   protected readonly currentEffortPin = signal<string | null>(null);
   protected readonly effortOpen = signal(false);
 
-  private readonly modelHint = computed(() =>
-    this.isAnthropic() ? (this.pair()?.saved_model ?? '') : ''
-  );
-
   protected readonly configurationName = computed(() => this.pair()?.configuration?.name ?? '');
 
   private readonly configurationId = computed(() => this.pair()?.configuration_id ?? '');
@@ -379,7 +371,7 @@ export class ModelSelectorComponent {
       return held ? this.discoveredOptionsFrom(held) : [];
     }
     const held = this.picker.picker(projectId, this.configurationId());
-    return held ? this.anthropicOptionsFrom(held, projectId) : [];
+    return held ? this.anthropicOptionsFrom(held) : [];
   });
 
   private readonly discoveryTarget = computed<DiscoveryTarget | null>(() => {
@@ -459,8 +451,6 @@ export class ModelSelectorComponent {
     this.picker.label(this.activeOptionId() ?? this.displayModel(), this.projectId())
   );
 
-  private lastSessionModel = '';
-
   private lastModelError = '';
 
   constructor() {
@@ -475,6 +465,7 @@ export class ModelSelectorComponent {
     });
     effect(() => {
       const id = this.projectId();
+      this.displayModel();
       if (this.providerKnown() && id) void this.loadEffortState(id);
     });
     effect(() => {
@@ -495,13 +486,6 @@ export class ModelSelectorComponent {
       }
     });
     effect(() => {
-      const live = this.sessionModel();
-      const changed = live !== '' && live !== this.lastSessionModel;
-      this.lastSessionModel = live;
-      const id = this.projectId();
-      if (changed && this.providerKnown() && id) void this.loadEffortState(id);
-    });
-    effect(() => {
       this.projectId();
       this.showEffortSegment();
       untracked(() => this.effortOpen.set(false));
@@ -516,9 +500,8 @@ export class ModelSelectorComponent {
   }
 
   readonly displayModel = computed<string>(() => {
-    const picked = this.pickedModel();
-    if (picked) return picked;
-    const known = this.sessionModel() || this.pair()?.model || this.modelHint();
+    const pair = this.pair();
+    const known = pair?.model ?? pair?.saved_model;
     return known ? normalizeObserved(known, this.configurationId()) : DEFAULT_ALIAS;
   });
 
@@ -561,10 +544,10 @@ export class ModelSelectorComponent {
     this.query.set(value);
   }
 
-  private anthropicOptionsFrom(picker: ModelPicker, projectId: string): ModelOption[] {
+  private anthropicOptionsFrom(picker: ModelPicker): ModelOption[] {
     return picker.rows.map((row) => ({
       id: row.id,
-      label: this.picker.label(row.id, projectId),
+      label: this.picker.label(row.id, this.projectId()),
       wireId: row.wire_id,
       isDefault: row.is_default,
       contextTokens: null,

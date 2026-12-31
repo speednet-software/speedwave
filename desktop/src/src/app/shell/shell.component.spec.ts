@@ -246,7 +246,7 @@ describe('ShellComponent', () => {
     async (status) => {
       await component.ngOnInit();
       projectState.bootProject.set('test');
-      projectState.setStatus('test', status);
+      projectState['setStatus']('test', status);
       component['cdr'].markForCheck();
       fixture.detectChanges();
 
@@ -259,7 +259,7 @@ describe('ShellComponent', () => {
     await component.ngOnInit();
     await fixture.whenStable();
     projectState.bootProject.set('test');
-    projectState.setStatus('test', 'ready');
+    projectState['setStatus']('test', 'ready');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -271,18 +271,7 @@ describe('ShellComponent', () => {
     await component.ngOnInit();
     await fixture.whenStable();
     projectState.bootProject.set('test');
-    projectState.setStatus('test', 'no_provider');
-    component['cdr'].markForCheck();
-    fixture.detectChanges();
-
-    expect(fixture.nativeElement.querySelector('[data-testid="blocking-overlay"]')).toBeNull();
-  });
-
-  it('does not overlay apply_required (chat renders its own apply-the-changes surface)', async () => {
-    await component.ngOnInit();
-    await fixture.whenStable();
-    projectState.bootProject.set('test');
-    projectState.setStatus('test', 'apply_required');
+    projectState['setStatus']('test', 'no_provider');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -291,7 +280,7 @@ describe('ShellComponent', () => {
 
   it('statusMessage returns the no-provider copy', () => {
     projectState.bootProject.set('test');
-    projectState.setStatus('test', 'no_provider');
+    projectState['setStatus']('test', 'no_provider');
     expect(component.statusMessage).toBe('No LLM provider selected.');
   });
 
@@ -312,7 +301,7 @@ describe('ShellComponent', () => {
     await fixture.whenStable();
     projectState.bootProject.set('test');
     projectState.failStart('test', 'WSL2 is not available');
-    projectState.setStatus('test', 'check_failed');
+    projectState['setStatus']('test', 'check_failed');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -327,7 +316,7 @@ describe('ShellComponent', () => {
     await fixture.whenStable();
     projectState.bootProject.set('test');
     projectState.failStart('test', 'prereq failure');
-    projectState.setStatus('test', 'check_failed');
+    projectState['setStatus']('test', 'check_failed');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -348,7 +337,7 @@ describe('ShellComponent', () => {
     await component.ngOnInit();
     await fixture.whenStable();
     projectState.bootProject.set('test');
-    projectState.setStatus('test', 'system_check');
+    projectState['setStatus']('test', 'system_check');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -357,23 +346,10 @@ describe('ShellComponent', () => {
     expect(overlay.textContent).toContain('Running system checks...');
   });
 
-  it('does not show blocking overlay when auth_required', async () => {
+  it('keeps the Chat nav link visible for a project without a provider', async () => {
     await component.ngOnInit();
     projectState.bootProject.set('test');
-    projectState.setStatus('test', 'auth_required');
-    component['cdr'].markForCheck();
-    fixture.detectChanges();
-
-    expect(fixture.nativeElement.querySelector('[data-testid="blocking-overlay"]')).toBeNull();
-    expect(
-      fixture.nativeElement.querySelector('[data-testid="blocking-auth-required"]')
-    ).toBeNull();
-  });
-
-  it('keeps the Chat nav link visible when status is auth_required', async () => {
-    await component.ngOnInit();
-    projectState.bootProject.set('test');
-    projectState.setStatus('test', 'auth_required');
+    projectState['setStatus']('test', 'no_provider');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -394,7 +370,7 @@ describe('ShellComponent', () => {
     await component.ngOnInit();
     await fixture.whenStable();
     projectState.bootProject.set('test');
-    projectState.setStatus('test', 'ready');
+    projectState['setStatus']('test', 'ready');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -416,7 +392,7 @@ describe('ShellComponent', () => {
     await fixture.whenStable();
     projectState.bootProject.set('test');
     projectState.failStart('test', 'something failed');
-    projectState.setStatus('test', 'error');
+    projectState['setStatus']('test', 'error');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -832,7 +808,7 @@ describe('ShellComponent', () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/chat']);
       projectState.bootProject.set('test');
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.restartRequested();
@@ -847,7 +823,7 @@ describe('ShellComponent', () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/settings']);
       projectState.bootProject.set('test');
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.restartRequested();
@@ -862,8 +838,8 @@ describe('ShellComponent', () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/chat']);
       projectState.bootProject.set('test');
-      projectState.setStatus('test', 'auth_required');
-      chatState.activeTabStatus.set('auth_required');
+      projectState['setStatus']('test', 'no_provider');
+      chatState.activeTabStatus.set('no_provider');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.restartRequested();
@@ -885,7 +861,7 @@ describe('ShellComponent', () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/chat']);
       projectState.bootProject.set('test');
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.restartRequested();
@@ -913,7 +889,7 @@ describe('ShellComponent', () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/chat']);
       projectState.bootProject.set('test');
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.findRequested();
@@ -928,7 +904,7 @@ describe('ShellComponent', () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/chat']);
       projectState.bootProject.set('test');
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.findRequested();
@@ -942,7 +918,7 @@ describe('ShellComponent', () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/settings']);
       projectState.bootProject.set('test');
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.findRequested();
@@ -957,8 +933,8 @@ describe('ShellComponent', () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/chat']);
       projectState.bootProject.set('test');
-      projectState.setStatus('test', 'auth_required');
-      chatState.activeTabStatus.set('auth_required');
+      projectState['setStatus']('test', 'no_provider');
+      chatState.activeTabStatus.set('no_provider');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.findRequested();
@@ -1028,7 +1004,7 @@ describe('ShellComponent', () => {
     async function onChat(): Promise<void> {
       await TestBed.inject(Router).navigate(['/chat']);
       projectState.bootProject.set('test');
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
       chatState.setTabCount(3);
       fixture.detectChanges();
     }
@@ -1149,8 +1125,8 @@ describe('ShellComponent', () => {
         'the project is not ready',
         () => {
           projectState.bootProject.set('test');
-          projectState.setStatus('test', 'auth_required');
-          chatState.activeTabStatus.set('auth_required');
+          projectState['setStatus']('test', 'no_provider');
+          chatState.activeTabStatus.set('no_provider');
         },
       ],
     ])('is inert while %s', async (_case, arrange) => {
@@ -1167,7 +1143,7 @@ describe('ShellComponent', () => {
     it('is inert off the chat view', async () => {
       await TestBed.inject(Router).navigate(['/settings']);
       projectState.bootProject.set('test');
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
       fixture.detectChanges();
 
       press({ key: 'Tab', ctrlKey: true });

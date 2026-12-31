@@ -191,7 +191,7 @@ describe('IntegrationsComponent', () => {
 
     projectState = TestBed.inject(ProjectStateService);
     projectState.defaultProject.set('test-project');
-    projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
+    projectState['setStatus'](projectState.defaultProject() ?? '', 'ready');
     refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
     fixture = TestBed.createComponent(IntegrationsComponent);

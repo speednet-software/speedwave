@@ -4,12 +4,17 @@ import { By } from '@angular/platform-browser';
 import { ModelSelectorComponent, type ModelSelection } from './model-selector.component';
 import { TauriService } from '../../../services/tauri.service';
 import { ClaudeControlService } from '../../../services/claude-control.service';
-import { makeChatPair } from '../../../testing/chat-pair';
+import { makeShownPair } from '../../../testing/chat-pair';
 import type { AnthropicModel } from '../../../models/llm';
 import type { ModelPicker, ModelPickerRow } from '../../../models/model-picker';
 
 const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const EFFORT_ORDER = EFFORT_LEVELS;
+
+function showModel(fixture: ComponentFixture<ModelSelectorComponent>, model: string): void {
+  const pair = fixture.componentInstance.pair();
+  fixture.componentRef.setInput('pair', pair && { ...pair, model });
+}
 
 describe('ModelSelectorComponent', () => {
   let fixture: ComponentFixture<ModelSelectorComponent>;
@@ -36,7 +41,7 @@ describe('ModelSelectorComponent', () => {
     } as AnthropicModel,
   ];
 
-  const subscriptionPair = makeChatPair('anthropic_oauth', {
+  const subscriptionPair = makeShownPair('anthropic_oauth', {
     configuration_id: 'anthropic',
     model: 'claude-sonnet-5',
   });
@@ -127,7 +132,7 @@ describe('ModelSelectorComponent', () => {
   });
 
   it('strips only the exact entry-id prefix on the badge, never a coincidental first segment', async () => {
-    const openRouterPair = makeChatPair('open_router', {
+    const openRouterPair = makeShownPair('open_router', {
       configuration_id: 'openrouter',
       model: 'openrouter/anthropic/claude-sonnet-5',
     });
@@ -146,7 +151,7 @@ describe('ModelSelectorComponent', () => {
   });
 
   it('shows the picked model on the badge optimistically after a routed selection', async () => {
-    const openRouterPair = makeChatPair('open_router', {
+    const openRouterPair = makeShownPair('open_router', {
       configuration_id: 'openrouter',
       model: 'openai/o4-mini',
     });
@@ -171,48 +176,10 @@ describe('ModelSelectorComponent', () => {
     fixture.debugElement
       .query(By.css('[data-testid="model-selector-option-meta-llama/llama-3.1-70b-instruct"]'))
       .nativeElement.click();
-    fixture.componentRef.setInput('pickedModel', 'meta-llama/llama-3.1-70b-instruct');
+    showModel(fixture, 'meta-llama/llama-3.1-70b-instruct');
     fixture.detectChanges();
     expect(badge.nativeElement.textContent).toContain('meta-llama/llama-3.1-70b-instruct');
     expect(badge.nativeElement.textContent).not.toContain('openai/o4-mini');
-  });
-
-  async function pickRoutedRow(projectId: string): Promise<HTMLElement> {
-    tauriInvoke.mockImplementation((cmd: string) => {
-      if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
-      if (cmd === 'discover_llm_models')
-        return Promise.resolve({ models: [{ id: 'meta-llama/llama-3.1-70b-instruct' }] });
-      if (cmd === 'get_effort_pin') return Promise.resolve(null);
-      return Promise.reject(new Error(`unexpected: ${cmd}`));
-    });
-    fixture.componentRef.setInput('projectId', projectId);
-    fixture.componentRef.setInput('pair', makeChatPair('open_router', { model: 'openai/o4-mini' }));
-    fixture.detectChanges();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    const badge = fixture.debugElement.query(By.css('[data-testid="composer-model-badge"]'));
-    badge.nativeElement.click();
-    await fixture.whenStable();
-    await fixture.componentInstance.whenOptionsSettled();
-    fixture.detectChanges();
-    fixture.debugElement
-      .query(By.css('[data-testid="model-selector-option-meta-llama/llama-3.1-70b-instruct"]'))
-      .nativeElement.click();
-    fixture.detectChanges();
-    return badge.nativeElement as HTMLElement;
-  }
-
-  it('gives the badge back to the model the session runs when the tab hands a refused pick back', async () => {
-    const badge = await pickRoutedRow('proj-or-refused');
-    fixture.componentRef.setInput('pickedModel', 'meta-llama/llama-3.1-70b-instruct');
-    fixture.detectChanges();
-    expect(badge.textContent).toContain('meta-llama/llama-3.1-70b-instruct');
-
-    fixture.componentRef.setInput('pickedModel', '');
-    fixture.detectChanges();
-
-    expect(badge.textContent).toContain('openai/o4-mini');
-    expect(badge.textContent).not.toContain('meta-llama/llama-3.1-70b-instruct');
   });
 
   it('keeps the active-mark slot at a fixed width so every row label starts at the same edge', async () => {
@@ -683,8 +650,8 @@ describe('ModelSelectorComponent', () => {
     expect(opus.query(By.css('[data-testid="model-selector-default-badge"]'))).toBeFalsy();
   });
 
-  it('keeps the check mark on the row of a 1M session model', async () => {
-    fixture.componentRef.setInput('sessionModel', 'claude-opus-4-1[1m]');
+  it('keeps the check mark on the row of a 1M model', async () => {
+    showModel(fixture, 'claude-opus-4-1[1m]');
     await fixture.whenStable();
     fixture.componentInstance.openCombobox();
     await fixture.componentInstance.whenOptionsSettled();
@@ -884,7 +851,7 @@ describe('ModelSelectorComponent', () => {
   });
 
   it('local discovery uses the address of the configuration, never its id, as the URL', async () => {
-    const localPair = makeChatPair(
+    const localPair = makeShownPair(
       'local',
       { configuration_id: 'my-ollama', model: 'my-ollama/llama3.3' },
       { base_url: 'http://host.docker.internal:11434' }
@@ -905,7 +872,7 @@ describe('ModelSelectorComponent', () => {
   });
 
   it('shows a discovery error when the local summary carries no base_url', async () => {
-    const localPairNoUrl = makeChatPair(
+    const localPairNoUrl = makeShownPair(
       'local',
       { configuration_id: 'my-ollama', model: 'my-ollama/llama3.3' },
       { base_url: null }
@@ -938,7 +905,7 @@ describe('ModelSelectorComponent', () => {
       },
     ];
 
-    const openRouterPair = makeChatPair('open_router', {
+    const openRouterPair = makeShownPair('open_router', {
       configuration_id: 'openrouter',
       model: 'openrouter/model-a',
     });
@@ -956,7 +923,7 @@ describe('ModelSelectorComponent', () => {
     fixture.detectChanges();
     expect(fixture.componentInstance['options']()).toEqual(expectedOptions);
 
-    const localPair = makeChatPair(
+    const localPair = makeShownPair(
       'local',
       { configuration_id: 'my-ollama', model: 'my-ollama/model-a' },
       { base_url: 'http://host.docker.internal:11434' }
@@ -977,7 +944,7 @@ describe('ModelSelectorComponent', () => {
   });
 
   it('a routed row click carries the discovered window of that row, or null without one', async () => {
-    const localPair = makeChatPair(
+    const localPair = makeShownPair(
       'local',
       { configuration_id: 'my-litellm', model: 'my-litellm/gemma-4-26b-a4b' },
       { base_url: 'https://litellm.example' }
@@ -1017,7 +984,7 @@ describe('ModelSelectorComponent', () => {
   });
 
   it('reuses cached discovery results on a second open, but re-probes on a provider/base_url change', async () => {
-    const localPair = makeChatPair(
+    const localPair = makeShownPair(
       'local',
       { configuration_id: 'my-ollama', model: 'my-ollama/llama3.3' },
       { base_url: 'http://host.docker.internal:11434' }
@@ -1046,7 +1013,7 @@ describe('ModelSelectorComponent', () => {
     expect(discoverCalls).toBe(1);
 
     fixture.componentInstance.open.set(false);
-    const otherLocalPair = makeChatPair(
+    const otherLocalPair = makeShownPair(
       'local',
       { model: null },
       { base_url: 'http://host.docker.internal:9999' }
@@ -1072,7 +1039,7 @@ describe('ModelSelectorComponent', () => {
   });
 
   it('shows the last discovered routed list, marked as not refreshed, when a new selector instance cannot reach the provider', async () => {
-    const openRouterPair = makeChatPair('open_router', {
+    const openRouterPair = makeShownPair('open_router', {
       configuration_id: 'openrouter',
       model: 'openai/o4-mini',
     });
@@ -1118,7 +1085,7 @@ describe('ModelSelectorComponent', () => {
   });
 
   it('drops the not-refreshed marker once a retry reaches the provider again', async () => {
-    const openRouterPair = makeChatPair('open_router', {
+    const openRouterPair = makeShownPair('open_router', {
       configuration_id: 'openrouter',
       model: 'openai/o4-mini',
     });
@@ -1159,7 +1126,7 @@ describe('ModelSelectorComponent', () => {
   });
 
   it('shows the failure message with no list when a routed provider was never reached', async () => {
-    const openRouterPair = makeChatPair('open_router', {
+    const openRouterPair = makeShownPair('open_router', {
       configuration_id: 'openrouter',
       model: 'openai/o4-mini',
     });
@@ -1189,7 +1156,7 @@ describe('ModelSelectorComponent', () => {
   });
 
   it("shows a routed provider's failure even while a chat session is on its way", async () => {
-    const openRouterPair = makeChatPair('open_router', {
+    const openRouterPair = makeShownPair('open_router', {
       configuration_id: 'openrouter',
       model: 'openai/o4-mini',
     });
@@ -1267,7 +1234,7 @@ describe('ModelSelectorComponent', () => {
         return Promise.reject(new Error(`unexpected: ${cmd}`));
       });
       fixture.componentRef.setInput('projectId', `proj-${kind}`);
-      fixture.componentRef.setInput('pair', makeChatPair(kind, { model: 'some-model' }));
+      fixture.componentRef.setInput('pair', makeShownPair(kind, { model: 'some-model' }));
       fixture.detectChanges();
       await settle();
       fixture.debugElement.query(By.css('[data-testid="effort-segment"]')).nativeElement.click();
@@ -1294,7 +1261,7 @@ describe('ModelSelectorComponent', () => {
       fixture.componentRef.setInput('tabId', 'tab-1');
       fixture.componentRef.setInput('streaming', false);
       fixture.componentRef.setInput('projectId', 'proj-no-stops');
-      fixture.componentRef.setInput('pair', makeChatPair('local', { model: 'some-model' }));
+      fixture.componentRef.setInput('pair', makeShownPair('local', { model: 'some-model' }));
       fixture.detectChanges();
       await settle();
       (
@@ -1312,7 +1279,7 @@ describe('ModelSelectorComponent', () => {
     }
 
     it('closes the effort popover when the project changes', async () => {
-      fixture.componentRef.setInput('pair', makeChatPair('local', { model: 'some-model' }));
+      fixture.componentRef.setInput('pair', makeShownPair('local', { model: 'some-model' }));
       fixture.componentRef.setInput('projectId', 'proj-a');
       fixture.detectChanges();
       await settle();
@@ -1382,7 +1349,7 @@ describe('ModelSelectorComponent', () => {
         return Promise.reject(new Error(`unexpected: ${cmd}`));
       });
       fixture.componentRef.setInput('projectId', 'proj-local-claude-alias');
-      fixture.componentRef.setInput('pair', makeChatPair('local', { model: 'claude-sonnet-5' }));
+      fixture.componentRef.setInput('pair', makeShownPair('local', { model: 'claude-sonnet-5' }));
       fixture.detectChanges();
       await settle();
       fixture.debugElement.query(By.css('[data-testid="effort-segment"]')).nativeElement.click();
@@ -1520,13 +1487,13 @@ describe('ModelSelectorComponent', () => {
     expect(search()).toBeFalsy();
   });
 
-  it('re-fetches the effort pin when a new session starts', async () => {
+  it('re-fetches the effort pin when the tab runs another model', async () => {
     await fixture.whenStable();
     fixture.detectChanges();
     const getEffortPinCalls = () =>
       tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'get_effort_pin').length;
     const callsBefore = getEffortPinCalls();
-    fixture.componentRef.setInput('sessionModel', 'claude-sonnet-5');
+    showModel(fixture, 'claude-opus-4-1');
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -1534,8 +1501,8 @@ describe('ModelSelectorComponent', () => {
     expect(getEffortPinCalls()).toBeGreaterThan(callsBefore);
   });
 
-  it('does not reload the effort pin on a no-op sessionModel update (same value re-set)', async () => {
-    fixture.componentRef.setInput('sessionModel', 'claude-sonnet-5');
+  it('does not reload the effort pin when the same model is read again', async () => {
+    showModel(fixture, 'claude-sonnet-5');
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -1543,7 +1510,7 @@ describe('ModelSelectorComponent', () => {
       tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'get_effort_pin').length;
     const callsBefore = getEffortPinCalls();
 
-    fixture.componentRef.setInput('sessionModel', 'claude-sonnet-5');
+    showModel(fixture, 'claude-sonnet-5');
     fixture.detectChanges();
     await fixture.whenStable();
 
@@ -1589,7 +1556,7 @@ describe('ModelSelectorComponent', () => {
       Promise.reject(new Error(`unexpected: ${cmd}`))
     );
     fixture.componentRef.setInput('projectId', 'proj-without-default');
-    fixture.componentRef.setInput('pair', makeChatPair('local', { model: 'some-model' }));
+    fixture.componentRef.setInput('pair', makeShownPair('local', { model: 'some-model' }));
     fixture.detectChanges();
     await settle();
 
@@ -1616,7 +1583,7 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
   let fixture: ComponentFixture<ModelSelectorComponent>;
   let tauriInvoke: ReturnType<typeof vi.fn>;
 
-  const unstarted = makeChatPair('anthropic_oauth', { model: null, state: 'next_new_chat' });
+  const unstarted = makeShownPair('anthropic_oauth', { model: null });
 
   const catalog: AnthropicModel[] = [
     {
@@ -1675,14 +1642,14 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
     return (badge.firstChild?.textContent ?? '').trim();
   }
 
-  it('shows the live session model, as its catalog family label, when the config carries none', async () => {
-    fixture.componentRef.setInput('sessionModel', 'claude-fable-5');
+  it('shows the model of the pair as its catalog family label', async () => {
+    showModel(fixture, 'claude-fable-5');
     await fixture.whenStable();
     fixture.detectChanges();
     expect(badgeText()).toBe('Fable 5');
   });
 
-  it('shows "default" only when neither a session, a pin, nor history knows the model', async () => {
+  it('shows "default" only when neither the pair nor a saved model names one', async () => {
     await fixture.whenStable();
     fixture.detectChanges();
     expect(badgeText()).toBe('default');
@@ -1738,7 +1705,7 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
     expect(badgeText()).toBe('some-mystery-value');
   });
 
-  it('prefers the live session model over the model of the pair (wire switch truth)', async () => {
+  it('shows a wire id of the pair without the prefix of its configuration', async () => {
     tauriInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === 'list_effort_levels') return EFFORT_ORDER;
       if (cmd === 'list_anthropic_models') return catalog;
@@ -1749,42 +1716,20 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
     fixture.componentRef.setInput('projectId', 'proj-2');
     fixture.componentRef.setInput(
       'pair',
-      makeChatPair('open_router', { configuration_id: 'openrouter', model: 'x-ai/grok-4.3' })
+      makeShownPair('open_router', { configuration_id: 'openrouter', model: 'x-ai/grok-4.3' })
     );
-    fixture.componentRef.setInput('sessionModel', 'openrouter/ai21/jamba-large-1.7');
+    showModel(fixture, 'openrouter/ai21/jamba-large-1.7');
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
     expect(badgeText()).toBe('ai21/jamba-large-1.7');
   });
 
-  it('prefers the live session model over the pre-session hint', async () => {
+  it('prefers the model of the pair over the saved model', async () => {
     fixture.componentRef.setInput('pair', { ...unstarted, saved_model: 'claude-fable-5[1m]' });
-    fixture.componentRef.setInput('sessionModel', 'claude-opus-4-8');
+    showModel(fixture, 'claude-opus-4-8');
     fixture.detectChanges();
     await fixture.whenStable();
-    fixture.detectChanges();
-    expect(badgeText()).toBe('opus-4.8');
-  });
-
-  it('follows the tab pick fed through pickedModel and falls back to the model of the pair when it clears', async () => {
-    fixture.componentRef.setInput(
-      'pair',
-      makeChatPair('anthropic_oauth', { model: 'claude-opus-4-8' })
-    );
-    fixture.componentRef.setInput('sessionModel', 'claude-opus-4-8');
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    fixture.componentRef.setInput('pickedModel', 'claude-fable-5');
-    fixture.detectChanges();
-    expect(badgeText()).toBe('Fable 5');
-
-    fixture.componentRef.setInput('pickedModel', '');
-    fixture.componentRef.setInput('sessionModel', '');
-    fixture.detectChanges();
-    await fixture.whenStable();
-    await new Promise((resolve) => setTimeout(resolve, 0));
     fixture.detectChanges();
     expect(badgeText()).toBe('opus-4.8');
   });
@@ -1843,7 +1788,7 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
       pickerRows = twoRows();
       fixture.componentRef.setInput(
         'pair',
-        makeChatPair('anthropic_oauth', { model: 'claude-opus-4-8' })
+        makeShownPair('anthropic_oauth', { model: 'claude-opus-4-8' })
       );
       await render();
 
@@ -1853,29 +1798,11 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
 
     it('shows the plan default row for a tab launched without a pin', async () => {
       pickerRows = twoRows();
-      fixture.componentRef.setInput('pair', makeChatPair('anthropic_oauth'));
+      fixture.componentRef.setInput('pair', makeShownPair('anthropic_oauth'));
       await render();
 
       expect(badgeText()).toBe('Fable 5');
       expect(await currentRowId()).toBe('claude-fable-5');
-    });
-
-    it('yields to the live session model and to a tab pick', async () => {
-      pickerRows = twoRows();
-      fixture.componentRef.setInput(
-        'pair',
-        makeChatPair('anthropic_oauth', { model: 'claude-opus-4-8' })
-      );
-      await render();
-
-      fixture.componentRef.setInput('sessionModel', 'claude-fable-5');
-      fixture.detectChanges();
-      expect(badgeText()).toBe('Fable 5');
-
-      fixture.componentRef.setInput('sessionModel', '');
-      fixture.componentRef.setInput('pickedModel', 'claude-fable-5');
-      fixture.detectChanges();
-      expect(badgeText()).toBe('Fable 5');
     });
   });
 
@@ -1893,7 +1820,7 @@ describe('ModelSelectorComponent badge fallback (the pair names no model)', () =
     );
     expect(option).toBeTruthy();
     option.nativeElement.click();
-    fixture.componentRef.setInput('pickedModel', 'claude-fable-5');
+    showModel(fixture, 'claude-fable-5');
     fixture.detectChanges();
     expect(badgeText()).toBe('Fable 5');
   });
@@ -1960,7 +1887,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
     pin: string | null,
     rows: ModelPickerRow[] | null = rowsFromCatalog()
   ): void {
-    fixture.componentRef.setInput('pair', makeChatPair('anthropic_oauth', { model }));
+    fixture.componentRef.setInput('pair', makeShownPair('anthropic_oauth', { model }));
     invoke.mockImplementation((cmd: string) => {
       if (cmd === 'list_effort_levels') return Promise.resolve(EFFORT_ORDER);
       if (cmd === 'list_anthropic_models') return Promise.resolve(catalog);
@@ -2163,7 +2090,7 @@ describe('ModelSelectorComponent effort slider — per-model stop restriction', 
   it('resolves a doubled 1M wire suffix to its catalog entry for the label and effort default', async () => {
     setModelAndPin(tauriInvoke, 'claude-sonnet-5', null);
     fixture.componentRef.setInput('projectId', 'proj-double-1m');
-    fixture.componentRef.setInput('sessionModel', 'claude-opus-4-7[1m][1m]');
+    showModel(fixture, 'claude-opus-4-7[1m][1m]');
     await flush(fixture);
 
     expect(

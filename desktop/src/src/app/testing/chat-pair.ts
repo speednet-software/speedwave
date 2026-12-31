@@ -1,4 +1,10 @@
-import type { ChatPair, ConfigurationKind, ConfigurationView } from '../models/llm-configuration';
+import type {
+  ChatPair,
+  ConfigurationKind,
+  ConfigurationView,
+  ShownPair,
+  TabPairAnswer,
+} from '../models/llm-configuration';
 
 /**
  * Pair of a tab whose session runs on a configuration of `kind`.
@@ -17,7 +23,6 @@ export function makeChatPair(
     model: null,
     configuration_id: id,
     context_tokens: null,
-    state: 'running',
     configuration: {
       id,
       kind,
@@ -30,9 +35,37 @@ export function makeChatPair(
       has_custom_headers: false,
       status: 'server_configured',
       works_with: [],
-      can_sign_in: false,
+      can_sign_in: kind === 'anthropic_oauth' || kind === 'chatgpt_oauth',
       ...configuration,
     },
     ...pair,
   };
+}
+
+/**
+ * Answer of `get_chat_pair` for a tab whose session runs on a configuration of `kind`.
+ * @param kind - Kind of the configuration.
+ * @param pair - Fields of the pair that differ.
+ * @param configuration - Fields of the configuration that differ.
+ */
+export function makeRunningPair(
+  kind: ConfigurationKind,
+  pair: Partial<ChatPair> = {},
+  configuration: Partial<ConfigurationView> = {}
+): TabPairAnswer {
+  return { ...makeChatPair(kind, pair, configuration), state: 'running', session_id: null };
+}
+
+/**
+ * Pair a tab shows on a configuration of `kind`.
+ * @param kind - Kind of the configuration.
+ * @param pair - Fields of the pair that differ.
+ * @param configuration - Fields of the configuration that differ.
+ */
+export function makeShownPair(
+  kind: ConfigurationKind,
+  pair: Partial<ShownPair> = {},
+  configuration: Partial<ConfigurationView> = {}
+): ShownPair {
+  return { ...makeChatPair(kind, pair, configuration), saved_model: pair.saved_model ?? null };
 }

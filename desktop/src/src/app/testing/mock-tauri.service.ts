@@ -1,3 +1,19 @@
+import type { ChatSelection, StartedOn } from '../models/llm-configuration';
+
+const STARTS = ['start_chat', 'resume_conversation', 'retry_last_turn'];
+
+function startedOnWhatWasAsked(args?: Record<string, unknown>): StartedOn {
+  return {
+    harness: 'claude-code',
+    model: null,
+    configuration_id: '',
+    context_tokens: null,
+    configuration: null,
+    left: null,
+    ...(args?.['selection'] as ChatSelection | undefined),
+  } as StartedOn;
+}
+
 /** Shared mock for TauriService used across Angular test files. */
 export class MockTauriService {
   invokeHandler: (
@@ -30,7 +46,10 @@ export class MockTauriService {
       options === undefined
         ? this.invokeHandler(cmd, args)
         : this.invokeHandler(cmd, args, options);
-    return result as Promise<T>;
+    const answer = await result;
+    return (
+      answer === undefined && STARTS.includes(cmd) ? startedOnWhatWasAsked(args) : answer
+    ) as T;
   }
 
   /**

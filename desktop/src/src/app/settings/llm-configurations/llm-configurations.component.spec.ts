@@ -1,6 +1,9 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { By } from '@angular/platform-browser';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { LlmConfigurationsComponent } from './llm-configurations.component';
+import { AuthTerminalComponent } from '../auth-terminal.component';
+import { ChatStateService } from '../../services/chat-state.service';
 import { TauriService } from '../../services/tauri.service';
 import { LoggerService } from '../../services/logger.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
@@ -262,6 +265,30 @@ describe('LlmConfigurationsComponent', () => {
     await click('llm-action-sign-in');
 
     expect(el.querySelector('app-auth-terminal')).not.toBeNull();
+  });
+
+  it('opens the sign-in a chat asked for, also while credentials are stored', async () => {
+    await render();
+    fixture.componentRef.setInput('signInTo', 'anthropic');
+    fixture.detectChanges();
+
+    expect(q('llm-config-anthropic').querySelector('app-auth-terminal')).not.toBeNull();
+  });
+
+  it('closes the sign-in once that configuration is signed in and tells the tabs', async () => {
+    const signInChanged = vi.spyOn(TestBed.inject(ChatStateService), 'signInChanged');
+    await render();
+    fixture.componentRef.setInput('signInTo', 'anthropic');
+    fixture.detectChanges();
+
+    fixture.debugElement
+      .query(By.directive(AuthTerminalComponent))
+      .triggerEventHandler('done', undefined);
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(el.querySelector('app-auth-terminal')).toBeNull();
+    expect(signInChanged).toHaveBeenCalledExactlyOnceWith('proj');
   });
 
   it('groups the add menu and disables a kind with its reason', async () => {

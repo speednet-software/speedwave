@@ -23,7 +23,7 @@ import { CLAUDE_MODEL_SWITCH_FAILED_EVENT } from '../models/claude-control';
 import { CHAT_SESSION_EVENT, type ChatSessionEventKind } from '../models/notifications';
 import { CHAT_TITLE_CHANGED_EVENT } from '../models/chat';
 import type { ChatSelection, ConfigurationKind } from '../models/llm-configuration';
-import { makeChatPair } from '../testing/chat-pair';
+import { makeRunningPair } from '../testing/chat-pair';
 import { DEFAULT_CONTEXT_TOKENS } from '../models/llm';
 import { SETTLED_PENDING_CHANGES } from '../testing/pending-changes';
 
@@ -59,12 +59,7 @@ describe('ChatStateService', () => {
         case 'start_containers':
           return undefined;
         case 'get_provider_readiness':
-          return {
-            api_key_configured: false,
-            oauth_authenticated: true,
-            needs_anthropic_auth: true,
-            provider_configured: true,
-          };
+          return { status: 'ready' };
         case 'get_pending_changes':
           return SETTLED_PENDING_CHANGES;
         case 'start_chat':
@@ -107,8 +102,8 @@ describe('ChatStateService', () => {
 
     it('starts the session of a tab for its own project', async () => {
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.setStatus('acme', 'ready');
-      projectState.setStatus('resql', 'ready');
+      projectState['setStatus']('acme', 'ready');
+      projectState['setStatus']('resql', 'ready');
       const spy = vi.spyOn(mockTauri, 'invoke');
       await openTwoProjects();
       const startCalls = () =>
@@ -220,7 +215,7 @@ describe('ChatStateService', () => {
 
     it('closing one tab at the limit opens the new-tab controls again', async () => {
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.setStatus('acme', 'ready');
+      projectState['setStatus']('acme', 'ready');
       let last = '';
       while (service.canOpenTab()) last = await service.openTab('acme');
       expect(service.newChatBlockedReason()).toBe(CHAT_TAB_LIMIT_NOTICE);
@@ -285,7 +280,7 @@ describe('ChatStateService', () => {
 
     it('keeps the tabs of other projects answering while a new project stack starts', async () => {
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
       await service.init();
       const first = service.activeTabId();
       const pendingStart = createDeferred<undefined>();
@@ -533,12 +528,7 @@ describe('ChatStateService', () => {
       return { card_id: id, project, session_id: session, turn_in_progress: turn, pair: null };
     }
 
-    const NO_PROVIDER = {
-      api_key_configured: false,
-      oauth_authenticated: false,
-      needs_anthropic_auth: false,
-      provider_configured: false,
-    };
+    const NO_PROVIDER = { status: 'no_provider' };
 
     let calls: { cmd: string; args?: Record<string, unknown> }[];
     let failingSessions: string[];
@@ -575,6 +565,11 @@ describe('ChatStateService', () => {
 
     function invoked(cmd: string): Record<string, unknown>[] {
       return calls.filter((c) => c.cmd === cmd).map((c) => c.args ?? {});
+    }
+
+    async function providerSaved(project: string): Promise<void> {
+      delete projectAnswers[project];
+      await TestBed.inject(ProjectStateService).refreshReadiness(project);
     }
 
     async function startApp(): Promise<void> {
@@ -630,15 +625,11 @@ describe('ChatStateService', () => {
         const pair = { harness: 'claude-code', model: 'qwen', configuration_id: 'local' };
         answerWith([{ ...card(CARD_A, SESSION_A, false, 'other'), pair }], CARD_A);
         projectAnswers['other'] = { get_provider_readiness: () => NO_PROVIDER };
-        const projectState = TestBed.inject(ProjectStateService);
         await startApp();
         TestBed.tick();
         await vi.waitFor(() => expect(savedSnapshots().at(-1)?.cards[0].pair).toEqual(pair));
 
-        projectState.applyAuthStatus('other', {
-          ...NO_PROVIDER,
-          provider_configured: true,
-        } as never);
+        void providerSaved('other');
 
         await vi.waitFor(() =>
           expect(invoked('resume_conversation')).toEqual([
@@ -746,7 +737,6 @@ describe('ChatStateService', () => {
       it('saves a held card cut off mid-turn as cut off until its resume marks it once', async () => {
         answerWith([card(CARD_A, SESSION_A, true, 'other')], CARD_A);
         projectAnswers['other'] = { get_provider_readiness: () => NO_PROVIDER };
-        const projectState = TestBed.inject(ProjectStateService);
 
         await startApp();
         TestBed.tick();
@@ -754,14 +744,13 @@ describe('ChatStateService', () => {
 
         expect(savedSnapshots().at(-1)!.cards).toEqual([card(CARD_A, SESSION_A, true, 'other')]);
 
-        projectState.applyAuthStatus('other', {
-          ...NO_PROVIDER,
-          provider_configured: true,
-        } as never);
+        void providerSaved('other');
         await vi.waitFor(() => expect(service.tabs().get(CARD_A)!.sessionEnded()).toBe(false));
         TestBed.tick();
         await vi.waitFor(() =>
-          expect(savedSnapshots().at(-1)!.cards).toEqual([card(CARD_A, SESSION_A, false, 'other')])
+          expect(savedSnapshots().at(-1)!.cards).toEqual([
+            { ...card(CARD_A, SESSION_A, false, 'other'), pair: expect.anything() },
+          ])
         );
 
         const marks = service
@@ -775,13 +764,9 @@ describe('ChatStateService', () => {
         answerWith([card(CARD_A, SESSION_A, true, 'other')], CARD_A);
         projectAnswers['other'] = { get_provider_readiness: () => NO_PROVIDER };
         failingSessions.push(SESSION_A);
-        const projectState = TestBed.inject(ProjectStateService);
         await startApp();
         const store = service.tabs().get(CARD_A)!;
-        projectState.applyAuthStatus('other', {
-          ...NO_PROVIDER,
-          provider_configured: true,
-        } as never);
+        void providerSaved('other');
         await vi.waitFor(() => expect(indexOfCall('resume_conversation', 'other')).not.toBe(-1));
         await vi.waitFor(() => expect(store.sessionStartInFlightFromState()).toBe(false));
 
@@ -799,13 +784,9 @@ describe('ChatStateService', () => {
         answerWith([card(CARD_A, SESSION_A, false, 'other'), card(CARD_B, SESSION_B)], CARD_B);
         projectAnswers['other'] = { get_provider_readiness: () => NO_PROVIDER };
         failingSessions.push(SESSION_A);
-        const projectState = TestBed.inject(ProjectStateService);
         await startApp();
 
-        projectState.applyAuthStatus('other', {
-          ...NO_PROVIDER,
-          provider_configured: true,
-        } as never);
+        void providerSaved('other');
         await vi.waitFor(() =>
           expect(service.tabs().get(CARD_A)!.messages.at(-1)?.blocks[0]).toEqual(
             expect.objectContaining({
@@ -857,10 +838,7 @@ describe('ChatStateService', () => {
         expect(invoked('resume_conversation')).toEqual([]);
         expect(invoked('close_chat_tab')).toEqual([]);
 
-        projectState.applyAuthStatus('other', {
-          ...NO_PROVIDER,
-          provider_configured: true,
-        } as never);
+        void providerSaved('other');
         await vi.waitFor(() => expect(invoked('resume_conversation')).toHaveLength(1));
 
         expect(invoked('resume_conversation')[0]).toEqual(
@@ -883,14 +861,10 @@ describe('ChatStateService', () => {
       it('leaves a held card alone when it was closed before its project became ready', async () => {
         answerWith([card(CARD_A, SESSION_A, false, 'other'), card(CARD_B, SESSION_B)], CARD_B);
         projectAnswers['other'] = { get_provider_readiness: () => NO_PROVIDER };
-        const projectState = TestBed.inject(ProjectStateService);
         await startApp();
 
         await service.requestCloseTab(CARD_A);
-        projectState.applyAuthStatus('other', {
-          ...NO_PROVIDER,
-          provider_configured: true,
-        } as never);
+        void providerSaved('other');
         await Promise.resolve();
 
         expect(indexOfCall('resume_conversation', 'other')).toBe(-1);
@@ -1195,7 +1169,7 @@ describe('ChatStateService', () => {
         expect(savedSnapshots()).toEqual([]);
         resumed.resolve();
         await vi.waitFor(() => expect(savedSnapshots().length).toBeGreaterThan(0));
-        expect(latest().cards).toEqual([card(CARD_A, SESSION_A)]);
+        expect(latest().cards).toEqual([{ ...card(CARD_A, SESSION_A), pair: expect.anything() }]);
       });
     });
   });
@@ -1223,10 +1197,10 @@ describe('ChatStateService', () => {
 
         expect(store1.card().pair?.model ?? null).toBe('claude-haiku-4-5');
         expect(store2.card().pair?.model ?? null).toBeNull();
-        expect(store2.pickedModel()).toBe('');
+        expect(store2.chatPair()?.model ?? null).toBeNull();
 
         const projectState = TestBed.inject(ProjectStateService);
-        projectState.setStatus('test', 'ready');
+        projectState['setStatus']('test', 'ready');
         invokeSpy.mockClear();
         await store2.startChatSession();
         const tab2Start = invokeSpy.mock.calls.find(([cmd]) => cmd === 'start_chat');
@@ -1250,9 +1224,9 @@ describe('ChatStateService', () => {
         });
 
         service.activateTab(tab1);
-        expect(service.pickedModel()).toBe('claude-haiku-4-5');
+        expect(service.chatPair()?.model).toBe('claude-haiku-4-5');
         service.activateTab(tab2);
-        expect(service.pickedModel()).toBe('');
+        expect(service.chatPair()?.model ?? null).toBeNull();
       });
     });
 
@@ -1578,7 +1552,7 @@ describe('ChatStateService', () => {
 
       beforeEach(() => {
         const projectState = TestBed.inject(ProjectStateService);
-        projectState.setStatus('test', 'ready');
+        projectState['setStatus']('test', 'ready');
       });
 
       it('opens a new active tab and leaves the open conversation as it is', async () => {
@@ -1619,7 +1593,7 @@ describe('ChatStateService', () => {
       });
 
       it('refuses while no project is ready, opening no tab', async () => {
-        TestBed.inject(ProjectStateService).setStatus('test', 'loading');
+        TestBed.inject(ProjectStateService)['setStatus']('test', 'loading');
 
         expect(service.newChatBlockedReason()).toBe(NEW_CONVERSATION_BUSY);
         await expect(service.openNewChat()).rejects.toThrow(NEW_CONVERSATION_BUSY);
@@ -2564,7 +2538,7 @@ describe('ChatStateService', () => {
     };
 
     function liveConversation(apply: () => Promise<unknown> = async () => undefined): void {
-      TestBed.inject(ProjectStateService).setStatus('test', 'ready');
+      TestBed.inject(ProjectStateService)['setStatus']('test', 'ready');
       mockTauri.invokeHandler = async (cmd: string) =>
         cmd === 'apply_chat_effort' ? apply() : undefined;
       service.handleStreamChunk({
@@ -2670,7 +2644,6 @@ describe('ChatStateService', () => {
       expect(stopped).toBeGreaterThan(-1);
       expect(indexOfCall(calls, switchedModel)).toBeGreaterThan(failedRestart);
       expect(indexOfCall(calls, appliedEffort('xhigh'))).toBeGreaterThan(failedRestart);
-      expect(service.pendingModelOverride()).toBeNull();
     });
   });
 
@@ -2964,6 +2937,119 @@ describe('ChatStateService', () => {
     });
   });
 
+  describe('a sign-in belongs to a configuration and a tab', () => {
+    const AUTH_ERROR = {
+      chunk_type: 'Error' as const,
+      data: { content: 'Not logged in', turn_ended: true, kind: 'authentication_failed' as const },
+    };
+    let kinds: Record<string, ConfigurationKind>;
+    let signIn: string;
+    let refusal: string | null;
+    let calls: { cmd: string; args?: Record<string, unknown> }[];
+
+    beforeEach(async () => {
+      kinds = {};
+      signIn = 'signed_out';
+      refusal = null;
+      calls = [];
+      const base = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd, args) => {
+        calls.push({ cmd, args });
+        const kind = kinds[args?.['tabId'] as string] ?? 'open_router';
+        let answer: unknown;
+        if (cmd === 'get_chat_pair') answer = makeRunningPair(kind);
+        else if (cmd === 'get_sign_in') answer = signIn;
+        else if (cmd === 'start_chat' && refusal !== null) throw refusal;
+        else answer = await base(cmd, args);
+        return answer;
+      };
+      await TestBed.inject(ProjectStateService).init();
+      await service.init();
+    });
+
+    async function openTabOn(kind: ConfigurationKind): Promise<string> {
+      const id = await service.openTabInCurrentProject();
+      kinds[id] = kind;
+      await service.tabs().get(id)?.refreshChatPair();
+      return id;
+    }
+
+    function callsOf(cmd: string, tabId: string): unknown[] {
+      return calls.filter((c) => c.cmd === cmd && c.args?.['tabId'] === tabId);
+    }
+
+    it('an expired sign-in stops the input of its tab only, whatever the default is', async () => {
+      const routed = service.activeStore();
+      const signedOut = await openTabOn('anthropic_oauth');
+
+      service.activeStore().handleStreamChunk(AUTH_ERROR);
+      await vi.waitFor(() =>
+        expect(service.tabs().get(signedOut)?.signInNeeded()?.name).toBe('name of anthropic_oauth')
+      );
+
+      expect(service.tabs().get(signedOut)?.inputBlocked()).toBe(true);
+      expect(routed.inputBlocked()).toBe(false);
+      expect(routed.signInNeeded()).toBeNull();
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
+      expect(service.newChatBlockedReason()).toBe('');
+    });
+
+    it('a sign-in in the settings lets every tab that waits for it go on', async () => {
+      refusal = 'Claude is not authenticated. Please authenticate first.';
+      kinds = { [service.activeTabId()]: 'anthropic_oauth' };
+      const first = service.activeStore();
+      await first.refreshChatPair();
+      first.resetForNewConversation();
+      await first.init();
+      await vi.waitFor(() => expect(first.signInNeeded()).not.toBeNull());
+      const started = callsOf('start_chat', first.tabId).length;
+      refusal = null;
+      signIn = 'signed_in';
+
+      await service.signInChanged('test');
+
+      expect(first.signInNeeded()).toBeNull();
+      expect(callsOf('start_chat', first.tabId)).toHaveLength(started + 1);
+    });
+
+    it('trying a failed start again brings the containers up when they are down', async () => {
+      refusal = 'container is not running';
+      const store = service.activeStore();
+      store.resetForNewConversation();
+      await store.init();
+      await vi.waitFor(() => expect(store.startError()).toBe(refusal));
+      refusal = null;
+      const answer = mockTauri.invokeHandler;
+      let run = false;
+      mockTauri.invokeHandler = async (cmd, args) => {
+        if (cmd === 'start_containers') run = true;
+        return cmd === 'check_containers_running' ? run : answer(cmd, args);
+      };
+      const invoke = vi.spyOn(mockTauri, 'invoke');
+
+      await service.retryFailedStart();
+
+      await vi.waitFor(() => expect(store.startError()).toBe(''));
+      expect(invoke).toHaveBeenCalledWith('start_containers', { project: 'test' });
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
+    });
+
+    it('a start that waited for an apply runs again once the project is ready', async () => {
+      refusal = 'the running containers cannot serve it until its changes are applied';
+      const store = service.activeStore();
+      store.resetForNewConversation();
+      await store.init();
+      await vi.waitFor(() => expect(store.startError()).toBe(refusal));
+      refusal = null;
+
+      await TestBed.inject(ProjectStateService).applyChanges('test', 'plan-1', true);
+
+      await vi.waitFor(() => expect(store.startError()).toBe(''));
+      await vi.waitFor(() => expect(store.sessionStartInFlightFromState()).toBe(false));
+      expect(store.startError()).toBe('');
+    });
+  });
+
   describe('plan usage limits (get_usage) and the rate_limit_event signal', () => {
     const NOW = Date.parse('2026-09-18T10:00:00Z');
     const WARNING = {
@@ -2979,7 +3065,7 @@ describe('ChatStateService', () => {
     function useProvider(kind: ConfigurationKind): void {
       const base = mockTauri.invokeHandler;
       mockTauri.invokeHandler = async (cmd, args) => {
-        if (cmd === 'get_chat_pair') return makeChatPair(kind);
+        if (cmd === 'get_chat_pair') return makeRunningPair(kind);
         if (cmd === 'get_plan_usage') {
           usageCalls += 1;
           return {
@@ -3130,15 +3216,14 @@ describe('ChatStateService', () => {
       expect(usageCalls).toBe(0);
     });
 
-    it('drops the limits on logout', async () => {
+    it('drops the limits when the account signs out', async () => {
       useProvider('anthropic_oauth');
-      const projectState = TestBed.inject(ProjectStateService);
       await service.init();
       service.handleStreamChunk({ chunk_type: 'RateLimit', data: WARNING });
       await settle();
       expect(TestBed.inject(PlanUsageService).limits('test', NOW)).not.toBeNull();
 
-      projectState.forceUnconfigured('test');
+      await service.signInChanged('test');
 
       expect(TestBed.inject(PlanUsageService).limits('test', NOW)).toBeNull();
       expect(TestBed.inject(PlanUsageService).lastSignal('test')).toBeNull();
@@ -3356,7 +3441,7 @@ describe('ChatStateService', () => {
       mockTauri.isRunningInTauri = () => true;
       const base = mockTauri.invokeHandler;
       mockTauri.invokeHandler = async (cmd, args) =>
-        cmd === 'get_chat_pair' ? makeChatPair('anthropic_oauth') : base(cmd, args);
+        cmd === 'get_chat_pair' ? makeRunningPair('anthropic_oauth') : base(cmd, args);
       await service.init();
       await service.refreshChatPair();
       service.isStreaming = true;
@@ -3598,7 +3683,7 @@ describe('ChatStateService', () => {
 
     function useKind(kind: ConfigurationKind): void {
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_chat_pair') return makeChatPair(kind);
+        if (cmd === 'get_chat_pair') return makeRunningPair(kind);
         if (cmd === 'get_context_usage') {
           contextCalls += 1;
           if (snapshot instanceof Error) throw snapshot;
@@ -4014,7 +4099,7 @@ describe('ChatStateService', () => {
       (service.activeStore() as unknown as TokensInternal)._lastContextTokens = 25229;
       const calls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_chat_pair') return makeChatPair('local', { context_tokens: 8192 });
+        if (cmd === 'get_chat_pair') return makeRunningPair('local', { context_tokens: 8192 });
         calls.push(cmd);
         if (cmd === 'get_conversation') return { session_id: 'sess-2', messages: [] };
         return undefined;
@@ -4026,13 +4111,13 @@ describe('ChatStateService', () => {
     });
 
     it('starts a fresh session (not resume) when a decider returns "fresh" and history does not fit', async () => {
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
       service.seedSessionId('sess-3');
       (service.activeStore() as unknown as TokensInternal)._lastContextTokens = 25229;
       service.setResumeDecider(() => Promise.resolve('fresh'));
       const calls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_chat_pair') return makeChatPair('local', { context_tokens: 8192 });
+        if (cmd === 'get_chat_pair') return makeRunningPair('local', { context_tokens: 8192 });
         calls.push(cmd);
         return undefined;
       };
@@ -4050,7 +4135,7 @@ describe('ChatStateService', () => {
       service.setResumeDecider(() => Promise.resolve('resume'));
       const calls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_chat_pair') return makeChatPair('local', { context_tokens: 8192 });
+        if (cmd === 'get_chat_pair') return makeRunningPair('local', { context_tokens: 8192 });
         calls.push(cmd);
         if (cmd === 'get_conversation') return { session_id: 'sess-4', messages: [] };
         return undefined;
@@ -4068,7 +4153,7 @@ describe('ChatStateService', () => {
       service.setResumeDecider(() => answer.promise);
       const resumed: unknown[] = [];
       mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
-        if (cmd === 'get_chat_pair') return makeChatPair('local', { context_tokens: 8192 });
+        if (cmd === 'get_chat_pair') return makeRunningPair('local', { context_tokens: 8192 });
         if (cmd === 'resume_conversation') resumed.push(args?.['sessionId']);
         return undefined;
       };
@@ -4090,7 +4175,7 @@ describe('ChatStateService', () => {
       const calls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {
         calls.push(cmd);
-        if (cmd === 'get_chat_pair') return makeChatPair('local', { context_tokens: 200_000 });
+        if (cmd === 'get_chat_pair') return makeRunningPair('local', { context_tokens: 200_000 });
         if (cmd === 'get_conversation') return { session_id: 'sess-window', messages: [] };
         return undefined;
       };
@@ -4109,7 +4194,7 @@ describe('ChatStateService', () => {
       const calls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {
         calls.push(cmd);
-        if (cmd === 'get_chat_pair') return makeChatPair('local', { context_tokens: 8192 });
+        if (cmd === 'get_chat_pair') return makeRunningPair('local', { context_tokens: 8192 });
         if (cmd === 'get_conversation') return { session_id: 'sess-shrunk', messages: [] };
         return undefined;
       };
@@ -4128,7 +4213,7 @@ describe('ChatStateService', () => {
       const calls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {
         calls.push(cmd);
-        if (cmd === 'get_chat_pair') return makeChatPair('local');
+        if (cmd === 'get_chat_pair') return makeRunningPair('local');
         if (cmd === 'get_conversation') return { session_id: 'sess-unknown-window', messages: [] };
         return undefined;
       };
@@ -4162,7 +4247,7 @@ describe('ChatStateService', () => {
 
       projectState.notifyRestartComplete('test');
       expect(service.sessionAwaitedFromState()).toBe(true);
-      read.resolve(makeChatPair('local', { context_tokens: 8192 }));
+      read.resolve(makeRunningPair('local', { context_tokens: 8192 }));
       await vi.waitFor(() => expect(decider).toHaveBeenCalledTimes(1));
       expect(service.sessionAwaitedFromState()).toBe(true);
       answer.resolve('resume');
@@ -4178,7 +4263,7 @@ describe('ChatStateService', () => {
       (service.activeStore() as unknown as TokensInternal)._lastContextTokens = 25229;
       service.setResumeDecider(() => Promise.resolve('resume'));
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_chat_pair') return makeChatPair('local', { context_tokens: 8192 });
+        if (cmd === 'get_chat_pair') return makeRunningPair('local', { context_tokens: 8192 });
         if (cmd === 'get_conversation') return { session_id: 'sess-log-ask', messages: [] };
         return undefined;
       };
@@ -4243,7 +4328,7 @@ describe('ChatStateService', () => {
     });
 
     it('a remount init() mid-resume does not start a competing start_chat', async () => {
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
       service.seedSessionId('sess-mid');
       const pendingResume = createDeferred();
       const calls: string[] = [];
@@ -4277,7 +4362,7 @@ describe('ChatStateService', () => {
     });
 
     it('a remount init() just after resume completes still does not start_chat', async () => {
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
       service.seedSessionId('sess-done');
       const calls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {
@@ -4295,7 +4380,7 @@ describe('ChatStateService', () => {
     });
 
     it('newConversation reset then init() still starts a fresh session', async () => {
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
       service.resetForNewConversation();
       const calls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {

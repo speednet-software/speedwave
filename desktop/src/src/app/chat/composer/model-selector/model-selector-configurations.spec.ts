@@ -5,14 +5,14 @@ import { ModelSelectorComponent, type ModelSelection } from './model-selector.co
 import { TauriService } from '../../../services/tauri.service';
 import type { ModelChoice } from '../../../models/llm-configuration';
 import type { ModelPickerRow } from '../../../models/model-picker';
-import { makeChatPair } from '../../../testing/chat-pair';
+import { makeShownPair } from '../../../testing/chat-pair';
 
 describe('ModelSelectorComponent with configurations', () => {
   let fixture: ComponentFixture<ModelSelectorComponent>;
   let discoveryFails: boolean;
 
-  const localPair = makeChatPair('local', { model: 'qwen' }, { name: 'Local server' });
-  const subscriptionPair = makeChatPair(
+  const localPair = makeShownPair('local', { model: 'qwen' }, { name: 'Local server' });
+  const subscriptionPair = makeShownPair(
     'anthropic_oauth',
     { model: 'claude-opus-5-5' },
     { name: 'Anthropic subscription' }

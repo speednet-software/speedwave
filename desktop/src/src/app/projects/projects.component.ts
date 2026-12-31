@@ -17,7 +17,7 @@ import {
 import { IconComponent } from '../shared/icon.component';
 import { ProjectListComponent } from './project-list/project-list.component';
 import { ProjectSettingsComponent } from './project-settings/project-settings.component';
-import { isProjectSection, type ProjectSection } from './project-sections';
+import { SIGN_IN_PARAM, isProjectSection, type ProjectSection } from './project-sections';
 
 /** Projects view: the project list, Add project and the settings of the selected project. */
 @Component({
@@ -64,7 +64,12 @@ import { isProjectSection, type ProjectSection } from './project-sections';
     <div class="flex min-h-0 flex-1">
       <app-project-list [selected]="project() ?? ''" (selectedChange)="select($event)" />
       @if (project(); as name) {
-        <app-project-settings [project]="name" [section]="section()" [slug]="slug()" />
+        <app-project-settings
+          [project]="name"
+          [section]="section()"
+          [slug]="slug()"
+          [signInTo]="signInTo()"
+        />
       } @else {
         <p
           class="mono flex-1 p-6 text-center text-[12px] text-[var(--ink-mute)]"
@@ -95,6 +100,9 @@ export class ProjectsComponent {
   private readonly params = toSignal(this.route.paramMap, {
     initialValue: this.route.snapshot.paramMap,
   });
+  private readonly query = toSignal(this.route.queryParamMap, {
+    initialValue: this.route.snapshot.queryParamMap,
+  });
   private readonly requested = computed(() => this.params().get('project'));
 
   protected readonly project = computed(() => {
@@ -104,6 +112,7 @@ export class ProjectsComponent {
       : this.projectState.defaultProject();
   });
   protected readonly slug = computed(() => this.params().get('slug'));
+  protected readonly signInTo = computed(() => this.query().get(SIGN_IN_PARAM));
   protected readonly section = computed<ProjectSection>(() => {
     const section = this.slug() === null ? (this.params().get('section') ?? '') : 'plugins';
     return isProjectSection(section) ? section : 'general';

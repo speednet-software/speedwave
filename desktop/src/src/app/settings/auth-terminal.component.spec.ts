@@ -315,7 +315,7 @@ describe('AuthTerminalComponent', () => {
     vi.advanceTimersByTime(3000);
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(doneSpy).toHaveBeenCalledWith(true);
+    expect(doneSpy).toHaveBeenCalledTimes(1);
   });
 
   it('does not emit done when destroyed before the poll response resolves', async () => {

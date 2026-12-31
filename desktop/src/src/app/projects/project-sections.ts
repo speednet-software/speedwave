@@ -12,6 +12,8 @@ export const PROJECT_SECTIONS: readonly ProjectSectionEntry[] = [
   { id: 'ide', label: 'IDE' },
 ];
 
+export const SIGN_IN_PARAM = 'signIn';
+
 /** Identifier of a project subsection, as it appears in the route. */
 export type ProjectSection = ProjectSectionEntry['id'];
 

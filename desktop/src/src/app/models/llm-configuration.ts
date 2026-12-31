@@ -92,11 +92,8 @@ export interface HarnessChoice {
   unavailable: Unavailable | null;
 }
 
-/** Result of `get_chat_pair`. */
+/** A harness, a model and a configuration with its description. */
 export interface ChatPair {
-  state: 'running' | 'ended' | 'next_new_chat';
-  session_id?: string | null;
-  saved_model?: string | null;
   harness: string;
   model: string | null;
   configuration_id: string;
@@ -104,10 +101,30 @@ export interface ChatPair {
   configuration: ConfigurationView | null;
 }
 
+/** Result of `get_chat_pair`. */
+export type TabPairAnswer = ChatPair &
+  (
+    | { state: 'running'; session_id: string | null }
+    | { state: 'ended'; session_id: string }
+    | { state: 'next_new_chat'; saved_model: string | null }
+  );
+
+/** Why a start left the pair it was asked for. */
+export type LeftPair =
+  | { kind: 'kept_earlier'; reason: string }
+  | { kind: 'on_default'; reason: string }
+  | { kind: 'never_recorded' };
+
+/** Result of `start_chat`, `resume_conversation` and `retry_last_turn`. */
+export type StartedOn = ChatPair & { left: LeftPair | null };
+
+/** The pair a tab shows. */
+export type ShownPair = ChatPair & { saved_model: string | null };
+
 /** Result of `get_sign_in`. */
 export type SignIn = 'signed_in' | 'signed_out' | 'unknown' | 'not_needed';
 
-/** The `selection` argument of `start_chat` and `resume_conversation`. */
+/** The `selection` argument of `start_chat`, `resume_conversation` and `retry_last_turn`. */
 export interface ChatSelection {
   harness: string;
   model?: string | null;

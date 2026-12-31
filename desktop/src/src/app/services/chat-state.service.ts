@@ -30,6 +30,7 @@ import {
   projectBlockedReason,
   type ChatStoreDeps,
   type ModelSelectionInput,
+  type ResumeDecider,
 } from './chat-session-store';
 import {
   CHAT_TITLE_CHANGED_EVENT,
@@ -43,7 +44,7 @@ import {
 import { CHAT_SESSION_EVENT, type ChatSessionEvent } from '../models/notifications';
 import type { ConversationStateTree } from '../models/state-tree';
 import type { OpenCard, OpenCards } from '../models/chat-cards';
-import type { ChatPair, ChatSelection } from '../models/llm-configuration';
+import type { ShownPair } from '../models/llm-configuration';
 import {
   type ChatInput,
   type ChatMessage,
@@ -115,7 +116,7 @@ export class ChatStateService {
 
   private listenerSetup: Promise<void> | null = null;
   private readonly noTab: ChatSessionStore;
-  private _resumeDecider: (() => Promise<'resume' | 'fresh'>) | null = null;
+  private _resumeDecider: ResumeDecider | null = null;
   private _boot: Promise<OpenCards | null> | null = null;
   private _restoreStarted = false;
   private _recentTabIds: readonly string[] = [];
@@ -175,10 +176,6 @@ export class ChatStateService {
   private readonly _lastTitleChange = signal<ChatTitleChangedEvent | null>(null);
   readonly lastTitleChange: Signal<ChatTitleChangedEvent | null> =
     this._lastTitleChange.asReadonly();
-
-  readonly sessionAuthFailed: Signal<boolean> = computed(() =>
-    Array.from(this._tabs().values()).some((store) => store.authFailed())
-  );
 
   /** Reads Claude Code's control data as soon as a session answers `initialize`, and clears the mark of a tab the user keeps in view. */
   constructor() {
@@ -435,9 +432,6 @@ export class ChatStateService {
     return this.activeStore().pendingQueue;
   }
 
-  readonly pendingModelOverride: Signal<string | null> = computed(() =>
-    this.activeStore().pendingModelOverride()
-  );
   /** Effort level saved for new sessions that the active tab's live session did not confirm. */
   readonly deferredEffort: Signal<string | null> = computed(() =>
     this.activeStore().deferredEffort()
@@ -461,23 +455,19 @@ export class ChatStateService {
     this.activeStore().modelSelectionError()
   );
 
-  /** Catalog id of the active tab's last composer pick (optimistic badge source). */
-  readonly pickedModel: Signal<string> = computed(() => this.activeStore().pickedModel());
-
-  readonly chatPair: Signal<ChatPair | null> = computed(() => this.activeStore().chatPair());
+  readonly chatPair: Signal<ShownPair | null> = computed(() => this.activeStore().chatPair());
   readonly pairError: Signal<string> = computed(() => this.activeStore().pairError());
 
-  /**
-   * Pins the pair of the next start of the active tab.
-   * @param selection - the pair.
-   */
-  chooseSelection(selection: ChatSelection): void {
-    this.activeStore().chooseSelection(selection);
+  /** Reads the pair of the active tab, and its sign-in when the tab waits for one. */
+  async refreshChatPair(): Promise<void> {
+    const store = this.activeStore();
+    await Promise.all([store.refreshChatPair(), store.recheckSignIn()]);
   }
 
-  /** Reads the pair of the active tab. */
-  refreshChatPair(): Promise<void> {
-    return this.activeStore().refreshChatPair();
+  /** Starts the chat of the active tab again after a failed start, its containers first when they are down. */
+  async retryFailedStart(): Promise<void> {
+    const store = this.activeStore();
+    if (await this.projectState.startWhenDown(store.project)) await store.retryFailedStart();
   }
 
   /**
@@ -520,7 +510,7 @@ export class ChatStateService {
    * switch carries it over to the fresh store.
    * @param cb - Decider callback, or null to unregister.
    */
-  setResumeDecider(cb: (() => Promise<'resume' | 'fresh'>) | null): void {
+  setResumeDecider(cb: ResumeDecider | null): void {
     this._resumeDecider = cb;
     this.activeStore().setResumeDecider(cb);
   }
@@ -995,25 +985,26 @@ export class ChatStateService {
     await Promise.all(Array.from(this._tabs().values(), (store) => store.refreshChatPair()));
   }
 
+  /**
+   * Follows a sign-in or a sign-out in the tabs of a project.
+   * @param project - The project.
+   */
+  async signInChanged(project: string): Promise<void> {
+    this.planUsage.drop(project);
+    await Promise.all(this.storesOf(project).map((store) => store.recheckSignIn()));
+  }
+
   private setupProjectStateListeners(): void {
-    this.projectState.onChange(() => {
-      for (const store of this._tabs().values()) {
-        const status = this.projectState.statusOf(store.project);
-        if (status === 'no_provider' || status === 'auth_required' || status === 'apply_required') {
-          this.planUsage.drop(store.project);
-        }
-      }
-    });
     this.projectState.onProjectRemoved((project) => {
       for (const store of Array.from(this._tabs().values())) {
         if (store.project === project) void this.closeTab(store.tabId);
       }
     });
     this.projectState.onProjectReady((project) => {
-      for (const store of this._tabs().values()) {
-        if (store.project !== project) continue;
-        store.releaseAuthFailure();
+      for (const store of this.storesOf(project)) {
         void store.refreshChatPair();
+        void store.recheckSignIn();
+        void store.retryFailedStart();
       }
       void this.resumeHeldCards(project);
     });

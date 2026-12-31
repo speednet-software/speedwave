@@ -69,7 +69,7 @@ export async function ensureProjectRunning(
   await $('[data-testid="chat-tabs"]').waitForExist({
     timeout: 30_000,
     timeoutMsg:
-      'chat tab bar never appeared: the active tab must not be in a project that shows no_provider, auth_required or apply_required',
+      'chat tab bar never appeared: the active tab must not be in a project without a provider',
   });
   const tabsBefore = await chatTabCount();
   await openTabIn(project);
@@ -108,8 +108,8 @@ export async function openTabIn(project: string): Promise<void> {
 
 /**
  * Waits for a freshly opened tab and closes the active one with its close button.
- * Needs the tab bar: it is hidden once the active tab's project is blocked
- * (no_provider, auth_required, apply_required), so call it while the project is starting.
+ * Needs the tab bar: it is hidden once the active tab's project turns out to have no provider,
+ * so call it while the project is starting.
  */
 export async function closeOpenedTab(tabsBefore: number, project: string): Promise<void> {
   let opened = false;

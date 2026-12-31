@@ -52,7 +52,7 @@ describe('PendingChangesService', () => {
     });
     projectState = TestBed.inject(ProjectStateService);
     projectState.defaultProject.set('test');
-    projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
+    projectState['setStatus'](projectState.defaultProject() ?? '', 'ready');
     service = TestBed.inject(PendingChangesService);
   });
 
@@ -63,7 +63,7 @@ describe('PendingChangesService', () => {
         { name: 'test', dir: '/tmp/test' },
         { name: 'other', dir: '/tmp/other' },
       ]);
-      projectState.setStatus('other', 'ready');
+      projectState['setStatus']('other', 'ready');
 
       service.follow('other');
       await service.refresh();
@@ -162,31 +162,6 @@ describe('PendingChangesService', () => {
       await service.refresh('other');
 
       expect(service.pending()).toBeNull();
-    });
-
-    it('opens the chat that waits for Apply when a read shows the provider applied elsewhere', async () => {
-      projectState.setStatus(projectState.defaultProject() ?? '', 'apply_required');
-      plan = { ...pendingWith('plan-2'), plan: { ...pendingWith('plan-2').plan, changes: [] } };
-
-      await service.refresh();
-
-      expect(projectState.statusOf('test')).toBe('ready');
-    });
-
-    it('keeps the chat locked while a read still lists the provider change', async () => {
-      projectState.setStatus(projectState.defaultProject() ?? '', 'apply_required');
-      plan = {
-        ...pendingWith('plan-2'),
-        plan: {
-          ...pendingWith('plan-2').plan,
-          changes: [{ service: 'claude', input: 'LLM provider' }],
-          provider_pending: true,
-        },
-      };
-
-      await service.refresh();
-
-      expect(projectState.statusOf('test')).toBe('apply_required');
     });
 
     it('ignores a read that finishes after a newer one for the same project', async () => {
@@ -353,21 +328,19 @@ describe('PendingChangesService', () => {
       expect(service.canApply()).toBe(false);
     });
 
-    it('is true for a running stack with no provider or a provider not applied yet', async () => {
+    it('is true for a running stack with no provider', async () => {
       await service.refresh();
 
-      projectState.setStatus(projectState.defaultProject() ?? '', 'no_provider');
-      expect(service.canApply()).toBe(true);
-      projectState.setStatus(projectState.defaultProject() ?? '', 'apply_required');
+      projectState['setStatus'](projectState.defaultProject() ?? '', 'no_provider');
       expect(service.canApply()).toBe(true);
     });
 
     it('is false while the project loads or an apply runs', async () => {
       await service.refresh();
 
-      projectState.setStatus(projectState.defaultProject() ?? '', 'loading');
+      projectState['setStatus'](projectState.defaultProject() ?? '', 'loading');
       expect(service.canApply()).toBe(false);
-      projectState.setStatus(projectState.defaultProject() ?? '', 'auth_required');
+      projectState['setStatus'](projectState.defaultProject() ?? '', 'ready');
       expect(service.canApply()).toBe(true);
       projectState.restarting = true;
       expect(service.canApply()).toBe(false);
@@ -375,7 +348,7 @@ describe('PendingChangesService', () => {
 
     it('does not apply when it is false', async () => {
       await service.refresh();
-      projectState.setStatus(projectState.defaultProject() ?? '', 'loading');
+      projectState['setStatus'](projectState.defaultProject() ?? '', 'loading');
       const spy = vi.spyOn(mockTauri, 'invoke');
 
       await service.apply();

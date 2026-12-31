@@ -24,7 +24,7 @@ interface TabPair {
   harness: string;
   model: string | null;
   configuration_id: string;
-  of_session: boolean;
+  state: 'running' | 'ended' | 'next_new_chat';
 }
 
 async function tabPair(): Promise<TabPair | null> {
@@ -125,7 +125,7 @@ describe('LLM configurations', function () {
     await browser.waitUntil(
       async () => {
         const pair = await tabPair();
-        return pair?.of_session === true && pair.configuration_id === openRouter.id;
+        return pair?.state === 'running' && pair.configuration_id === openRouter.id;
       },
       {
         timeout: RESTART_WAIT_MS,

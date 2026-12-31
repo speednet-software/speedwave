@@ -196,7 +196,7 @@ describe('SystemHealthService', () => {
 
     it('marks a stopped project so that the next tab opened in it starts it', async () => {
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
 
       await service.stopProject('test');
 
@@ -205,7 +205,7 @@ describe('SystemHealthService', () => {
 
     it('leaves the start state alone when the stop fails', async () => {
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'stop_project') throw new Error('engine down');
         return cmd === 'get_system_health' ? makeSystemHealth() : undefined;

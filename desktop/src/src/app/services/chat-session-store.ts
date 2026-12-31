@@ -9,12 +9,10 @@ import {
   getConversation,
   getConversationCost,
   getChatPair,
-  getDefaultLlmPair,
   getSignIn,
   getEffortPin,
   getUsageForResponse,
   listLlmConfigurations,
-  listLlmPairs,
   queueMessage,
   resumeConversation,
   retryLastTurn,
@@ -32,19 +30,20 @@ import { HarnessService } from './harness.service';
 import { PlanUsageService } from './plan-usage.service';
 import { LoggerService } from './logger.service';
 import { DEFAULT_ALIAS } from './model-picker.service';
+import { TabPair, type ModelPick, type PairSnapshot } from './tab-pair';
 import type { ClaudeContextUsage, ModelSwitchOutcome } from '../models/claude-control';
-import { canonicalModelId } from '../models/model-picker';
 import type { ChatSessionEventKind } from '../models/notifications';
 import type { CardState } from '../models/chat-cards';
 import type {
-  ChatPair,
   ChatSelection,
   ConfigurationKind,
   ConfigurationList,
-  DefaultPair,
-  HarnessChoice,
-  ModelChoice,
+  ConfigurationView,
+  LeftPair,
+  ShownPair,
   SignIn,
+  StartedOn,
+  TabPairAnswer,
 } from '../models/llm-configuration';
 import {
   isBlankOrSlashOnly,
@@ -123,10 +122,7 @@ interface ConversationView extends LegacyStateSnapshot {
   lastKnownSessionId: string | null;
   optimisticSessionId: string | null;
   deferredEffort: string | null;
-  pendingModelPick: ModelPick | null;
   pendingEffort: EffortPick | null;
-  confirmedModel: string | null;
-  pair: ChatSelection | null;
 }
 
 function emptyConversationView(): ConversationView {
@@ -147,45 +143,30 @@ function emptyConversationView(): ConversationView {
     lastKnownSessionId: null,
     optimisticSessionId: null,
     deferredEffort: null,
-    pendingModelPick: null,
     pendingEffort: null,
-    confirmedModel: null,
-    pair: null,
   };
 }
 
-interface ProjectPick {
+interface EffortPick {
   project: string;
   request: number;
-}
-
-interface EffortPick extends ProjectPick {
   level: string;
 }
 
-interface ModelPick extends ProjectPick {
-  wireId: string;
-  pair: ChatSelection;
-  sel: ModelSelectionInput;
+interface SignInNeeded {
+  configurationId: string;
+  name: string;
+  sessionId: string | null;
 }
 
-interface TabChoice {
-  pick: ChatSelection | null;
-  conversationPair: ChatSelection | null;
+/** A pair a person asked a tab for, which waits for a confirmation. */
+export interface PairChange {
+  selection: ChatSelection;
+  targetName: string;
+  reason: string;
 }
 
-interface UnrunPair {
-  earlier: TabChoice | null;
-}
-
-interface PairBeforePick {
-  pick: ChatSelection | null;
-  unrun: UnrunPair | null;
-}
-
-interface LaunchPair {
-  selection?: ChatSelection;
-}
+type SwitchAnswer = ModelSwitchOutcome | { outcome: 'unsent'; cause: unknown };
 
 type PinSave = { saved: true } | { saved: false; error: unknown };
 
@@ -221,15 +202,17 @@ export function modelSwitchRefused(harness: string, reason: string): string {
   return `${harness} did not switch the model, so this session keeps its model: ${reason}`;
 }
 
-const PAIR_NO_LONGER_AVAILABLE =
-  'The model this tab was set to is no longer among the LLM configurations of the project, so the tab is back on the default for new chats.';
-
-function pairNotSwitched(reason: string): string {
-  return `The chat was not switched and keeps its earlier model: ${reason}`;
-}
-
-function backOnDefaultPair(reason: string): string {
-  return `This tab is back on the default for new chats: ${reason}`;
+function leftText(left: LeftPair | null): string {
+  let text = '';
+  if (left?.kind === 'kept_earlier') {
+    text = `The chat was not switched and keeps its earlier model: ${left.reason}`;
+  } else if (left?.kind === 'on_default') {
+    text = `This tab is back on the default for new chats: ${left.reason}`;
+  } else if (left?.kind === 'never_recorded') {
+    text =
+      'The model of this conversation was not recorded, so it goes on on the default for new chats.';
+  }
+  return text;
 }
 
 /**
@@ -268,8 +251,7 @@ function rejectedCredentialsMessage(provider: ConfigurationKind | null): string 
 }
 
 /**
- * Gate predicate: the backend failure means the session is unauthenticated, so the UI
- * routes to auth_required (display mapping stays in `mapNotLoggedInError`).
+ * Whether the backend refused a start for a missing sign-in.
  * @param msg - Raw error message from the backend.
  */
 export function isNotAuthenticatedError(msg: string): boolean {
@@ -314,10 +296,15 @@ const CHUNK_ACCEPTED_OUTSIDE_TURN: Record<StreamChunk['chunk_type'], boolean> = 
   WorkflowProgress: true,
 };
 
+type ProjectStateReader = Pick<
+  ProjectStateService,
+  'ensureStarted' | 'onProjectReady' | 'restartInFlightOf' | 'restartsOf' | 'startOf' | 'statusOf'
+>;
+
 /** Angular services and service-owned callbacks a `ChatSessionStore` needs. */
 export interface ChatStoreDeps {
   tauri: TauriService;
-  projectState: ProjectStateService;
+  projectState: ProjectStateReader;
   control: ClaudeControlService;
   planUsage: PlanUsageService;
   harness: HarnessService;
@@ -327,6 +314,9 @@ export interface ChatStoreDeps {
   /** Ensures the (service-owned, single per project) stream listener is set up. */
   ensureListeners: () => Promise<void>;
 }
+
+/** Asks the person whether a conversation too long for its model resumes in a tab. */
+export type ResumeDecider = (tabId: string) => Promise<'resume' | 'fresh'>;
 
 /** Per-tab chat session state and lifecycle; one instance per open tab. */
 export class ChatSessionStore {
@@ -370,20 +360,14 @@ export class ChatSessionStore {
     return this._pendingQueue ?? this._startSlot;
   }
 
-  private readonly _pendingModelPick = signal<ModelPick | null>(null);
   private _pendingEffort: EffortPick | null = null;
   private _effortRequest = 0;
   private _effortSave: Promise<void> = Promise.resolve();
   private _effortApply: Promise<void> = Promise.resolve();
-  private _modelRequest = 0;
   private _modelApply: Promise<void> = Promise.resolve();
   private readonly _modelWork = new Set<Promise<unknown>>();
   private commandTurn: number | null = null;
   private _interruptedForRestart = false;
-  private _confirmedModel: { catalogId: string; generation: number } | null = null;
-  readonly pendingModelOverride: Signal<string | null> = computed(
-    () => this._pendingModelPick()?.wireId ?? null
-  );
   private readonly _deferredEffort = signal<string | null>(null);
   /** Effort level saved for new sessions that the live one did not confirm. */
   readonly deferredEffort: Signal<string | null> = this._deferredEffort.asReadonly();
@@ -394,37 +378,18 @@ export class ChatSessionStore {
 
   private takePendingPicks(): Promise<void> {
     if (this.isStreaming) return Promise.resolve();
-    const model = this._pendingModelPick();
     const effort = this._pendingEffort;
-    this.clearPendingPicks();
-    return this.takeReleasedPicks(model, effort);
-  }
-
-  private clearPendingPicks(): void {
-    this._pendingModelPick.set(null);
     this._pendingEffort = null;
+    return this.takeReleasedPicks(this.pair.waitingPick(), effort);
   }
 
   private dropPendingPicks(): void {
-    this.takePendingPairWithoutSwitch();
-    this.clearPendingPicks();
+    this.pair.keepWaiting();
+    this._pendingEffort = null;
   }
 
-  private takePendingPairWithoutSwitch(): PairBeforePick | null {
-    const pending = this._pendingModelPick();
-    const before = pending ? { pick: this._pick(), unrun: this.unrun } : null;
-    if (pending) {
-      this._pendingModelPick.set(null);
-      this.namePair(pending.pair, this._lastKnownSessionId);
-    }
-    return before;
-  }
-
-  private returnToKeptSession(view: ConversationView, before: PairBeforePick | null): void {
-    if (before && this._pick() === view.pendingModelPick?.pair) {
-      this._pick.set(before.pick);
-      this.unrun = before.unrun;
-    }
+  private returnToKeptSession(view: ConversationView, pair: PairSnapshot): void {
+    this.pair.returnTo(pair);
     this.restoreConversationView(view);
   }
 
@@ -495,14 +460,6 @@ export class ChatSessionStore {
     await this.startChatSession();
   }
 
-  private isNewestOf(pick: ProjectPick, newest: number): boolean {
-    return pick.request === newest;
-  }
-
-  private isNewestModelPick(pick: ModelPick): boolean {
-    return this.isNewestOf(pick, this._modelRequest);
-  }
-
   private async saveEffortPin(project: string | null, level: string): Promise<PinSave> {
     try {
       await setEffortPin(this.deps.tauri, { projectId: project ?? '', level });
@@ -537,7 +494,7 @@ export class ChatSessionStore {
   }
 
   private isCurrentEffortPick(effort: EffortPick): boolean {
-    return this.isNewestOf(effort, this._effortRequest);
+    return effort.request === this._effortRequest;
   }
 
   private async sendEffortToSession(effort: EffortPick): Promise<void> {
@@ -576,31 +533,43 @@ export class ChatSessionStore {
   private readonly _modelSelectionError = signal('');
   readonly modelSelectionError: Signal<string> = this._modelSelectionError.asReadonly();
 
-  private readonly _pickedModel = signal('');
-  /** Catalog id of this tab's last composer pick (optimistic badge source). */
-  readonly pickedModel: Signal<string> = this._pickedModel.asReadonly();
-
-  private readonly _pick = signal<ChatSelection | null>(null);
-  private readonly _conversationPair = signal<ChatSelection | null>(null);
-  private unrun: UnrunPair | null = null;
-  private readonly _chatPair = signal<ChatPair | null>(null);
-  private _pairRequest = 0;
+  private readonly pair = new TabPair();
   private readonly _pairError = signal('');
+  private readonly _pairChange = signal<PairChange | null>(null);
 
-  readonly chatPair: Signal<ChatPair | null> = this._chatPair.asReadonly();
-  readonly providerKind: Signal<ConfigurationKind | null> = computed(
-    () => this._chatPair()?.configuration?.kind ?? null
-  );
+  readonly chatPair: Signal<ShownPair | null> = this.pair.shown;
+  readonly providerKind: Signal<ConfigurationKind | null> = this.pair.kind;
   readonly pairError: Signal<string> = this._pairError.asReadonly();
+  readonly pairChange: Signal<PairChange | null> = this._pairChange.asReadonly();
 
   /**
-   * Pins the pair of the next start of this tab.
-   * @param selection - the pair.
+   * Takes a pair of another harness or configuration, after a confirmation when the tab has messages.
+   * @param change - The pair and what to ask.
    */
-  chooseSelection(selection: ChatSelection): void {
+  async requestPairChange(change: PairChange): Promise<void> {
+    if (this.hasConversation()) this._pairChange.set(change);
+    else await this.startOnPair(change.selection);
+  }
+
+  /** Starts a new chat on the pair that waits for the confirmation. */
+  async confirmPairChange(): Promise<void> {
+    const change = this._pairChange();
+    this._pairChange.set(null);
+    if (change) await this.startOnPair(change.selection);
+  }
+
+  /** Drops the pair that waits for the confirmation. */
+  cancelPairChange(): void {
+    this._pairChange.set(null);
+  }
+
+  private async startOnPair(selection: ChatSelection): Promise<void> {
     this._pairError.set('');
-    this.namePair(selection, null);
-    this._pickedModel.set('');
+    this._modelSelectionError.set('');
+    this.pair.choose(selection);
+    this.resetForNewConversation();
+    void this.refreshChatPair();
+    await this.init();
   }
 
   /**
@@ -610,33 +579,28 @@ export class ChatSessionStore {
    */
   restorePair(sessionId: string | null, pair: ChatSelection | null): void {
     this._lastKnownSessionId = sessionId;
-    if (pair) {
-      (sessionId === null ? this._pick : this._conversationPair).set(pair);
-      this.unrun = { earlier: null };
-    }
+    this.pair.restored(sessionId, pair);
   }
 
   /** Reads the pair of this tab. */
   async refreshChatPair(): Promise<void> {
     const { project, tabId } = this;
     if (!project) return;
-    const request = ++this._pairRequest;
-    const generation = this._sessionGeneration;
-    const named = this.unrun ? this.nextPair() : null;
+    const read = this.pair.beginRead();
     try {
-      const pair = named
-        ? await this.describePair(named)
-        : ((await getChatPair<ChatPair | null>(this.deps.tauri, {
-            project,
-            tabId,
-            sessionId: this._lastKnownSessionId,
-          })) ?? null);
-      if (request === this._pairRequest && !this._disposed) {
-        this._chatPair.set(pair);
-        const settled =
-          generation === this._sessionGeneration && !this.sessionStartInFlightFromState();
-        if (settled) this.takeSettledPair(pair);
+      const answer = await getChatPair<TabPairAnswer | null>(this.deps.tauri, {
+        project,
+        tabId,
+        sessionId: this._lastKnownSessionId,
+      });
+      this.pair.answered(read, answer ?? null);
+      if (this.pair.undescribed()) {
+        const list = await listLlmConfigurations<ConfigurationList | undefined>(this.deps.tauri, {
+          project,
+        });
+        this.pair.describe(list?.configurations ?? []);
       }
+      this.takeConfiguredWindow();
     } catch (err) {
       this.deps.log.warn(
         `[chat-state] reading the pair of the tab failed: ${err instanceof Error ? err.name : 'error'}`
@@ -644,48 +608,9 @@ export class ChatSessionStore {
     }
   }
 
-  private namePair(pair: ChatSelection, sessionId: string | null): void {
-    this.unrun = {
-      earlier: this.unrun?.earlier ?? {
-        pick: this._pick(),
-        conversationPair: this._conversationPair(),
-      },
-    };
-    this._pick.set(pair);
-    if (sessionId !== null && sessionId === this._lastKnownSessionId) {
-      this._conversationPair.set(pair);
-    }
-  }
-
-  private nextPair(): ChatSelection | null {
-    return this.hasLiveSession() ? this._conversationPair() : this._pick();
-  }
-
-  private async describePair(pair: ChatSelection): Promise<ChatPair> {
-    const list = await listLlmConfigurations<ConfigurationList | undefined>(this.deps.tauri, {
-      project: this.project,
-    });
-    return {
-      state: 'next_new_chat',
-      harness: pair.harness,
-      model: pair.model ?? null,
-      configuration_id: pair.configuration_id,
-      context_tokens: pair.context_tokens ?? null,
-      configuration: list?.configurations.find((c) => c.id === pair.configuration_id) ?? null,
-    };
-  }
-
-  private takeSettledPair(pair: ChatPair | null): void {
-    if (pair && pair.state !== 'next_new_chat') this._conversationPair.set(selectionOf(pair));
-    const window = this.configuredWindow();
+  private takeConfiguredWindow(): void {
+    const window = this.pair.window();
     if (window && !this._sessionStats()?.usage) this._contextWindowSize = window;
-  }
-
-  private configuredWindow(): number | null {
-    const pair = this._chatPair();
-    const stored =
-      pair?.configuration?.model === pair?.model ? pair?.configuration?.context_tokens : null;
-    return pair?.context_tokens ?? stored ?? null;
   }
 
   /**
@@ -696,33 +621,23 @@ export class ChatSessionStore {
     this._modelSelectionError.set('');
     this._pairError.set('');
     const wireId = isAnthropicKind(sel.kind) && sel.isDefault ? DEFAULT_ALIAS : sel.wireId;
-    const pick: ModelPick = {
-      wireId,
-      pair: pairOf(sel, wireId),
-      project: this.project,
-      request: ++this._modelRequest,
-      sel,
-    };
-    this._pickedModel.set(sel.catalogId);
+    const pick = this.pair.pick({ pair: pairOf(sel, wireId), wireId, kind: sel.kind });
     await this.takeModelPick(pick, false);
   }
 
   private async takeModelPick(pick: ModelPick, released: boolean): Promise<void> {
-    if (this.chatBusy()) {
-      this._pendingModelPick.set(pick);
-      return;
-    }
-    this._pendingModelPick.set(null);
-    const toRunningProcess = released && (isAnthropicKind(pick.sel.kind) || this.hasConversation());
+    if (this.chatBusy()) return;
+    const toRunningProcess = released && (isAnthropicKind(pick.kind) || this.hasConversation());
     if (this.hasLiveSession() || toRunningProcess) {
       await this.switchLiveModel(pick);
     } else {
-      this.namePair(pick.pair, null);
+      this.pair.keep(pick);
       await this.respawnIdleSession();
     }
   }
 
   private switchLiveModel(pick: ModelPick): Promise<void> {
+    this.pair.sending(pick);
     const switching = this.trackModelWork(
       this._modelApply.then(() => this.sendModelToSession(pick))
     );
@@ -731,53 +646,46 @@ export class ChatSessionStore {
   }
 
   private async sendModelToSession(pick: ModelPick): Promise<void> {
-    if (!this.isNewestModelPick(pick)) return;
+    if (!this.pair.isNewest(pick)) return;
     const generation = this._sessionGeneration;
-    const sameConversation = (): boolean => generation === this._sessionGeneration;
-    const conversation = (): string | null =>
-      sameConversation() ? this._lastKnownSessionId : null;
-    let answer: ModelSwitchOutcome;
+    let answer: SwitchAnswer;
     try {
       answer = await switchChatModel<ModelSwitchOutcome>(this.deps.tauri, {
-        project: pick.project,
+        project: this.project,
         tabId: this.tabId,
         model: pick.wireId,
         contextTokens: pick.pair.context_tokens,
       });
-    } catch (e: unknown) {
-      if (!this.isNewestModelPick(pick)) return;
-      this.namePair(pick.pair, conversation());
-      if (sameConversation()) this.reportSelectionFailure('model switch', e);
-      return;
+    } catch (cause: unknown) {
+      answer = { outcome: 'unsent', cause };
     }
-    if (answer.outcome === 'refused') {
+    this.takeSwitchAnswer(pick, answer, generation === this._sessionGeneration);
+  }
+
+  private takeSwitchAnswer(pick: ModelPick, answer: SwitchAnswer, sameConversation: boolean): void {
+    const newest = this.pair.isNewest(pick);
+    if (answer.outcome === 'unsent') {
+      if (newest) this.pair.keep(pick);
+      if (newest && sameConversation) this.reportSelectionFailure('model switch', answer.cause);
+    } else if (answer.outcome === 'refused') {
       this.deps.log.warn(`model switch to ${pick.wireId} refused: ${answer.reason}`);
-      if (sameConversation()) this.takeBackRefusedPick(pick, answer.reason);
-      return;
-    }
-    this.namePair(pick.pair, conversation());
-    this.unrun = null;
-    if (!sameConversation()) return;
-    void this.refreshChatPair();
-    if (answer.outcome === 'confirmed') {
-      this._confirmedModel = { catalogId: pick.sel.catalogId, generation };
-      this.appendControlChip('model', pick.wireId);
-      this.notifyChange();
-    } else if (this.isNewestModelPick(pick)) {
-      this._modelSelectionError.set(MODEL_SWITCH_UNCONFIRMED);
+      this.pair.refused(pick);
+      if (newest && sameConversation) {
+        this._modelSelectionError.set(modelSwitchRefused(this.deps.harness.name(), answer.reason));
+      }
+    } else {
+      this.pair.accepted(pick);
+      if (sameConversation) this.showSwitch(pick, answer.outcome === 'confirmed', newest);
     }
   }
 
-  private takeBackRefusedPick(pick: ModelPick, reason: string): void {
-    if (!this.isNewestModelPick(pick)) return;
-    this._modelSelectionError.set(modelSwitchRefused(this.deps.harness.name(), reason));
-    const confirmed = this._confirmedModel;
-    if (this._pickedModel() === pick.sel.catalogId) {
-      this._pickedModel.set(
-        confirmed !== null && confirmed.generation === this._sessionGeneration
-          ? confirmed.catalogId
-          : ''
-      );
+  private showSwitch(pick: ModelPick, confirmed: boolean, newest: boolean): void {
+    void this.refreshChatPair();
+    if (confirmed) {
+      this.appendControlChip('model', pick.wireId);
+      this.notifyChange();
+    } else if (newest) {
+      this._modelSelectionError.set(MODEL_SWITCH_UNCONFIRMED);
     }
   }
 
@@ -854,7 +762,7 @@ export class ChatSessionStore {
   private set _resumeInProgress(v: boolean) {
     this.resumeInProgressSignal.set(v);
   }
-  private _resumeDecider: (() => Promise<'resume' | 'fresh'>) | null = null;
+  private _resumeDecider: ResumeDecider | null = null;
   private _disposed = false;
 
   /** Durable session id (test/Component read). */
@@ -870,7 +778,7 @@ export class ChatSessionStore {
    * Unregistering (null) makes overflow default to auto-resume.
    * @param cb - Decider callback, or null to unregister.
    */
-  setResumeDecider(cb: (() => Promise<'resume' | 'fresh'>) | null): void {
+  setResumeDecider(cb: ResumeDecider | null): void {
     this._resumeDecider = cb;
   }
 
@@ -918,15 +826,71 @@ export class ChatSessionStore {
     this.find.update((s) => ({ ...s, open: false }));
   }
 
-  private readonly _authFailure = signal<'checking' | 'confirmed' | null>(null);
-  readonly authFailed: Signal<boolean> = computed(() => this._authFailure() !== null);
+  private readonly _checkingSignIn = signal(false);
+  private readonly _signInNeeded = signal<SignInNeeded | null>(null);
+  readonly signInNeeded: Signal<SignInNeeded | null> = this._signInNeeded.asReadonly();
+  readonly signInPutOff = signal(false);
+  readonly inputBlocked: Signal<boolean> = computed(() => {
+    const needed = this._signInNeeded();
+    return (
+      this._checkingSignIn() ||
+      (needed !== null && needed.sessionId === this.lastKnownSessionIdSignal())
+    );
+  });
 
-  /** Re-enables input once the project is signed in again. */
-  releaseAuthFailure(): void {
-    if (this._authFailure() !== 'confirmed') return;
-    this._authFailure.set(null);
-    const id = this._lastKnownSessionId;
-    if (id !== null) void this.resumeConversation(id);
+  private readonly _startError = signal('');
+  readonly startError: Signal<string> = this._startError.asReadonly();
+  readonly restartAsked = signal(false);
+
+  /** Asks again for the sign-in this tab waits for and goes on once it is there. */
+  async recheckSignIn(): Promise<void> {
+    const needed = this._signInNeeded();
+    if (needed === null) return;
+    const signIn = await this.signInOf(needed.configurationId);
+    const signedIn = signIn === 'signed_in' || signIn === 'not_needed';
+    if (signedIn && this._signInNeeded() === needed && !this._disposed) {
+      await this.goOnSignedIn(needed);
+    }
+  }
+
+  /** Starts the chat again when its last start failed. */
+  async retryFailedStart(): Promise<void> {
+    if (this._startError() !== '') await this.startChatSession();
+  }
+
+  private async goOnSignedIn(needed: SignInNeeded): Promise<void> {
+    this._signInNeeded.set(null);
+    this.deps.planUsage.drop(this.project);
+    const sessionId = needed.sessionId ?? this._lastKnownSessionId;
+    if (sessionId === null) await this.startChatSession();
+    else await this.resumeConversation(sessionId);
+  }
+
+  private needSignIn(configuration: ConfigurationView, sessionId: string | null): void {
+    this.signInPutOff.set(false);
+    this._signInNeeded.set({
+      configurationId: configuration.id,
+      name: configuration.name,
+      sessionId,
+    });
+  }
+
+  private async configurationToSignInTo(): Promise<ConfigurationView | null> {
+    if (!this.chatPair()?.configuration) await this.refreshChatPair();
+    const configuration = this.chatPair()?.configuration;
+    return configuration?.can_sign_in ? configuration : null;
+  }
+
+  private async signInOf(configurationId: string): Promise<SignIn> {
+    let signIn: SignIn = 'unknown';
+    try {
+      signIn = await getSignIn<SignIn>(this.deps.tauri, { project: this.project, configurationId });
+    } catch (err) {
+      this.deps.log.warn(
+        `[chat-state] reading the sign-in of the tab failed: ${err instanceof Error ? err.name : 'error'}`
+      );
+    }
+    return signIn;
   }
 
   private readonly _sessionEnded = signal(false);
@@ -1107,7 +1071,7 @@ export class ChatSessionStore {
       return {
         sessionId,
         turnInProgress: this.isStreamingFromState() || cutOff,
-        pair: this.nextPair(),
+        pair: this.pair.ofCard(),
       };
     },
     { equal: (a, b) => JSON.stringify(a) === JSON.stringify(b) }
@@ -1315,157 +1279,71 @@ export class ChatSessionStore {
       this.deps.log.debug('[chat-state] startChatSession: skipped (resume owns the session)');
       return 'skipped';
     }
-    if (project && !this.startingSession) {
-      this.startingSession = true;
-      this._deferredEffort.set(null);
-      const gen = this._sessionGeneration;
-      this.deps.log.debug(`[chat-state] startChatSession: project=${project}`);
-      let outcome: StartOutcome = 'failed';
-      try {
-        if (this._modelWork.size > 0) await this.modelPicksSettled();
-        const newestPick = this._modelRequest;
-        await this.launchOnTabPair(gen, this._pick, (pair) =>
-          startChat(this.deps.tauri, { project, tabId: this.tabId, ...pair })
-        );
-        this.deps.log.debug('[chat-state] startChatSession: success');
-        void this.showLaunchedPair(newestPick);
-        outcome = current(gen) && !this._disposed ? 'started' : 'skipped';
-      } catch (err) {
-        if (!current(gen) || this._disposed) {
-          this.deps.log.debug(
-            `[chat-state] startChatSession: superseded, ignoring: ${String(err)}`
-          );
-          outcome = 'skipped';
-        } else {
-          const msg = String(err);
-          if (isNotAuthenticatedError(msg)) {
-            this.deps.projectState.setStatus(project, 'auth_required');
-            this.notifyChange();
-            outcome = 'auth';
-          } else {
-            this.deps.log.error(`[chat-state] Failed to start chat session: ${msg}`);
-            this.deps.projectState.failStart(
-              project,
-              `Failed to start chat session: ${withoutSessionKeptMarker(msg)}`
-            );
-            this.notifyChange();
-          }
-        }
-      } finally {
-        if (gen === this._sessionGeneration) {
-          this.startingSession = false;
-        }
-      }
-      if (outcome === 'started') this.releaseForReadySession();
-      else if (outcome !== 'skipped') {
-        this.dropPendingPicks();
-        this.returnStartSlot();
-      }
-      return outcome;
-    }
-    return 'skipped';
-  }
-
-  private async launchOnTabPair(
-    generation: number,
-    pair: Signal<ChatSelection | null>,
-    launch: (pair: LaunchPair) => Promise<unknown>
-  ): Promise<void> {
-    if (this.unrun) void this.refreshChatPair();
-    let next: LaunchPair | null = launchPairOf(pair());
-    while (next !== null) next = await this.tryLaunch(generation, pair, next, launch);
-  }
-
-  private async tryLaunch(
-    generation: number,
-    pair: Signal<ChatSelection | null>,
-    launched: LaunchPair,
-    launch: (pair: LaunchPair) => Promise<unknown>
-  ): Promise<LaunchPair | null> {
-    const current = (): boolean => generation === this._sessionGeneration && !this._disposed;
-    let next: LaunchPair | null = null;
+    if (!project || this.startingSession) return 'skipped';
+    this.startingSession = true;
+    const gen = this._sessionGeneration;
+    this.deps.log.debug(`[chat-state] startChatSession: project=${project}`);
+    let outcome: StartOutcome = 'skipped';
     try {
-      await launch(launched);
-      if (current()) this.unrun = null;
-    } catch (err) {
-      const refusal = String(err);
-      if (current() && !isNotAuthenticatedError(refusal)) {
-        const earlier = pair() === this._pick() ? this.unrun?.earlier : null;
-        if (earlier) {
-          this.leaveRefusedPair(earlier, pairNotSwitched(withoutSessionKeptMarker(refusal)));
-          next = launchPairOf(pair());
-        } else {
-          next = await this.defaultInsteadOf(launched, current);
-        }
-      }
-      if (next === null) throw err;
-    }
-    return next;
-  }
-
-  private async defaultInsteadOf(
-    launched: LaunchPair,
-    current: () => boolean
-  ): Promise<LaunchPair | null> {
-    const project = this.project;
-    let next: LaunchPair | null = null;
-    try {
-      const [byDefault, harnesses] = await Promise.all([
-        getDefaultLlmPair<DefaultPair | null>(this.deps.tauri, { project }),
-        listLlmPairs<HarnessChoice[]>(this.deps.tauri, { project }),
-      ]);
-      const reason = byDefault && this.reasonToLeave(launched, byDefault, harnesses);
-      if (reason && current()) {
-        this.leaveRefusedPair(
-          { pick: null, conversationPair: byDefault },
-          backOnDefaultPair(reason)
-        );
-        next = { selection: byDefault };
-      }
-    } catch (err) {
-      this.deps.log.warn(
-        `[chat-state] reading the pairs of the project failed: ${err instanceof Error ? err.name : 'error'}`
+      const started = await this.launch((pick) =>
+        startChat<StartedOn>(this.deps.tauri, { project, tabId: this.tabId, ...pick })
       );
+      if (started) outcome = 'started';
+    } catch (err) {
+      outcome = await this.takeStartFailure(String(err), gen);
+    } finally {
+      if (current(gen)) this.startingSession = false;
     }
-    return next;
+    if (outcome === 'started') {
+      this.releaseForReadySession();
+    } else if (outcome !== 'skipped') {
+      this.dropPendingPicks();
+      this.returnStartSlot();
+    }
+    return outcome;
   }
 
-  private reasonToLeave(
-    launched: LaunchPair,
-    byDefault: DefaultPair,
-    harnesses: HarnessChoice[]
-  ): string | null {
-    const pair = launched.selection ?? byDefault;
-    let reason: string | null = null;
-    if (!samePair(pair, byDefault)) {
-      const models = harnesses.find((harness) => harness.slug === pair.harness)?.models ?? [];
-      const own = models.filter((choice) => choice.configuration_id === pair.configuration_id);
-      const named = own.filter((choice) => namesModel(choice, pair.model ?? null));
-      const refused = named.find((choice) => choice.unavailable);
-      const ofAll = own.every((choice) => choice.unavailable)
-        ? own[0]
-        : models.find((choice) => choice.unavailable?.by_policy);
-      if (refused) reason = refused.unavailable?.reason ?? null;
-      else if (own.length === 0) reason = PAIR_NO_LONGER_AVAILABLE;
-      else if (named.length === 0) reason = ofAll?.unavailable?.reason ?? null;
+  private async launch(
+    start: (pick: { selection?: ChatSelection }) => Promise<StartedOn>
+  ): Promise<boolean> {
+    const generation = this._sessionGeneration;
+    const current = (): boolean => generation === this._sessionGeneration && !this._disposed;
+    this._deferredEffort.set(null);
+    this._startError.set('');
+    this._signInNeeded.set(null);
+    if (this._modelWork.size > 0) await this.modelPicksSettled();
+    const selection = this.pair.forStart();
+    this.pair.starting();
+    try {
+      const on = await start(selection ? { selection } : {});
+      if (current()) {
+        this.pair.started(on);
+        this._pairError.set(leftText(on.left));
+        this.takeConfiguredWindow();
+      }
+    } catch (err) {
+      if (current()) this.pair.startFailed();
+      throw err;
     }
-    return reason;
+    return current();
   }
 
-  private leaveRefusedPair(to: TabChoice, reason: string): void {
-    this.unrun = { earlier: null };
-    this._pick.set(to.pick);
-    if (this.hasLiveSession()) this._conversationPair.set(to.conversationPair);
-    this._pickedModel.set('');
-    this._pairError.set(reason);
-    void this.refreshChatPair();
-  }
-
-  private async showLaunchedPair(newestPick: number): Promise<void> {
-    await this.refreshChatPair();
-    if (this._chatPair()?.state === 'running' && newestPick === this._modelRequest) {
-      this._pickedModel.set('');
+  private async takeStartFailure(refusal: string, generation: number): Promise<StartOutcome> {
+    const current = (): boolean => generation === this._sessionGeneration && !this._disposed;
+    const signInTo =
+      current() && isNotAuthenticatedError(refusal) ? await this.configurationToSignInTo() : null;
+    let outcome: StartOutcome = 'skipped';
+    if (!current()) {
+      this.deps.log.debug(`[chat-state] startChatSession: superseded, ignoring: ${refusal}`);
+    } else if (signInTo) {
+      this.needSignIn(signInTo, null);
+      outcome = 'auth';
+    } else {
+      this.deps.log.error(`[chat-state] Failed to start chat session: ${refusal}`);
+      this._startError.set(withoutSessionKeptMarker(refusal));
+      outcome = 'failed';
     }
+    return outcome;
   }
 
   private async replaceConversation(): Promise<void> {
@@ -1475,6 +1353,7 @@ export class ChatSessionStore {
       : this.newConversationBlockedReason();
     if (blocked) throw new Error(blocked);
     const prior = this.captureConversationView();
+    const kept = this.pair.snapshot();
     this.resetForNewConversation();
     this.initialized = true;
     this._sessionGeneration += 1;
@@ -1484,7 +1363,7 @@ export class ChatSessionStore {
     if (gen === this._sessionGeneration) {
       this.initialized = false;
       this._lastKnownSessionId = prior.lastKnownSessionId;
-      this._conversationPair.set(prior.pair);
+      this.pair.returnTo(kept);
       this._deferredEffort.set(prior.deferredEffort);
     }
     if (outcome === 'auth') throw new Error(NEW_CONVERSATION_AUTH);
@@ -1575,13 +1454,10 @@ export class ChatSessionStore {
             return;
           }
           this.startingSession = true;
-          this._deferredEffort.set(null);
           try {
-            if (this._modelWork.size > 0) await this.modelPicksSettled();
-            await this.launchOnTabPair(generation, this._pick, (pair) =>
-              startChat(this.deps.tauri, { project, tabId: this.tabId, ...pair })
+            await this.launch((pick) =>
+              startChat<StartedOn>(this.deps.tauri, { project, tabId: this.tabId, ...pick })
             );
-            void this.refreshChatPair();
           } finally {
             if (generation === this._sessionGeneration) this.startingSession = false;
           }
@@ -1601,8 +1477,11 @@ export class ChatSessionStore {
             return;
           }
           const retryMsg = String(retryErr);
-          if (isNotAuthenticatedError(retryMsg)) {
-            this.deps.projectState.setStatus(project, 'auth_required');
+          const signInTo = isNotAuthenticatedError(retryMsg)
+            ? await this.configurationToSignInTo()
+            : null;
+          if (signInTo) {
+            if (generation === this._sessionGeneration) this.needSignIn(signInTo, null);
             if (!sameConversation()) return;
             this.isStreaming = false;
             this.notifyChange();
@@ -1900,7 +1779,6 @@ export class ChatSessionStore {
       case 'SystemInit':
         if (chunk.data.model) {
           this._model = chunk.data.model;
-          this._confirmedModel = null;
         }
         if (chunk.data.session_id) {
           this.seedSessionId(chunk.data.session_id);
@@ -1972,6 +1850,7 @@ export class ChatSessionStore {
         });
         if (chunk.data.session_id) {
           this._lastKnownSessionId = chunk.data.session_id;
+          this.pair.identified(chunk.data.session_id);
           void this.flushDeferredQueue(chunk.data.session_id);
         }
         this.releasePendingPicks();
@@ -2084,14 +1963,20 @@ export class ChatSessionStore {
   }
 
   private async handleAuthenticationFailure(failed: ChatMessage): Promise<void> {
-    this._authFailure.set('checking');
-    const kind = await this.knownProviderKind();
-    if ((await this.signInOfItsConfiguration()) !== 'signed_out') {
-      this._authFailure.set(null);
-      return;
+    const generation = this._sessionGeneration;
+    this._checkingSignIn.set(true);
+    const configuration = await this.configurationToSignInTo();
+    const signIn = configuration ? await this.signInOf(configuration.id) : 'not_needed';
+    this._checkingSignIn.set(false);
+    const current = generation === this._sessionGeneration && !this._disposed;
+    if (current && configuration && signIn === 'signed_out') {
+      this.needSignIn(configuration, this._lastKnownSessionId);
+      this.showExpiredSignIn(failed, configuration.kind);
+      await this.stopBackendSession();
     }
-    this._authFailure.set('confirmed');
-    this.deps.projectState.setStatus(this.project, 'auth_required');
+  }
+
+  private showExpiredSignIn(failed: ChatMessage, kind: ConfigurationKind): void {
     const authBlock: MessageBlock = {
       type: 'error',
       content: rejectedCredentialsMessage(kind),
@@ -2101,30 +1986,12 @@ export class ChatSessionStore {
       m === failed ? { ...m, blocks: [...m.blocks.slice(0, -1), authBlock] } : m
     );
     this.notifyChange();
-    await this.stopBackendSession();
-  }
-
-  private async signInOfItsConfiguration(): Promise<SignIn> {
-    const configurationId = this._chatPair()?.configuration_id;
-    let signIn: SignIn = 'unknown';
-    try {
-      if (configurationId) {
-        signIn = await getSignIn<SignIn>(this.deps.tauri, {
-          project: this.project,
-          configurationId,
-        });
-      }
-    } catch (err) {
-      this.deps.log.warn(
-        `[chat-state] reading the sign-in of the tab failed: ${err instanceof Error ? err.name : 'error'}`
-      );
-    }
-    return signIn;
   }
 
   private async stopBackendSession(): Promise<void> {
     try {
       await closeChatTab(this.deps.tauri, { tabId: this.tabId });
+      this.pair.sessionDropped();
     } catch (err) {
       this.deps.log.warn(
         `[chat-state] stopping the session after auth failure failed: ${String(err)}`
@@ -2170,13 +2037,7 @@ export class ChatSessionStore {
       lastKnownSessionId: this._lastKnownSessionId,
       optimisticSessionId: this._optimisticSessionId,
       deferredEffort: this._deferredEffort(),
-      pendingModelPick: this._pendingModelPick(),
       pendingEffort: this._pendingEffort,
-      confirmedModel:
-        this._confirmedModel?.generation === this._sessionGeneration
-          ? this._confirmedModel.catalogId
-          : null,
-      pair: this._conversationPair(),
     };
   }
 
@@ -2197,13 +2058,7 @@ export class ChatSessionStore {
     this._lastKnownSessionId = view.lastKnownSessionId;
     this._optimisticSessionId = view.optimisticSessionId;
     this._deferredEffort.set(view.deferredEffort);
-    this._conversationPair.set(view.pair);
-    this._pendingModelPick.set(this._pendingModelPick() ?? view.pendingModelPick);
     this._pendingEffort ??= view.pendingEffort;
-    this._confirmedModel =
-      view.confirmedModel === null
-        ? null
-        : { catalogId: view.confirmedModel, generation: this._sessionGeneration };
     this.requestAutoScroll();
     this.notifyChange();
   }
@@ -2211,9 +2066,16 @@ export class ChatSessionStore {
   /** Clears all chat state to start a fresh conversation. */
   resetForNewConversation(): void {
     this.deps.log.debug('[chat-state] resetForNewConversation');
+    this.pair.newChat();
+    this.clearConversation();
+  }
+
+  private clearConversation(): void {
     this._sessionGeneration += 1;
     this.startingSession = false;
-    this.dropPendingPicks();
+    this._pendingEffort = null;
+    this._signInNeeded.set(null);
+    this._startError.set('');
     this.deps.slash.clearSession(this.tabId);
     this._sessionEnded.set(false);
     this.restoreConversationView(emptyConversationView());
@@ -2242,6 +2104,7 @@ export class ChatSessionStore {
   seedSessionId(sessionId: string): void {
     if (!sessionId) return;
     this._lastKnownSessionId = sessionId;
+    this.pair.identified(sessionId);
     const cur = this._sessionStats();
     if (cur?.session_id === sessionId) return;
     const seeded = this.resolveContextWindow(undefined);
@@ -2378,24 +2241,26 @@ export class ChatSessionStore {
     this._currentBlocks = [];
     this.isStreaming = true;
     this._turnId += 1;
-    this._deferredEffort.set(null);
     this.requestAutoScroll();
     this.notifyChange();
 
     try {
-      await retryLastTurn(this.deps.tauri, {
-        sessionId,
-        userUuid,
-        tabId: this.tabId,
-      });
-      void this.refreshChatPair();
+      await this.launch((pick) =>
+        retryLastTurn<StartedOn>(this.deps.tauri, {
+          sessionId,
+          userUuid,
+          tabId: this.tabId,
+          ...pick,
+        })
+      );
     } catch (err) {
-      this.deps.log.error(`[chat-state] retryLastAssistant: invoke failed: ${String(err)}`);
+      const refusal = retryRefusal(err);
+      this.deps.log.error(`[chat-state] retryLastAssistant: invoke failed: ${refusal}`);
       this._messages = [
         ...before,
         {
           role: 'assistant',
-          blocks: [{ type: 'error', content: `Retry failed: ${err}` }],
+          blocks: [{ type: 'error', content: `Retry failed: ${refusal}` }],
           timestamp: Date.now(),
         },
       ];
@@ -2439,7 +2304,7 @@ export class ChatSessionStore {
     await this.refreshChatPair();
     if (this._lastKnownSessionId !== id) return;
     const historyTokens = this._lastContextTokens;
-    const windowTokens = this.configuredWindow();
+    const windowTokens = this.pair.window();
     const fits = historyFitsTarget(historyTokens, windowTokens);
     this.deps.log.info(
       `[chat-state] restart resume decision: history_tokens=${historyTokens ?? 'unknown'} window_tokens=${windowTokens ?? 'unknown'} fits=${fits} decider=${this._resumeDecider !== null}`
@@ -2449,7 +2314,7 @@ export class ChatSessionStore {
       return;
     }
     if (this._resumeDecider) {
-      const choice = await this._resumeDecider();
+      const choice = await this._resumeDecider(this.tabId);
       if (this._lastKnownSessionId !== id) return;
       if (choice === 'resume') await this.resumeConversation(id);
       else await this.startFreshSession();
@@ -2488,14 +2353,14 @@ export class ChatSessionStore {
     }
     const prior = this.captureConversationView();
     const wasEnded = this._sessionEnded();
-    const beforePick = this.takePendingPairWithoutSwitch();
-    this.resetForNewConversation();
+    const kept = this.pair.snapshot();
+    this.pair.continues(sessionId);
+    this.clearConversation();
     this.beginTranscriptLoad();
     const endStartingSession = this.beginStartingSession();
     const gen = this._sessionGeneration;
     this._optimisticSessionId = sessionId;
     this._lastKnownSessionId = sessionId;
-    if (prior.lastKnownSessionId === sessionId) this._conversationPair.set(prior.pair);
 
     let outcome: StartOutcome = 'started';
     let sessionKept = false;
@@ -2505,10 +2370,14 @@ export class ChatSessionStore {
         return false;
       }
 
-      if (this._modelWork.size > 0) await this.modelPicksSettled();
-      const newestPick = this._modelRequest;
-      await this.launchOnTabPair(gen, this._conversationPair, (pair) =>
-        resumeConversation(this.deps.tauri, { project, sessionId, tabId: this.tabId, ...pair })
+      void this.refreshChatPair();
+      await this.launch((pick) =>
+        resumeConversation<StartedOn>(this.deps.tauri, {
+          project,
+          sessionId,
+          tabId: this.tabId,
+          ...pick,
+        })
       );
       if (gen !== this._sessionGeneration) return false;
       const transcript = await getConversation<ConversationTranscript>(this.deps.tauri, {
@@ -2541,7 +2410,6 @@ export class ChatSessionStore {
       }
       this.seedSessionId(sessionId);
       this.seedContextFromTranscript();
-      void this.showLaunchedPair(newestPick);
     } catch (err) {
       this._optimisticSessionId = null;
       if (gen !== this._sessionGeneration || this._disposed) {
@@ -2552,12 +2420,13 @@ export class ChatSessionStore {
       }
       this.deps.log.error(`[chat-state] resumeConversation failed: ${String(err)}`);
       const msg = String(err);
+      const signInTo = isNotAuthenticatedError(msg) ? await this.configurationToSignInTo() : null;
+      if (gen !== this._sessionGeneration || this._disposed) return false;
       sessionKept = msg.includes(SESSION_KEPT_MARKER);
-      if (sessionKept) this.returnToKeptSession(prior, beforePick);
-      if (isNotAuthenticatedError(msg)) {
+      if (sessionKept) this.returnToKeptSession(prior, kept);
+      if (signInTo) {
         outcome = 'auth';
-        this.deps.projectState.setStatus(this.project, 'auth_required');
-        this.notifyChange();
+        this.needSignIn(signInTo, sessionId);
       } else {
         outcome = 'failed';
         if (wasEnded && !sessionKept) this._sessionEnded.set(true);
@@ -2696,7 +2565,7 @@ export class ChatSessionStore {
       return this._contextSnapshot?.max_tokens ?? liveValue ?? this._contextWindowSize;
     }
     if (liveValue) return liveValue;
-    const configured = this.configuredWindow();
+    const configured = this.pair.window();
     if (configured) return configured;
     if (this._contextWindowSize) return this._contextWindowSize;
     const kind = this.providerKind();
@@ -2747,7 +2616,7 @@ export class ChatSessionStore {
  * @param project - The project the new session would start in.
  */
 export function projectBlockedReason(
-  projectState: ProjectStateService,
+  projectState: Pick<ProjectStateService, 'statusOf'>,
   project: string | null
 ): string {
   if (!project) return NEW_CONVERSATION_NO_PROJECT;
@@ -2919,30 +2788,10 @@ function pairOf(sel: ModelSelectionInput, wireId: string): ChatSelection {
   };
 }
 
-function selectionOf(pair: ChatPair): ChatSelection {
-  return {
-    harness: pair.harness,
-    model: pair.model,
-    configuration_id: pair.configuration_id,
-    context_tokens: pair.context_tokens,
-  };
-}
-
-function launchPairOf(selection: ChatSelection | null): LaunchPair {
-  return selection ? { selection } : {};
-}
-
-function samePair(a: DefaultPair, b: DefaultPair): boolean {
-  return (
-    a.harness === b.harness &&
-    a.configuration_id === b.configuration_id &&
-    canonicalModelId(a.model ?? DEFAULT_ALIAS) === canonicalModelId(b.model ?? DEFAULT_ALIAS)
-  );
-}
-
-function namesModel(choice: ModelChoice, model: string | null): boolean {
-  const anyModel = model === null || model === DEFAULT_ALIAS;
-  return anyModel || choice.model === model || choice.model === canonicalModelId(model);
+function retryRefusal(err: unknown): string {
+  const kind = typeof err === 'object' && err !== null && 'kind' in err ? err.kind : null;
+  const message = typeof err === 'object' && err !== null && 'message' in err ? err.message : null;
+  return kind === null ? String(err) : String(message ?? kind);
 }
 
 function finishedTool(

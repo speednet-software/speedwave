@@ -91,7 +91,7 @@ export class AuthTerminalComponent implements OnInit, OnDestroy {
   readonly project = input('');
   readonly configurationId = input.required<string>();
   /** Emits when the OAuth session finishes. */
-  readonly done = output<boolean>();
+  readonly done = output<void>();
 
   /** CLI command to display for the user to copy. */
   command = '';
@@ -196,7 +196,7 @@ export class AuthTerminalComponent implements OnInit, OnDestroy {
             clearInterval(this.pollTimer);
           }
           this.doneEmitted = true;
-          this.done.emit(true);
+          this.done.emit();
         }
       } catch (err: unknown) {
         const msg = typeof err === 'string' ? err : String(err);

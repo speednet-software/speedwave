@@ -12,7 +12,7 @@ import {
 import type { SlashCommand } from '../../models/slash';
 import { TauriService } from '../../services/tauri.service';
 import { LoggerService } from '../../services/logger.service';
-import { ProjectStateService, type AuthStatusResponse } from '../../services/project-state.service';
+import { ProjectStateService } from '../../services/project-state.service';
 import { createDeferred } from '../../testing/deferred';
 import { makeMockLogger } from '../../testing/mock-logger';
 
@@ -98,21 +98,6 @@ describe('isBlankOrSlashOnly', () => {
     expect(isBlankOrSlashOnly('what is 2/3?')).toBe(false);
   });
 });
-
-const APPLIED_PLAN = {
-  plan: {
-    id: 'plan-1',
-    stack_running: true,
-    provider_pending: false,
-    note: null,
-    services: [
-      { service: 'claude', restart_needed: null },
-      { service: 'proxy', restart_needed: null },
-    ],
-    changes: [],
-  },
-  last_apply_error: null,
-};
 
 class MockTauri {
   invokeMock = vi.fn();
@@ -497,24 +482,19 @@ describe('SlashService', () => {
 });
 
 describe('SlashService refresh on project ready', () => {
-  const READY: AuthStatusResponse = {
-    status: 'ready',
-    api_key_configured: false,
-    oauth_authenticated: true,
-    needs_anthropic_auth: true,
-    provider_configured: true,
-  };
-
   let tauri: MockTauri;
   let state: ProjectStateService;
 
   beforeEach(() => {
     tauri = new MockTauri();
-    tauri.invokeMock.mockImplementation(async (cmd: string) =>
-      cmd === 'get_pending_changes'
-        ? APPLIED_PLAN
-        : ({ commands: [], source: 'Init' } as SlashDiscovery)
-    );
+    tauri.invokeMock.mockImplementation(async (cmd: string) => {
+      const answers: Record<string, unknown> = {
+        get_provider_readiness: { status: 'ready' },
+        check_containers_running: true,
+        list_slash_commands: { commands: [], source: 'Init' } as SlashDiscovery,
+      };
+      return answers[cmd];
+    });
     TestBed.configureTestingModule({
       providers: [
         { provide: TauriService, useValue: tauri },
@@ -526,8 +506,8 @@ describe('SlashService refresh on project ready', () => {
   });
 
   function signIn(): Promise<void> {
-    state.forceUnconfigured('acme');
-    return state.applyAuthStatus('acme', READY);
+    state['setStatus']('acme', 'no_provider');
+    return state.refreshReadiness('acme');
   }
 
   function slashRefreshes(): unknown[][] {

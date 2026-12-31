@@ -20,6 +20,8 @@ import { CHAT_TITLE_CHANGED_EVENT } from '../models/chat';
 import { createDeferred } from '../testing/deferred';
 import { makeMockLogger } from '../testing/mock-logger';
 import { makeStagedImage } from '../testing/attachments';
+import { makeRunningPair } from '../testing/chat-pair';
+import type { LeftPair, SignIn } from '../models/llm-configuration';
 
 function composerOf(f: ComponentFixture<ChatComponent>): ComposerComponent {
   return f.debugElement.query(By.directive(ComposerComponent))
@@ -159,7 +161,7 @@ describe('ChatComponent', () => {
   describe('shell composition', () => {
     it('renders app-chat-header and app-chat-message-list once project is ready', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
 
@@ -167,36 +169,9 @@ describe('ChatComponent', () => {
       expect(fixture.nativeElement.querySelector('app-chat-message-list')).toBeTruthy();
     });
 
-    it('renders the apply-the-changes surface when status is apply_required', async () => {
-      setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'apply_required');
-      await component.ngOnInit();
-      fixture.detectChanges();
-
-      const view = fixture.nativeElement.querySelector('[data-testid="chat-view-apply-required"]');
-      expect(view).toBeTruthy();
-      expect(view.textContent).toContain(
-        "Open the project's settings and apply the changes to start chatting"
-      );
-      expect(
-        fixture.nativeElement.querySelector('[data-testid="chat-view-no-provider"]')
-      ).toBeNull();
-      expect(fixture.nativeElement.querySelector('app-composer')).toBeNull();
-    });
-
-    it('links the apply-the-changes surface to the LLM settings of the tab project', async () => {
-      setProject('test');
-      await chatState.openTab('acme');
-      projectState.setStatus('acme', 'apply_required');
-      fixture.detectChanges();
-
-      const view = fixture.nativeElement.querySelector('[data-testid="chat-view-apply-required"]');
-      expect(view.querySelector('a').getAttribute('href')).toBe('/projects/acme/llm');
-    });
-
     it('renders the choose-a-provider surface when status is no_provider', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'no_provider');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'no_provider');
       await component.ngOnInit();
       fixture.detectChanges();
 
@@ -206,19 +181,6 @@ describe('ChatComponent', () => {
       const link = view.querySelector('a');
       expect(link).toBeTruthy();
       expect(link.getAttribute('href')).toBe('/projects/test/llm');
-      expect(fixture.nativeElement.querySelector('app-chat-header')).toBeTruthy();
-      expect(fixture.nativeElement.querySelector('app-composer')).toBeNull();
-    });
-
-    it('shows the blocked view with a link to the LLM settings when status is auth_required', async () => {
-      setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'auth_required');
-      await component.ngOnInit();
-      fixture.detectChanges();
-
-      const view = fixture.nativeElement.querySelector('[data-testid="chat-view-blocked"]');
-      expect(view).toBeTruthy();
-      expect(view.querySelector('a').getAttribute('href')).toBe('/projects/test/llm');
       expect(fixture.nativeElement.querySelector('app-chat-header')).toBeTruthy();
       expect(fixture.nativeElement.querySelector('app-composer')).toBeNull();
     });
@@ -235,7 +197,7 @@ describe('ChatComponent', () => {
       ['starting', 'Starting containers...'],
       ['rebuilding', 'Rebuilding container images...'],
     ] as const)('shows the progress of a %s project with a disabled composer', (status, text) => {
-      projectState.setStatus('acme', status);
+      projectState['setStatus']('acme', status);
       fixture.detectChanges();
 
       const view = fixture.nativeElement.querySelector('[data-testid="chat-view-starting"]');
@@ -265,7 +227,7 @@ describe('ChatComponent', () => {
       ['rebuilding', 'rebuilding images failed'],
       ['loading', 'project start failed'],
     ] as const)('names the step that was running when the start failed in %s', (status, step) => {
-      projectState.setStatus('acme', status);
+      projectState['setStatus']('acme', status);
       projectState.failStart('acme', 'Start failed\nsecond line');
       fixture.detectChanges();
 
@@ -563,7 +525,7 @@ describe('ChatComponent', () => {
     });
 
     it('marks the composer while a transcript is staged', async () => {
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await stage();
       fixture.detectChanges();
       expect(
@@ -573,7 +535,7 @@ describe('ChatComponent', () => {
 
     it('a mount-time tab-draft restore does not clobber a staged transcript prompt', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
       await fixture.whenStable();
@@ -610,7 +572,7 @@ describe('ChatComponent', () => {
 
       beforeEach(async () => {
         setProject('test');
-        projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+        projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
         await component.ngOnInit();
         await render();
       });
@@ -721,13 +683,13 @@ describe('ChatComponent', () => {
     });
 
     it('mounts app-composer when a live session is active', async () => {
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       fixture.detectChanges();
       expect(fixture.nativeElement.querySelector('app-composer')).toBeTruthy();
     });
 
     it('hands the composer the live session-start block, not a rendered copy', () => {
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       fixture.detectChanges();
       const composer = fixture.debugElement.query(By.directive(ComposerComponent));
       expect(composer.componentInstance.sendBlocked()).toBe(
@@ -742,7 +704,7 @@ describe('ChatComponent', () => {
     });
 
     it('hands the composer whether a chat session is on its way', async () => {
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       fixture.detectChanges();
       const composer = fixture.debugElement.query(By.directive(ComposerComponent));
       await vi.waitFor(() => {
@@ -760,7 +722,7 @@ describe('ChatComponent', () => {
     });
 
     it('binds composerContextLabel to the composer contextLabel input, formatted from session stats', () => {
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       chatState._setState({
         sessionStats: {
           session_id: 's1',
@@ -777,7 +739,7 @@ describe('ChatComponent', () => {
     });
 
     it('leaves contextLabel empty when the context window is unknown (local model)', () => {
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       chatState._setState({
         sessionStats: {
           session_id: 's1',
@@ -991,13 +953,17 @@ describe('ChatComponent', () => {
       setProject('test');
 
       mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_chat_pair') return makeRunningPair('anthropic_oauth');
         if (cmd === 'resume_conversation')
           throw new Error('Claude is not authenticated. Please authenticate first.');
         return undefined;
       };
 
       await component.resumeConversation('s1');
-      expect(projectState.statusOf('test')).toBe('auth_required');
+      expect(chatState.activeStore().signInNeeded()).toMatchObject({
+        configurationId: 'anthropic_oauth',
+        sessionId: 's1',
+      });
     });
   });
 
@@ -1113,7 +1079,7 @@ describe('ChatComponent', () => {
       expect(chatState.currentBlocks).toEqual([]);
       expect(component.showHistory).toBe(false);
       expect(component.showMemory).toBe(false);
-      expect(component.restartConfirmOpen()).toBe(false);
+      expect(chatState.activeStore().restartAsked()).toBe(false);
     });
 
     it('shows the confirmation instead of resetting when idle with conversation content', async () => {
@@ -1125,8 +1091,9 @@ describe('ChatComponent', () => {
 
       await component.newConversation();
 
-      expect(component.restartConfirmOpen()).toBe(true);
-      expect(component.restartConfirmBody()).toBe('The current conversation will be discarded.');
+      expect(chatState.activeStore().restartAsked()).toBe(true);
+      fixture.detectChanges();
+      expect(document.body.textContent).toContain('The current conversation will be discarded.');
       expect(chatState.messages).toHaveLength(1);
     });
 
@@ -1142,7 +1109,7 @@ describe('ChatComponent', () => {
       await component.newConversation();
       await component.onRestartConfirm();
 
-      expect(component.restartConfirmOpen()).toBe(false);
+      expect(chatState.activeStore().restartAsked()).toBe(false);
       expect(chatState.messages).toEqual([]);
       expect(component.showHistory).toBe(false);
       expect(component.showMemory).toBe(false);
@@ -1152,7 +1119,7 @@ describe('ChatComponent', () => {
   describe('find request channel (⌘F)', () => {
     function renderReadyChat(): void {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       fixture.detectChanges();
     }
 
@@ -1280,7 +1247,7 @@ describe('ChatComponent', () => {
 
     it('⌘R on an idle conversation shows the dialog; confirming performs the plus-button reset', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
 
@@ -1296,7 +1263,7 @@ describe('ChatComponent', () => {
       fixture.detectChanges();
       await fixture.whenStable();
 
-      expect(component.restartConfirmOpen()).toBe(true);
+      expect(chatState.activeStore().restartAsked()).toBe(true);
       expect(chatState.messages).toHaveLength(1);
 
       await component.onRestartConfirm();
@@ -1311,20 +1278,20 @@ describe('ChatComponent', () => {
   describe('mid-stream restart confirmation', () => {
     beforeEach(async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
+      chatState.isStreaming = true;
       chatState._setState({
         messages: [{ role: 'user', blocks: [{ type: 'text', content: 'old' }], timestamp: 1 }],
         currentBlocks: [{ type: 'text', content: 'stream' }],
       });
-      chatState.isStreaming = true;
     });
 
     it('shows the confirmation modal instead of resetting when the plus button is clicked mid-stream', async () => {
       await component.newConversation();
 
-      expect(component.restartConfirmOpen()).toBe(true);
+      expect(chatState.activeStore().restartAsked()).toBe(true);
       expect(chatState.messages).toHaveLength(1);
       expect(chatState.isStreaming).toBe(true);
     });
@@ -1334,7 +1301,7 @@ describe('ChatComponent', () => {
       fixture.detectChanges();
       await fixture.whenStable();
 
-      expect(component.restartConfirmOpen()).toBe(true);
+      expect(chatState.activeStore().restartAsked()).toBe(true);
       expect(chatState.messages).toHaveLength(1);
       expect(chatState.isStreaming).toBe(true);
     });
@@ -1348,29 +1315,29 @@ describe('ChatComponent', () => {
       expect(document.querySelector('[data-testid="modal-title"]')?.textContent?.trim()).toBe(
         'Restart conversation?'
       );
-      expect(component.restartConfirmBody()).toBe('The response in progress will be discarded.');
+      expect(overlay?.textContent).toContain('The response in progress will be discarded.');
       expect(document.querySelector('[data-testid="restart-confirm-restart"]')).toBeTruthy();
       expect(document.querySelector('[data-testid="restart-confirm-cancel"]')).toBeTruthy();
     });
 
     it('confirming the modal performs the reset', async () => {
       await component.newConversation();
-      expect(component.restartConfirmOpen()).toBe(true);
+      expect(chatState.activeStore().restartAsked()).toBe(true);
 
       await component.onRestartConfirm();
 
-      expect(component.restartConfirmOpen()).toBe(false);
+      expect(chatState.activeStore().restartAsked()).toBe(false);
       expect(chatState.messages).toEqual([]);
       expect(chatState.isStreaming).toBe(false);
     });
 
     it('cancelling the modal performs no reset', async () => {
       await component.newConversation();
-      expect(component.restartConfirmOpen()).toBe(true);
+      expect(chatState.activeStore().restartAsked()).toBe(true);
 
       component.onRestartCancel();
 
-      expect(component.restartConfirmOpen()).toBe(false);
+      expect(chatState.activeStore().restartAsked()).toBe(false);
       expect(chatState.messages).toHaveLength(1);
       expect(chatState.isStreaming).toBe(true);
     });
@@ -1382,7 +1349,7 @@ describe('ChatComponent', () => {
       const overlay = fixture.debugElement.query(By.directive(ModalOverlayComponent));
       overlay.triggerEventHandler('closed', undefined);
 
-      expect(component.restartConfirmOpen()).toBe(false);
+      expect(chatState.activeStore().restartAsked()).toBe(false);
       expect(chatState.messages).toHaveLength(1);
       expect(chatState.isStreaming).toBe(true);
     });
@@ -1751,53 +1718,13 @@ describe('ChatComponent', () => {
     });
   });
 
-  describe('auth-expired redirect', () => {
-    beforeEach(() => {
-      setProject('test');
-    });
-
-    it('navigates to the LLM provider of the tab project when projectState becomes auth_required', async () => {
-      const router = TestBed.inject(Router);
-      const navigateSpy = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
-
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
-      await component.ngOnInit();
-      fixture.detectChanges();
-
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'auth_required');
-      projectState['notifyChange']();
-
-      expect(navigateSpy).toHaveBeenCalledWith('/projects/test/llm');
-      navigateSpy.mockRestore();
-    });
-
-    it('stays on the chat with its input disabled when a turn failed to authenticate', async () => {
-      const router = TestBed.inject(Router);
-      const navigateSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
-      await component.ngOnInit();
-      chatState.activeStore()['_authFailure'].set('confirmed');
-
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'auth_required');
-      projectState['notifyChange']();
-      fixture.detectChanges();
-      fixture.detectChanges();
-
-      expect(navigateSpy).not.toHaveBeenCalled();
-      expect(fixture.nativeElement.querySelector('[data-testid="chat-view"]')).toBeTruthy();
-      expect(fixture.nativeElement.querySelector('[data-testid="chat-view-blocked"]')).toBeNull();
-      expect(fixture.nativeElement.querySelector('app-composer textarea').disabled).toBe(true);
-      navigateSpy.mockRestore();
-    });
-  });
-
   describe('Stop button and ESC handler', () => {
     beforeEach(() => {
       setProject('test');
     });
 
     it('shows Stop button when streaming, hides it when idle', () => {
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       chatState.isStreaming = false;
       fixture.detectChanges();
       expect(fixture.nativeElement.querySelector('[data-testid="chat-stop"]')).toBeNull();
@@ -1811,7 +1738,7 @@ describe('ChatComponent', () => {
     });
 
     it('clicking Stop calls stopConversation', () => {
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       const spy = vi.spyOn(chatState, 'stopConversation').mockResolvedValue();
       chatState.isStreaming = true;
       chatState.activeStore()['notifyChange']();
@@ -1871,7 +1798,7 @@ describe('ChatComponent', () => {
     });
 
     it('Stop button still stops when an unanswered ask_user block is active', () => {
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       const spy = vi.spyOn(chatState, 'stopConversation').mockResolvedValue();
       chatState.isStreaming = true;
       chatState._setState({
@@ -1935,7 +1862,7 @@ describe('ChatComponent', () => {
 
     async function openDrawer(): Promise<void> {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       chatState._setState({ messages: [finishedTurn] });
       flush();
@@ -1984,7 +1911,7 @@ describe('ChatComponent', () => {
 
     it('keeps the drawer open on the same group when the live turn finishes', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       const toolBlock = finishedTurn.blocks[0];
       chatState.isStreaming = true;
@@ -2016,7 +1943,7 @@ describe('ChatComponent', () => {
 
     async function openLiveThinkingGroup(): Promise<void> {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       setLive([thinking], true);
       (
@@ -2027,7 +1954,7 @@ describe('ChatComponent', () => {
 
     it('does not expand a failed step when the pill of a running turn is clicked', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       const failed = {
         type: 'tool_use' as const,
@@ -2118,7 +2045,7 @@ describe('ChatComponent', () => {
 
   describe('context-overflow dialog', () => {
     it('promptResumeOrFresh opens the dialog and resolves "resume" on confirm', async () => {
-      const choice = component.promptResumeOrFresh();
+      const choice = component.promptResumeOrFresh(chatState.activeTabId());
       expect(component.contextOverflowOpen()).toBe(true);
       component.onContextOverflowResume();
       expect(component.contextOverflowOpen()).toBe(false);
@@ -2126,16 +2053,16 @@ describe('ChatComponent', () => {
     });
 
     it('promptResumeOrFresh resolves "fresh" when the user starts fresh', async () => {
-      const choice = component.promptResumeOrFresh();
+      const choice = component.promptResumeOrFresh(chatState.activeTabId());
       component.onContextOverflowFresh();
       expect(component.contextOverflowOpen()).toBe(false);
       await expect(choice).resolves.toBe('fresh');
     });
 
     it('renders the confirm dialog HTML while open and hides it when closed', async () => {
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
-      component.promptResumeOrFresh();
+      component.promptResumeOrFresh(chatState.activeTabId());
       fixture.detectChanges();
       expect(document.querySelector('[data-testid="context-overflow-overlay"]')).toBeTruthy();
 
@@ -2145,14 +2072,14 @@ describe('ChatComponent', () => {
     });
 
     it('ngOnDestroy resolves a pending dialog as "fresh" (no leak)', async () => {
-      const choice = component.promptResumeOrFresh();
+      const choice = component.promptResumeOrFresh(chatState.activeTabId());
       component.ngOnDestroy();
       await expect(choice).resolves.toBe('fresh');
     });
 
     it('a second promptResumeOrFresh resolves the pending prior dialog as "fresh"', async () => {
-      const first = component.promptResumeOrFresh();
-      const second = component.promptResumeOrFresh();
+      const first = component.promptResumeOrFresh(chatState.activeTabId());
+      const second = component.promptResumeOrFresh(chatState.activeTabId());
 
       await expect(first).resolves.toBe('fresh');
       expect(component.contextOverflowOpen()).toBe(true);
@@ -2219,7 +2146,7 @@ describe('ChatComponent', () => {
   describe('model selector wiring', () => {
     it('forwards the composer modelSelected event straight to ChatStateService.applyModelSelection', () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       fixture.detectChanges();
       const applySpy = vi
         .spyOn(fixture.componentInstance.chat, 'applyModelSelection')
@@ -2245,7 +2172,7 @@ describe('ChatComponent', () => {
   describe('deferred effort notice after a pick the live session did not take', () => {
     async function deferEffort(level: string): Promise<void> {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       const base = mockTauri.invokeHandler;
       mockTauri.invokeHandler = async (cmd, args) => {
         if (cmd === 'apply_chat_effort') throw new Error('no active session');
@@ -2270,7 +2197,7 @@ describe('ChatComponent', () => {
       fixture.debugElement.query(By.css('[data-testid="effort-deferred-restart"]'));
 
     it('stays hidden while no pick is deferred', () => {
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       fixture.detectChanges();
       expect(notice()).toBeNull();
     });
@@ -2312,7 +2239,7 @@ describe('ChatComponent', () => {
 
     it('saves the outgoing tab draft/scroll on switch and restores the incoming tab values', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
 
@@ -2344,7 +2271,7 @@ describe('ChatComponent', () => {
 
     it('persists the draft and plan mode across the component being destroyed and recreated (nav-rail switch)', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
 
@@ -2374,7 +2301,7 @@ describe('ChatComponent', () => {
 
     it('applies a tab switch synchronously, with no window where a fast send could reach the wrong tab', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
 
@@ -2396,7 +2323,7 @@ describe('ChatComponent', () => {
 
     it('ngOnDestroy does not clobber the stored draft when the composer is not rendered', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
 
@@ -2409,7 +2336,7 @@ describe('ChatComponent', () => {
       fixture.destroy();
       expect(store.composerDraft()).toBe('saved before auth hiccup');
 
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'auth_required');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'no_provider');
       const fixture2 = TestBed.createComponent(ChatComponent);
       const component2 = fixture2.componentInstance;
       await component2.ngOnInit();
@@ -2421,7 +2348,7 @@ describe('ChatComponent', () => {
 
     it("keeps each tab's draft independent across a destroy/recreate round trip", async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
 
@@ -2458,7 +2385,7 @@ describe('ChatComponent', () => {
 
     it('does not snap a restored mid-scroll tab to the bottom when new content streams into it', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
 
@@ -2487,7 +2414,7 @@ describe('ChatComponent', () => {
 
     it('brings a tab that followed its stream back at the live end after it grew in the background', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
 
@@ -2530,7 +2457,7 @@ describe('ChatComponent', () => {
 
     it('pins the list when the user sends after scrolling up, and keeps it when the reply commits', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       fixture.detectChanges();
 
       const el = scrollEl();
@@ -2557,7 +2484,7 @@ describe('ChatComponent', () => {
 
     it('leaves the composer untouched on a no-op re-activation of the already-active tab', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
 
@@ -2574,7 +2501,7 @@ describe('ChatComponent', () => {
 
     it('an attachment staged in one tab is not visible in another, and survives the round trip', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
 
@@ -2606,7 +2533,7 @@ describe('ChatComponent', () => {
 
     it('closing a tab with a staged attachment revokes its preview URL', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
 
@@ -2637,14 +2564,14 @@ describe('ChatComponent', () => {
     const newBtn = () => fixture.debugElement.query(By.css('[data-testid="session-ended-new"]'));
 
     it('stays hidden for the default single tab', () => {
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       fixture.detectChanges();
       expect(banner()).toBeNull();
     });
 
     it('shows a Resume button for a known session and reconnects it on click', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
 
@@ -2683,7 +2610,7 @@ describe('ChatComponent', () => {
 
     it('shows "Start new conversation" instead of Resume when no session id is known', async () => {
       setProject('test');
-      projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
+      projectState['setStatus'](projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
 
@@ -2761,11 +2688,14 @@ describe('ChatComponent', () => {
     let listed: unknown[];
     let pair: Record<string, unknown>;
     let calls: Array<{ cmd: string; args?: Record<string, unknown> }>;
-    let refuseStart: (args?: Record<string, unknown>) => string | null;
+    let left: LeftPair | null;
+    let startFails: string | null;
+    let signIn: SignIn;
+    let containersRun: boolean;
 
     async function ready(): Promise<void> {
       setProject('test');
-      projectState.setStatus('test', 'ready');
+      projectState['setStatus']('test', 'ready');
       await component.ngOnInit();
       fixture.detectChanges();
       await fixture.whenStable();
@@ -2773,6 +2703,10 @@ describe('ChatComponent', () => {
       fixture.detectChanges();
       await fixture.whenStable();
       fixture.detectChanges();
+    }
+
+    function startedOn(): unknown {
+      return calls.filter((c) => c.cmd === 'start_chat').at(-1)?.args?.['selection'];
     }
 
     function overlayText(): string {
@@ -2798,10 +2732,14 @@ describe('ChatComponent', () => {
         configuration_id: 'anthropic',
         context_tokens: null,
         state: 'running',
+        session_id: null,
         configuration: anthropic,
       };
       calls = [];
-      refuseStart = () => null;
+      left = null;
+      startFails = null;
+      signIn = 'signed_out';
+      containersRun = true;
       const base = mockTauri.invokeHandler;
       mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
         calls.push({ cmd, args });
@@ -2811,10 +2749,14 @@ describe('ChatComponent', () => {
           case 'get_chat_pair':
             return pair;
           case 'start_chat': {
-            const refusal = refuseStart(args);
-            if (refusal) throw refusal;
-            return base(cmd, args);
+            if (startFails !== null) throw startFails;
+            const asked = args?.['selection'] as object | undefined;
+            return { ...pair, ...(left ? {} : asked), left };
           }
+          case 'get_sign_in':
+            return signIn;
+          case 'check_containers_running':
+            return containersRun;
           default:
             return base(cmd, args);
         }
@@ -2824,7 +2766,6 @@ describe('ChatComponent', () => {
     it('asks before starting a new chat when the harness changes in a tab with messages', async () => {
       await ready();
       withConversation();
-      const choose = vi.spyOn(chatState, 'chooseSelection');
 
       composerOf(fixture).harnessSelected.emit('codex');
       await fixture.whenStable();
@@ -2836,7 +2777,7 @@ describe('ChatComponent', () => {
         'This chat runs on Claude Code. A chat keeps its harness, so Codex starts a new chat in this tab. This conversation stays in the history.'
       );
       expect(overlayButton('pair-change-confirm').textContent?.trim()).toBe('New chat with Codex');
-      expect(choose).not.toHaveBeenCalled();
+      expect(startedOn()).toBeUndefined();
       expect(chatState.messages).toHaveLength(1);
     });
 
@@ -2858,7 +2799,6 @@ describe('ChatComponent', () => {
     it('starts the new chat on the chosen pair after the confirmation', async () => {
       await ready();
       withConversation();
-      const choose = vi.spyOn(chatState, 'chooseSelection');
       composerOf(fixture).harnessSelected.emit('codex');
       fixture.detectChanges();
 
@@ -2867,7 +2807,7 @@ describe('ChatComponent', () => {
       fixture.detectChanges();
 
       expect(overlayText()).toBe('');
-      expect(choose).toHaveBeenCalledWith({
+      expect(startedOn()).toEqual({
         harness: 'codex',
         model: 'gpt-5',
         configuration_id: 'chatgpt',
@@ -2878,7 +2818,6 @@ describe('ChatComponent', () => {
     it('keeps the conversation when the confirmation is cancelled', async () => {
       await ready();
       withConversation();
-      const choose = vi.spyOn(chatState, 'chooseSelection');
       composerOf(fixture).harnessSelected.emit('codex');
       fixture.detectChanges();
 
@@ -2886,20 +2825,19 @@ describe('ChatComponent', () => {
       fixture.detectChanges();
 
       expect(overlayText()).toBe('');
-      expect(choose).not.toHaveBeenCalled();
+      expect(startedOn()).toBeUndefined();
       expect(chatState.messages).toHaveLength(1);
     });
 
     it('switches an empty tab to the chosen harness without a question', async () => {
       await ready();
-      const choose = vi.spyOn(chatState, 'chooseSelection');
 
       composerOf(fixture).harnessSelected.emit('codex');
       await fixture.whenStable();
       fixture.detectChanges();
 
       expect(overlayText()).toBe('');
-      expect(choose).toHaveBeenCalledWith({
+      expect(startedOn()).toEqual({
         harness: 'codex',
         model: 'gpt-5',
         configuration_id: 'chatgpt',
@@ -2921,37 +2859,54 @@ describe('ChatComponent', () => {
 
     it('shows a refused pick only in the tab that made it', async () => {
       await ready();
-      const refusal = "the configuration 'local' sends custom headers and bypasses the LLM proxy";
-      refuseStart = (args) =>
-        (args?.['selection'] as { configuration_id: string } | undefined)?.configuration_id ===
-        'local'
-          ? refusal
-          : null;
+      const reason = "the configuration 'local' sends custom headers and bypasses the LLM proxy";
       const first = chatState.activeTabId();
-      await chatState.openTabInCurrentProject();
-      const second = chatState.activeTabId();
+      const second = await chatState.openTabInCurrentProject();
       chatState.activateTab(first);
       fixture.detectChanges();
+      left = { kind: 'kept_earlier', reason };
 
       composerOf(fixture).pairSelected.emit(choices[0].models[1]);
       await fixture.whenStable();
       fixture.detectChanges();
-
-      expect(composerOf(fixture).modelError()).toContain(refusal);
-      const restarted = calls.filter((c) => c.cmd === 'start_chat').at(-1);
-      expect(restarted?.args).not.toHaveProperty('selection');
+      expect(composerOf(fixture).modelError()).toContain(reason);
 
       chatState.activateTab(second);
       fixture.detectChanges();
       await fixture.whenStable();
       fixture.detectChanges();
-
       expect(composerOf(fixture).modelError()).toBe('');
 
       chatState.activateTab(first);
       fixture.detectChanges();
+      expect(composerOf(fixture).modelError()).toContain(reason);
+    });
 
-      expect(composerOf(fixture).modelError()).toContain(refusal);
+    it('confirms in the tab that asked, also after another tab was opened from outside', async () => {
+      await ready();
+      const asking = chatState.activeTabId();
+      const other = await chatState.openTabInCurrentProject();
+      withConversation();
+      chatState.activateTab(asking);
+      withConversation();
+      composerOf(fixture).pairSelected.emit(choices[0].models[1]);
+      fixture.detectChanges();
+      expect(overlayText()).toContain('Local server');
+      calls.length = 0;
+
+      chatState.activateTab(other);
+      fixture.detectChanges();
+      expect(overlayText()).toBe('');
+
+      chatState.activateTab(asking);
+      fixture.detectChanges();
+      overlayButton('pair-change-confirm').click();
+      await fixture.whenStable();
+
+      expect(calls.filter((c) => c.cmd === 'start_chat').map((c) => c.args?.['tabId'])).toEqual([
+        asking,
+      ]);
+      expect(chatState.tabs().get(other)?.hasConversation()).toBe(true);
     });
 
     it('offers the models of the other Claude Code configurations while the experimental harnesses flag is off', async () => {
@@ -2972,12 +2927,11 @@ describe('ChatComponent', () => {
       const blocked = { ...codex.models[0], unavailable: { reason: 'refused', by_policy: true } };
       listed = [claude, { ...codex, models: [blocked, { ...codex.models[0], model: 'gpt-6' }] }];
       await ready();
-      const choose = vi.spyOn(chatState, 'chooseSelection');
 
       composerOf(fixture).harnessSelected.emit('codex');
       await fixture.whenStable();
 
-      expect(choose).toHaveBeenCalledWith({
+      expect(startedOn()).toEqual({
         harness: 'codex',
         model: 'gpt-6',
         configuration_id: 'chatgpt',
@@ -3002,35 +2956,144 @@ describe('ChatComponent', () => {
       expect(composerOf(fixture).ownChoices()[0].unavailable).toBeNull();
     });
 
-    it('shows the sign-in dialog and keeps the messages when the configuration is signed out', async () => {
-      pair = { ...pair, configuration: { ...anthropic, status: 'not_signed_in' } };
-      withConversation();
-      await ready();
-      withConversation();
-      fixture.detectChanges();
-
-      expect(document.querySelector('[data-testid="sign-in-overlay"]')).toBeTruthy();
-      expect(document.body.textContent).toContain('Signed out of Anthropic subscription');
-      expect(chatState.messages).toHaveLength(1);
-    });
-
-    it('shows the plan limits of the project only in a tab on the subscription', async () => {
+    it('shows the plan limits of the subscription the tab runs on, and none elsewhere', async () => {
       const limits = vi.spyOn(TestBed.inject(PlanUsageService), 'limits');
       await ready();
       expect(component.planLimits()).toBeNull();
       expect(limits).toHaveBeenLastCalledWith('test', expect.any(Number));
 
-      pair = { ...pair, configuration_id: 'local', configuration: { ...anthropic, kind: 'local' } };
+      pair = {
+        ...pair,
+        configuration_id: 'local',
+        configuration: { ...anthropic, id: 'local', kind: 'local' },
+      };
       await chatState.refreshChatPair();
 
       expect(component.planLimits()).toBeNull();
       expect(limits).toHaveBeenLastCalledWith(null, expect.any(Number));
     });
 
-    it('shows no sign-in dialog while the configuration is signed in', async () => {
-      await ready();
+    describe('while a tab waits for a sign-in', () => {
+      function element(testid: string): HTMLElement | null {
+        return document.querySelector(`[data-testid="${testid}"]`);
+      }
 
-      expect(document.querySelector('[data-testid="sign-in-overlay"]')).toBeNull();
+      async function signedOutTab(): Promise<void> {
+        await ready();
+        withConversation();
+        chatState.handleStreamChunk({
+          chunk_type: 'Error',
+          data: { content: 'Not logged in', turn_ended: true, kind: 'authentication_failed' },
+        });
+        await vi.waitFor(() => expect(chatState.activeStore().signInNeeded()).not.toBeNull());
+        fixture.detectChanges();
+      }
+
+      it('asks for it, keeps the messages and takes no input in that tab', async () => {
+        await signedOutTab();
+
+        expect(element('sign-in-overlay')?.textContent).toContain(
+          'Signed out of Anthropic subscription'
+        );
+        expect(element('sign-in-overlay')?.textContent).toContain('Your messages are kept.');
+        expect(chatState.messages).toHaveLength(2);
+        expect(element('chat-view')).toBeTruthy();
+        expect(fixture.nativeElement.querySelector('app-composer textarea').disabled).toBe(true);
+      });
+
+      it('leaves another tab alone', async () => {
+        await signedOutTab();
+
+        await chatState.openTabInCurrentProject();
+        fixture.detectChanges();
+
+        expect(element('sign-in-overlay')).toBeNull();
+        expect(element('tab-signed-out')).toBeNull();
+        expect(fixture.nativeElement.querySelector('app-composer textarea').disabled).toBe(false);
+      });
+
+      it('opens the sign-in of that configuration', async () => {
+        const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+        await signedOutTab();
+
+        element('sign-in-confirm')?.click();
+
+        expect(navigate).toHaveBeenCalledWith(['/projects', 'test', 'llm'], {
+          queryParams: { signIn: 'anthropic' },
+        });
+      });
+
+      it('keeps a way to it once the question was put off', async () => {
+        const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+        await signedOutTab();
+        expect(element('tab-signed-out')).toBeNull();
+
+        element('sign-in-dismiss')?.click();
+        fixture.detectChanges();
+
+        expect(element('sign-in-overlay')).toBeNull();
+        expect(element('tab-signed-out')?.textContent).toContain('Anthropic subscription');
+        element('tab-sign-in')?.click();
+        expect(navigate).toHaveBeenCalled();
+      });
+
+      it('words the question of a chat that never started', async () => {
+        startFails = 'Claude is not authenticated. Please authenticate first.';
+        await ready();
+        await vi.waitFor(() => expect(chatState.activeStore().signInNeeded()).not.toBeNull());
+        fixture.detectChanges();
+
+        expect(element('sign-in-overlay')?.textContent).toContain(
+          'Sign in to Anthropic subscription'
+        );
+      });
+    });
+
+    it('shows a start that waits for an apply in its tab, with a way to try again', async () => {
+      startFails = "the containers cannot serve 'anthropic' until its changes are applied";
+      await ready();
+      const banner = (): HTMLElement | null =>
+        document.querySelector('[data-testid="tab-start-error"]');
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(banner()?.textContent).toContain('until its changes are applied');
+      });
+      expect(document.querySelector('[data-testid="chat-view"]')).toBeTruthy();
+
+      startFails = null;
+      overlayButton('tab-start-retry').click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(banner()).toBeNull();
+    });
+
+    it('keeps a conversation on screen when the last configuration of the project is removed', async () => {
+      await ready();
+      withConversation();
+
+      projectState['setStatus']('test', 'no_provider');
+      fixture.detectChanges();
+      expect(document.querySelector('[data-testid="chat-view"]')).toBeTruthy();
+
+      chatState.resetForNewConversation();
+      fixture.detectChanges();
+      expect(document.querySelector('[data-testid="chat-view-no-provider"]')).toBeTruthy();
+    });
+
+    it('asks for a restart in the tab it is for only', async () => {
+      await ready();
+      withConversation();
+      await component.newConversation();
+      fixture.detectChanges();
+      const asked = (): Element | null =>
+        document.querySelector('[data-testid="restart-confirm-overlay"]');
+      expect(asked()).toBeTruthy();
+
+      await chatState.openTabInCurrentProject();
+      fixture.detectChanges();
+
+      expect(asked()).toBeNull();
     });
   });
 

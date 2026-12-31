@@ -58,7 +58,7 @@ describe('Navigation', function () {
         async () => {
           return (
             (await $('[data-testid="chat-view"]').isExisting()) ||
-            (await $('[data-testid="chat-view-blocked"]').isExisting())
+            (await $('[data-testid="chat-view-no-provider"]').isExisting())
           );
         },
         { timeout: 20_000, timeoutMsg: 'Chat route did not mount any of the expected surfaces' }
