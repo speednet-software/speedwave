@@ -6668,7 +6668,14 @@ dependencies = [
 name = "speedwave-opencode-adapter"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "log",
+ "serde",
  "serde_json",
+ "speedwave-harness-protocol",
+ "tempfile",
+ "ureq 2.12.1",
 ]
 
 [[package]]
