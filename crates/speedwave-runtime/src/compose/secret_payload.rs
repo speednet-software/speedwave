@@ -291,7 +291,7 @@ fn claude_secret_files(
 ) -> anyhow::Result<Vec<SecretFile>> {
     let caller_token_file = SecretFile::new(CALLER_TOKEN_FILE, caller_token);
     let mut files = Vec::new();
-    if llm::anthropic_provider_active(&resolved_config.llm) {
+    if llm::stages_anthropic_key(&resolved_config.llm) {
         if let Some(api_key) = llm::anthropic_api_key_in(data_dir, project)? {
             files.push(SecretFile::new(CLAUDE_API_KEY_FILE, api_key));
         }

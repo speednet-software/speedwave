@@ -12,9 +12,16 @@ pub(super) struct ClaudeLlmEnv {
     pub(super) proxied: bool,
 }
 
-pub(super) fn anthropic_provider_active(llm: &LlmConfig) -> bool {
-    llm.active_provider()
-        .is_some_and(|entry| entry.kind.is_anthropic())
+pub(super) fn stages_anthropic_key(llm: &LlmConfig) -> bool {
+    let holds_key_configuration = llm
+        .providers
+        .iter()
+        .any(|entry| entry.kind == LlmProviderKind::AnthropicApiKey);
+    match llm.active_provider().map(|entry| entry.kind) {
+        Some(LlmProviderKind::AnthropicApiKey) => true,
+        Some(LlmProviderKind::AnthropicOauth) => !holds_key_configuration,
+        Some(LlmProviderKind::Local | LlmProviderKind::OpenRouter) | None => false,
+    }
 }
 
 pub(super) fn anthropic_route_kind(llm: &LlmConfig) -> LlmProviderKind {

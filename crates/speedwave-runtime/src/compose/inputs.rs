@@ -88,7 +88,7 @@ pub(super) fn collect(request: Request<'_>) -> anyhow::Result<ComposeInputs<'_>>
     let policy_digest = crate::pii_policy::policy_state_digest(&policy_content, &access_content);
 
     let llm_env = llm::claude_llm_plain_env(&resolved.llm)?;
-    let anthropic_key_present = llm::anthropic_provider_active(&resolved.llm)
+    let anthropic_key_present = llm::stages_anthropic_key(&resolved.llm)
         && store.exists(&SecretName::anthropic_api_key(project)?);
     let mcp_os_port = workers::running_mcp_os_in(data_dir).map(|(port, _)| port);
     let browser_port = super::browser::wired_endpoint_port_in(data_dir, integrations);

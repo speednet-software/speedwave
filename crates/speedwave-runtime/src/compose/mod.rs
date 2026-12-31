@@ -399,9 +399,7 @@ fn render_text(
 
     yaml = inject_host_timezone(&yaml, &facts.timezone)?;
 
-    if llm::anthropic_provider_active(&resolved_config.llm) {
-        yaml = apply_auth_config(&yaml, collected.anthropic_key_present)?;
-    }
+    yaml = apply_auth_config(&yaml, collected.anthropic_key_present)?;
 
     yaml = workers::wire_host_worker(&yaml, "mcp-os", collected.mcp_os_port, "WORKER_OS_URL")?;
 
@@ -1768,6 +1766,111 @@ mod tests {
         assert!(
             err.to_string().contains("badplug"),
             "error must name the offending plugin, got: {err}"
+        );
+    }
+
+    fn anthropic_entry(
+        id: &str,
+        kind: crate::config::LlmProviderKind,
+    ) -> crate::config::LlmProviderEntry {
+        crate::config::LlmProviderEntry {
+            id: id.to_string(),
+            kind,
+            base_url: None,
+            model: None,
+            has_api_key: kind == crate::config::LlmProviderKind::AnthropicApiKey,
+            context_tokens: None,
+            has_custom_headers: false,
+        }
+    }
+
+    fn anthropic_project(
+        default: &str,
+        providers: Vec<crate::config::LlmProviderEntry>,
+    ) -> ResolvedClaudeConfig {
+        ResolvedClaudeConfig {
+            env: crate::defaults::base_env(),
+            flags: default_flags(),
+            llm: LlmConfig {
+                schema_version: Some(crate::config::LLM_SCHEMA_VERSION),
+                providers,
+                active: Some(crate::config::LlmActive {
+                    provider_id: default.to_string(),
+                    model: None,
+                }),
+                proxy_enabled: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn staged_anthropic_key(project: &str, resolved: &ResolvedClaudeConfig) -> Option<String> {
+        let data_dir = tempfile::tempdir().unwrap();
+        write_api_key_in(data_dir.path(), project, "sk-ant-stored");
+        let payload = collect_payload(
+            data_dir.path(),
+            project,
+            resolved,
+            &ResolvedIntegrationsConfig::default(),
+        );
+        payload_file_text(&payload, "claude", "secrets", project, "anthropic-api-key")
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn a_subscription_default_beside_a_key_configuration_gets_no_key_and_keeps_the_attribution_switch(
+    ) {
+        use crate::config::LlmProviderKind::{AnthropicApiKey, AnthropicOauth};
+        let project = "subscription-beside-key";
+        let resolved = anthropic_project(
+            "anthropic",
+            vec![
+                anthropic_entry("anthropic", AnthropicOauth),
+                anthropic_entry("anthropic-key", AnthropicApiKey),
+            ],
+        );
+        let data_dir = tempfile::tempdir().unwrap();
+        write_api_key_in(data_dir.path(), project, "sk-ant-stored");
+
+        let yaml = render_compose_isolated(
+            data_dir.path(),
+            project,
+            tmp_project_dir(),
+            &resolved,
+            &ResolvedIntegrationsConfig::default(),
+            None,
+            &HostBridgesInfo::default(),
+        )
+        .unwrap();
+
+        assert_eq!(staged_anthropic_key(project, &resolved), None);
+        assert!(yaml.contains("CLAUDE_CODE_ATTRIBUTION_HEADER=0"), "{yaml}");
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn the_key_is_staged_for_a_key_default_and_for_a_lone_subscription_with_a_stored_key() {
+        use crate::config::LlmProviderKind::{AnthropicApiKey, AnthropicOauth};
+        let key_default = anthropic_project(
+            "anthropic-key",
+            vec![
+                anthropic_entry("anthropic", AnthropicOauth),
+                anthropic_entry("anthropic-key", AnthropicApiKey),
+            ],
+        );
+        let lone_subscription = anthropic_project(
+            "anthropic",
+            vec![anthropic_entry("anthropic", AnthropicOauth)],
+        );
+
+        assert_eq!(
+            staged_anthropic_key("key-default", &key_default).as_deref(),
+            Some("sk-ant-stored")
+        );
+        assert_eq!(
+            staged_anthropic_key("lone-subscription", &lone_subscription).as_deref(),
+            Some("sk-ant-stored")
         );
     }
 
