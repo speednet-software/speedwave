@@ -4,6 +4,7 @@ import { createJiraCommentTools } from './jira-comment-tools.js';
 import { declaredFields } from './jira-test-helpers.js';
 import type { AtlassianClient } from '../client.js';
 import type { AdfDoc } from '../types.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 const client = {
   get: vi.fn(),
@@ -14,7 +15,7 @@ const client = {
   confluenceSpaceKeys: [] as string[],
 };
 
-const asClient = () => client as unknown as AtlassianClient;
+const asClient = () => clientOf(client);
 
 function handlerFor(name: string) {
   const def = createJiraCommentTools(asClient()).find((d) => d.tool.name === name);
@@ -94,7 +95,7 @@ describe('definitions', () => {
 
 describe('unconfigured', () => {
   it('lists all tools but every handler errors', async () => {
-    const defs = createJiraCommentTools(null);
+    const defs = createJiraCommentTools(unconfiguredClient);
     expect(defs).toHaveLength(3);
     for (const { handler } of defs) {
       expect((await handler({ issue: 'PROJ-1', time_spent_seconds: 1 })).isError).toBe(true);
@@ -102,7 +103,9 @@ describe('unconfigured', () => {
   });
 
   it('rejects an undeclared parameter before reporting the missing configuration', async () => {
-    const result = await createJiraCommentTools(null)[0].handler({ issueIdOrKey: 'PROJ-1' });
+    const result = await createJiraCommentTools(unconfiguredClient)[0].handler({
+      issueIdOrKey: 'PROJ-1',
+    });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain('addComment does not accept this parameter');
   });

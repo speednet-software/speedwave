@@ -4,7 +4,6 @@
  */
 
 import {
-  errorResult,
   jsonResult,
   META_KEYS,
   READ_ONLY_ANNOTATIONS,
@@ -12,8 +11,10 @@ import {
   Tool,
   ToolDefinition,
   ToolsCallResult,
+  withClientGetter,
+  type GetClient,
 } from '@speedwave/mcp-shared';
-import { Context7Client, Context7Error, clampTokens } from '../client.js';
+import { Context7Client, clampTokens, formatContext7Error } from '../client.js';
 import { DEFAULT_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS, MIN_OUTPUT_TOKENS } from '../consts.js';
 
 /** Tool metadata exposed to the hub. */
@@ -81,41 +82,40 @@ export interface QueryDocsParams {
 }
 
 /**
- * Build a `{tool, handler}` definition wired to the supplied client.
- * @param client - Configured Context7 client
+ * Build the docs query tool definition.
+ * @param getClient - Returns the current Context7 client
  */
-export function createQueryDocsTool(client: Context7Client): ToolDefinition {
+export function createQueryDocsTool(getClient: GetClient<Context7Client>): ToolDefinition {
   return {
     tool: queryDocsTool,
-    handler: async (params: unknown): Promise<ToolsCallResult> => {
-      const p = params as Partial<QueryDocsParams> | null;
-      const libraryId = typeof p?.libraryId === 'string' ? p.libraryId : '';
-      const query = typeof p?.query === 'string' ? p.query : '';
-      const requested = typeof p?.tokens === 'number' ? p.tokens : DEFAULT_OUTPUT_TOKENS;
-      if (!libraryId) {
-        return teachingErrorResult({
-          paramName: 'libraryId',
-          received: p?.libraryId,
-          correctValueTool: 'resolveLibraryId',
-          nextStep: 'A valid ID looks like "/owner/repo" (e.g. "/facebook/react").',
-        });
-      }
-      if (!query) {
-        return teachingErrorResult({
-          paramName: 'query',
-          received: p?.query,
-          nextStep: "Provide the user's question so Context7 can return relevant snippets.",
-        });
-      }
-      const tokens = clampTokens(requested);
+    handler: withClientGetter(
+      getClient,
+      async (client, params: unknown): Promise<ToolsCallResult> => {
+        const p = params as Partial<QueryDocsParams> | null;
+        const libraryId = typeof p?.libraryId === 'string' ? p.libraryId : '';
+        const query = typeof p?.query === 'string' ? p.query : '';
+        const requested = typeof p?.tokens === 'number' ? p.tokens : DEFAULT_OUTPUT_TOKENS;
+        if (!libraryId) {
+          return teachingErrorResult({
+            paramName: 'libraryId',
+            received: p?.libraryId,
+            correctValueTool: 'resolveLibraryId',
+            nextStep: 'A valid ID looks like "/owner/repo" (e.g. "/facebook/react").',
+          });
+        }
+        if (!query) {
+          return teachingErrorResult({
+            paramName: 'query',
+            received: p?.query,
+            nextStep: "Provide the user's question so Context7 can return relevant snippets.",
+          });
+        }
+        const tokens = clampTokens(requested);
 
-      try {
         const { data, tier } = await client.getContext(libraryId, query, tokens);
         return jsonResult({ tier, libraryId, tokens, docs: data });
-      } catch (e) {
-        if (e instanceof Context7Error) return errorResult(e.message);
-        return errorResult((e as Error).message);
-      }
-    },
+      },
+      { formatError: formatContext7Error }
+    ),
   };
 }

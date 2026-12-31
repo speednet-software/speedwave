@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage, META_KEYS } from '@speedwave/mcp-shared';
 import { createBranchTools } from './branch-tools.js';
 import type { GitHubClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   listBranches: Mock;
@@ -66,7 +67,7 @@ describe('Branch Tools', () => {
 
   describe('unconfigured client', () => {
     it('returns 5 tools when client is null', () => {
-      const tools = createBranchTools(null);
+      const tools = createBranchTools(unconfiguredClient);
       expect(tools).toHaveLength(5);
       expect(tools.map((t) => t.tool.name)).toEqual(ALL_TOOL_NAMES);
     });
@@ -78,7 +79,7 @@ describe('Branch Tools', () => {
       ['deleteBranch', { owner: 'o', repo: 'r', branch: 'feature/x' }],
       ['compareBranches', { owner: 'o', repo: 'r', base: 'main', head: 'dev' }],
     ])('returns error for %s when client is null', async (name, args) => {
-      const tools = createBranchTools(null);
+      const tools = createBranchTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === name)?.handler;
       expect(handler).toBeDefined();
       expect(await handler!(args)).toEqual(NOT_CONFIGURED);
@@ -87,7 +88,7 @@ describe('Branch Tools', () => {
 
   describe('tool definitions', () => {
     it('returns 5 tools, listBranches is eager-loaded', () => {
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       expect(tools.map((t) => t.tool.name)).toEqual(ALL_TOOL_NAMES);
       expect(
         tools.find((t) => t.tool.name === 'listBranches')?.tool._meta?.[META_KEYS.DEFER_LOADING]
@@ -100,7 +101,7 @@ describe('Branch Tools', () => {
     });
 
     it('deleteBranch is destructive, createBranch is a write, compareBranches is read-only', () => {
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       expect(tools.find((t) => t.tool.name === 'deleteBranch')?.tool.annotations).toMatchObject({
         destructiveHint: true,
       });
@@ -114,7 +115,7 @@ describe('Branch Tools', () => {
     });
 
     it('required fields are correct', () => {
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       expect(tools.find((t) => t.tool.name === 'listBranches')?.tool.inputSchema.required).toEqual([
         'owner',
         'repo',
@@ -138,7 +139,7 @@ describe('Branch Tools', () => {
       ];
       mockClient.listBranches.mockResolvedValue(branches);
 
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listBranches')?.handler;
       const result = await handler!({ owner: 'octocat', repo: 'hello-world' });
 
@@ -158,7 +159,7 @@ describe('Branch Tools', () => {
     it('forwards limit', async () => {
       mockClient.listBranches.mockResolvedValue([]);
 
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listBranches')?.handler;
       await handler!({ owner: 'o', repo: 'r', limit: 50 });
 
@@ -168,7 +169,7 @@ describe('Branch Tools', () => {
     it('returns an empty branch list', async () => {
       mockClient.listBranches.mockResolvedValue([]);
 
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listBranches')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r' });
 
@@ -180,7 +181,7 @@ describe('Branch Tools', () => {
     it('returns error on failure', async () => {
       mockClient.listBranches.mockRejectedValue(new Error('Not Found'));
 
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listBranches')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r' });
 
@@ -194,7 +195,7 @@ describe('Branch Tools', () => {
         makeBranch({ name: 'develop', commit: { sha: 'xyz789' }, protected: false })
       );
 
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getBranch')?.handler;
       const result = await handler!({ owner: 'octocat', repo: 'hello-world', branch: 'develop' });
 
@@ -208,7 +209,7 @@ describe('Branch Tools', () => {
     it('returns error on 404', async () => {
       mockClient.getBranch.mockRejectedValue(new Error('Branch not found'));
 
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getBranch')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', branch: 'missing' });
 
@@ -222,7 +223,7 @@ describe('Branch Tools', () => {
         makeBranch({ name: 'feature/auth', commit: { sha: 's1' }, protected: false })
       );
 
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createBranch')?.handler;
       const result = await handler!({
         owner: 'octocat',
@@ -246,7 +247,7 @@ describe('Branch Tools', () => {
         makeBranch({ name: 'hotfix/bug', commit: { sha: 'abc123def456' }, protected: false })
       );
 
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createBranch')?.handler;
       await handler!({ owner: 'o', repo: 'r', branch: 'hotfix/bug', from_sha: 'abc123def456' });
 
@@ -261,7 +262,7 @@ describe('Branch Tools', () => {
         new Error('Missing required parameter: from_sha or from_branch')
       );
 
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createBranch')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', branch: 'feature/x' });
 
@@ -272,7 +273,7 @@ describe('Branch Tools', () => {
     it('returns error when the branch already exists', async () => {
       mockClient.createBranch.mockRejectedValue(new Error('Reference already exists'));
 
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createBranch')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', branch: 'main', from_branch: 'main' });
 
@@ -284,7 +285,7 @@ describe('Branch Tools', () => {
     it('deletes a branch and returns the deletion result', async () => {
       mockClient.deleteBranch.mockResolvedValue({ deleted: true, branch: 'feature/old' });
 
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteBranch')?.handler;
       const result = await handler!({
         owner: 'octocat',
@@ -303,7 +304,7 @@ describe('Branch Tools', () => {
     it('returns error when deleting a protected branch', async () => {
       mockClient.deleteBranch.mockRejectedValue(new Error('Branch is protected'));
 
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteBranch')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', branch: 'main' });
 
@@ -322,7 +323,7 @@ describe('Branch Tools', () => {
       };
       mockClient.compareBranches.mockResolvedValue(cmp);
 
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'compareBranches')?.handler;
       const result = await handler!({
         owner: 'octocat',
@@ -356,7 +357,7 @@ describe('Branch Tools', () => {
       const cmp = { ahead_by: 0, behind_by: 0, total_commits: 0, status: 'identical', commits: [] };
       mockClient.compareBranches.mockResolvedValue(cmp);
 
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'compareBranches')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', base: 'main', head: 'main' });
 
@@ -375,7 +376,7 @@ describe('Branch Tools', () => {
     it('returns error on failure', async () => {
       mockClient.compareBranches.mockRejectedValue(new Error('Not Found'));
 
-      const tools = createBranchTools(mockClient as unknown as GitHubClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'compareBranches')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', base: 'main', head: 'missing' });
 

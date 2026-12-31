@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage, type ToolsCallResult } from '@speedwave/mcp-shared';
 import { createCategoryTools } from './category-tools.js';
-import { expectEmittedKeysDeclared } from './test-helpers.js';
+import { expectEmittedKeysDeclared, clientOf, unconfiguredClient } from './test-helpers.js';
 import { RedmineClient, ProjectScopeError } from '../client.js';
 
 type MockClient = {
@@ -37,7 +37,7 @@ describe('Category tools', () => {
   let mockClient: MockClient;
 
   const tool = (name: string) =>
-    createCategoryTools(mockClient as unknown as RedmineClient).find((t) => t.tool.name === name)!;
+    createCategoryTools(clientOf(mockClient)).find((t) => t.tool.name === name)!;
 
   beforeEach(() => {
     mockClient = createMockClient();
@@ -53,7 +53,7 @@ describe('Category tools', () => {
     ['updateCategory', { category_id: 5, name: 'API' }],
     ['deleteCategory', { category_id: 5 }],
   ])('%s returns the unconfigured error when the client is null', async (name, params) => {
-    const def = createCategoryTools(null).find((t) => t.tool.name === name)!;
+    const def = createCategoryTools(unconfiguredClient).find((t) => t.tool.name === name)!;
 
     expect(await def.handler(params)).toEqual({
       isError: true,

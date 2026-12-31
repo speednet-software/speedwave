@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage, META_KEYS } from '@speedwave/mcp-shared';
 import { createUserTools } from './user-tools.js';
-import type { GitLabClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   getCurrentUser: Mock;
@@ -31,7 +31,7 @@ describe('user-tools', () => {
 
       mockClient.getCurrentUser.mockResolvedValue(mockUser);
 
-      const tools = createUserTools(mockClient as unknown as GitLabClient);
+      const tools = createUserTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getCurrentUser')?.handler;
 
       expect(handler).toBeDefined();
@@ -53,7 +53,7 @@ describe('user-tools', () => {
 
       mockClient.getCurrentUser.mockResolvedValue(mockUser);
 
-      const tools = createUserTools(mockClient as unknown as GitLabClient);
+      const tools = createUserTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getCurrentUser')?.handler;
 
       const result = await handler!({});
@@ -71,7 +71,7 @@ describe('user-tools', () => {
         web_url: 'https://gitlab.example.com/x',
       });
 
-      const tools = createUserTools(mockClient as unknown as GitLabClient);
+      const tools = createUserTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getCurrentUser')?.handler;
 
       const result = await handler!({ unexpected: 'value' } as unknown as Record<string, never>);
@@ -82,7 +82,7 @@ describe('user-tools', () => {
     it('handles authentication errors', async () => {
       mockClient.getCurrentUser.mockRejectedValue(new Error('401 Unauthorized'));
 
-      const tools = createUserTools(mockClient as unknown as GitLabClient);
+      const tools = createUserTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getCurrentUser')?.handler;
 
       const result = await handler!({});
@@ -94,7 +94,7 @@ describe('user-tools', () => {
     it('handles unexpected non-Error rejections', async () => {
       mockClient.getCurrentUser.mockRejectedValue('unexpected string rejection');
 
-      const tools = createUserTools(mockClient as unknown as GitLabClient);
+      const tools = createUserTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getCurrentUser')?.handler;
 
       const result = await handler!({});
@@ -103,7 +103,7 @@ describe('user-tools', () => {
     });
 
     it('returns "not configured" error when client is null', async () => {
-      const tools = createUserTools(null);
+      const tools = createUserTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'getCurrentUser')?.handler;
 
       expect(handler).toBeDefined();
@@ -117,13 +117,13 @@ describe('user-tools', () => {
     });
 
     it('returns exactly one tool', () => {
-      const tools = createUserTools(mockClient as unknown as GitLabClient);
+      const tools = createUserTools(clientOf(mockClient));
       expect(tools).toHaveLength(1);
       expect(tools.map((t) => t.tool.name)).toEqual(['getCurrentUser']);
     });
 
     it('declares user-scoped identity metadata pointing at itself', () => {
-      const tools = createUserTools(mockClient as unknown as GitLabClient);
+      const tools = createUserTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getCurrentUser')?.tool;
 
       expect(tool).toBeDefined();
@@ -134,7 +134,7 @@ describe('user-tools', () => {
     });
 
     it('has a valid tool definition (annotations, keywords, example, schema)', () => {
-      const tools = createUserTools(mockClient as unknown as GitLabClient);
+      const tools = createUserTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getCurrentUser')?.tool;
 
       expect(tool).toBeDefined();

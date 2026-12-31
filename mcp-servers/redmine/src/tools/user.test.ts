@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage } from '@speedwave/mcp-shared';
 import { createUserTools } from './user-tools.js';
-import { expectEmittedKeysDeclared } from './test-helpers.js';
+import { expectEmittedKeysDeclared, clientOf, unconfiguredClient } from './test-helpers.js';
 import { RedmineClient, ProjectScopeError } from '../client.js';
 
 type MockClient = {
@@ -33,7 +33,7 @@ describe('User Tools', () => {
 
   describe('when client is null', () => {
     it('should return unconfigured error for list_users', async () => {
-      const tools = createUserTools(null);
+      const tools = createUserTools(unconfiguredClient);
       const listUsersTool = tools.find((t) => t.tool.name === 'listUsers');
       expect(listUsersTool).toBeDefined();
 
@@ -50,7 +50,7 @@ describe('User Tools', () => {
     });
 
     it('should return unconfigured error for resolve_user', async () => {
-      const tools = createUserTools(null);
+      const tools = createUserTools(unconfiguredClient);
       const resolveUserTool = tools.find((t) => t.tool.name === 'resolveUser');
       expect(resolveUserTool).toBeDefined();
 
@@ -67,7 +67,7 @@ describe('User Tools', () => {
     });
 
     it('should return unconfigured error for get_current_user', async () => {
-      const tools = createUserTools(null);
+      const tools = createUserTools(unconfiguredClient);
       const getCurrentUserTool = tools.find((t) => t.tool.name === 'getCurrentUser');
       expect(getCurrentUserTool).toBeDefined();
 
@@ -108,7 +108,7 @@ describe('User Tools', () => {
       ];
       mockClient.listUsers.mockResolvedValue(mockUsers);
 
-      const tools = createUserTools(mockClient as unknown as RedmineClient);
+      const tools = createUserTools(clientOf(mockClient));
       const listUsersTool = tools.find((t) => t.tool.name === 'listUsers');
 
       const result = await listUsersTool!.handler({});
@@ -133,7 +133,7 @@ describe('User Tools', () => {
       ];
       mockClient.listUsers.mockResolvedValue(mockUsers);
 
-      const tools = createUserTools(mockClient as unknown as RedmineClient);
+      const tools = createUserTools(clientOf(mockClient));
       const listUsersTool = tools.find((t) => t.tool.name === 'listUsers');
 
       const result = await listUsersTool!.handler({ project_id: 'my-project' });
@@ -147,7 +147,7 @@ describe('User Tools', () => {
     it('should handle empty user list', async () => {
       mockClient.listUsers.mockResolvedValue([]);
 
-      const tools = createUserTools(mockClient as unknown as RedmineClient);
+      const tools = createUserTools(clientOf(mockClient));
       const listUsersTool = tools.find((t) => t.tool.name === 'listUsers');
 
       const result = await listUsersTool!.handler({});
@@ -160,7 +160,7 @@ describe('User Tools', () => {
     it('should handle errors', async () => {
       mockClient.listUsers.mockRejectedValue(new Error('Network error'));
 
-      const tools = createUserTools(mockClient as unknown as RedmineClient);
+      const tools = createUserTools(clientOf(mockClient));
       const listUsersTool = tools.find((t) => t.tool.name === 'listUsers');
 
       const result = await listUsersTool!.handler({});
@@ -175,7 +175,7 @@ describe('User Tools', () => {
       mockClient.listUsers.mockRejectedValue(new Error('Not found'));
       const formatErrorSpy = vi.spyOn(RedmineClient, 'formatError');
 
-      const tools = createUserTools(mockClient as unknown as RedmineClient);
+      const tools = createUserTools(clientOf(mockClient));
       const listUsersTool = tools.find((t) => t.tool.name === 'listUsers');
 
       await listUsersTool!.handler({ project_id: 'my-project' });
@@ -187,7 +187,7 @@ describe('User Tools', () => {
       mockClient.listUsers.mockRejectedValue(new Error('Not found'));
       const formatErrorSpy = vi.spyOn(RedmineClient, 'formatError');
 
-      const tools = createUserTools(mockClient as unknown as RedmineClient);
+      const tools = createUserTools(clientOf(mockClient));
       const listUsersTool = tools.find((t) => t.tool.name === 'listUsers');
 
       await listUsersTool!.handler({});
@@ -200,7 +200,7 @@ describe('User Tools', () => {
     it('should resolve user identifier to user_id', async () => {
       mockClient.resolveUser.mockResolvedValue(42);
 
-      const tools = createUserTools(mockClient as unknown as RedmineClient);
+      const tools = createUserTools(clientOf(mockClient));
       const resolveUserTool = tools.find((t) => t.tool.name === 'resolveUser');
 
       const result = await resolveUserTool!.handler({ identifier: 'john.doe' });
@@ -214,7 +214,7 @@ describe('User Tools', () => {
     it('should resolve "me" identifier', async () => {
       mockClient.resolveUser.mockResolvedValue(1);
 
-      const tools = createUserTools(mockClient as unknown as RedmineClient);
+      const tools = createUserTools(clientOf(mockClient));
       const resolveUserTool = tools.find((t) => t.tool.name === 'resolveUser');
 
       const result = await resolveUserTool!.handler({ identifier: 'me' });
@@ -228,7 +228,7 @@ describe('User Tools', () => {
     it('should resolve numeric user ID', async () => {
       mockClient.resolveUser.mockResolvedValue(123);
 
-      const tools = createUserTools(mockClient as unknown as RedmineClient);
+      const tools = createUserTools(clientOf(mockClient));
       const resolveUserTool = tools.find((t) => t.tool.name === 'resolveUser');
 
       const result = await resolveUserTool!.handler({ identifier: '123' });
@@ -242,7 +242,7 @@ describe('User Tools', () => {
     it('should handle null result (user not found)', async () => {
       mockClient.resolveUser.mockResolvedValue(null);
 
-      const tools = createUserTools(mockClient as unknown as RedmineClient);
+      const tools = createUserTools(clientOf(mockClient));
       const resolveUserTool = tools.find((t) => t.tool.name === 'resolveUser');
 
       const result = await resolveUserTool!.handler({ identifier: 'nonexistent' });
@@ -255,7 +255,7 @@ describe('User Tools', () => {
     it('should handle errors', async () => {
       mockClient.resolveUser.mockRejectedValue(new Error('API error'));
 
-      const tools = createUserTools(mockClient as unknown as RedmineClient);
+      const tools = createUserTools(clientOf(mockClient));
       const resolveUserTool = tools.find((t) => t.tool.name === 'resolveUser');
 
       const result = await resolveUserTool!.handler({ identifier: 'test' });
@@ -280,7 +280,7 @@ describe('User Tools', () => {
       };
       mockClient.getCurrentUser.mockResolvedValue(mockUser);
 
-      const tools = createUserTools(mockClient as unknown as RedmineClient);
+      const tools = createUserTools(clientOf(mockClient));
       const getCurrentUserTool = tools.find((t) => t.tool.name === 'getCurrentUser');
 
       const result = await getCurrentUserTool!.handler({});
@@ -301,7 +301,7 @@ describe('User Tools', () => {
         created_on: '2024-01-01T00:00:00Z',
         updated_on: '2024-02-01T00:00:00Z',
       });
-      const def = createUserTools(mockClient as unknown as RedmineClient).find(
+      const def = createUserTools(clientOf(mockClient)).find(
         (t) => t.tool.name === 'getCurrentUser'
       )!;
 
@@ -317,7 +317,7 @@ describe('User Tools', () => {
     it('should handle errors', async () => {
       mockClient.getCurrentUser.mockRejectedValue(new Error('Unauthorized'));
 
-      const tools = createUserTools(mockClient as unknown as RedmineClient);
+      const tools = createUserTools(clientOf(mockClient));
       const getCurrentUserTool = tools.find((t) => t.tool.name === 'getCurrentUser');
 
       const result = await getCurrentUserTool!.handler({});
@@ -331,7 +331,7 @@ describe('User Tools', () => {
     it('should handle authentication failure', async () => {
       mockClient.getCurrentUser.mockRejectedValue(new Error('401 Unauthorized'));
 
-      const tools = createUserTools(mockClient as unknown as RedmineClient);
+      const tools = createUserTools(clientOf(mockClient));
       const getCurrentUserTool = tools.find((t) => t.tool.name === 'getCurrentUser');
 
       const result = await getCurrentUserTool!.handler({});
@@ -348,7 +348,7 @@ describe('User Tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.listUsers.mockRejectedValue(scopeError);
 
-      const tools = createUserTools(mockClient as unknown as RedmineClient);
+      const tools = createUserTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listUsers');
       const result = await tool!.handler({});
 

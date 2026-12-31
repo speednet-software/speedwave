@@ -3,25 +3,19 @@
  * @module mcp-slack
  */
 
-import { bootWorker, ts, makeStandardHealthCheck } from '@speedwave/mcp-shared';
-import { initializeSlackClients, type SlackClients } from './client.js';
+import { bootWorker, ts } from '@speedwave/mcp-shared';
+import { SLACK_CREDENTIALS, createSlackClients } from './client.js';
 import { createToolDefinitions } from './tools/index.js';
 
-bootWorker<SlackClients>({
+bootWorker({
   serverName: 'mcp-slack',
   version: '1.0.0',
   displayName: 'Slack',
   authTokenEnv: 'MCP_SLACK_AUTH_TOKEN',
   host: '0.0.0.0',
-  initClient: initializeSlackClients,
-  isConfigured: (clients) => clients?._tokensStatus === 'present',
-  makeTools: (clients) => createToolDefinitions(clients!),
-  makeHealthCheck: (clients, configured) =>
-    configured && clients?.statusTracker
-      ? makeStandardHealthCheck(clients.statusTracker, 'Slack')
-      : async () => {
-          throw new Error('Slack client not configured');
-        },
+  credentials: SLACK_CREDENTIALS,
+  makeClient: createSlackClients,
+  makeTools: createToolDefinitions,
 }).catch((error) => {
   console.error(`${ts()} Fatal error:`, error);
   process.exit(1);

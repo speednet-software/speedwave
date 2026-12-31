@@ -5,8 +5,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import type { GitHubConfig, GitHubClient as GitHubClientType } from './client.js';
 
-const mockLoadTokenFile = vi.fn();
-
 /** Mutable holder so each test can swap the Octokit instance the mocked constructor returns. */
 const octokitHolder: { instance: Record<string, unknown> | null } = { instance: null };
 /** Records the options passed to `new Octokit(...)` so tests can assert on auth/throttle wiring. */
@@ -33,7 +31,6 @@ vi.mock('@speedwave/mcp-shared', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@speedwave/mcp-shared')>();
   return {
     ...actual,
-    loadTokenFile: mockLoadTokenFile,
     ts: () => '[00:00:00]',
   };
 });
@@ -331,65 +328,6 @@ describe('GitHubClient', () => {
     it('handles null/undefined error', () => {
       expect(GitHubClientClass.formatError(null)).toBe('GitHub API error');
       expect(GitHubClientClass.formatError(undefined)).toBe('GitHub API error');
-    });
-  });
-
-  describe('testConnection', () => {
-    it('returns success when getAuthenticated resolves', async () => {
-      octokit.rest.users.getAuthenticated.mockResolvedValue({ data: { login: 'octocat' } });
-      const result = await client.testConnection();
-      expect(result).toEqual({ success: true });
-    });
-
-    it('categorizes 401 as auth', async () => {
-      octokit.rest.users.getAuthenticated.mockRejectedValue({
-        status: 401,
-        message: 'Bad credentials',
-      });
-      const result = await client.testConnection();
-      expect(result.success).toBe(false);
-      expect(result.errorType).toBe('auth');
-      expect(result.error).toContain('Authentication failed');
-    });
-
-    it('categorizes 403 as permission', async () => {
-      octokit.rest.users.getAuthenticated.mockRejectedValue({ status: 403 });
-      const result = await client.testConnection();
-      expect(result.errorType).toBe('permission');
-    });
-
-    it('categorizes 404 as not_found', async () => {
-      octokit.rest.users.getAuthenticated.mockRejectedValue({ status: 404 });
-      const result = await client.testConnection();
-      expect(result.errorType).toBe('not_found');
-    });
-
-    it('categorizes network errors as network', async () => {
-      octokit.rest.users.getAuthenticated.mockRejectedValue({
-        message: 'getaddrinfo ENOTFOUND api.github.com',
-      });
-      const result = await client.testConnection();
-      expect(result.errorType).toBe('network');
-    });
-
-    it('categorizes everything else as unknown', async () => {
-      octokit.rest.users.getAuthenticated.mockRejectedValue({ message: 'weird' });
-      const result = await client.testConnection();
-      expect(result.errorType).toBe('unknown');
-    });
-
-    it('folds a 5xx (server) error into errorType "unknown"', async () => {
-      octokit.rest.users.getAuthenticated.mockRejectedValue({ status: 503 });
-      const result = await client.testConnection();
-      expect(result.success).toBe(false);
-      expect(result.errorType).toBe('unknown');
-      expect(result.error).toContain('service unavailable');
-    });
-
-    it('folds a 422 (validation) error into errorType "unknown"', async () => {
-      octokit.rest.users.getAuthenticated.mockRejectedValue({ status: 422, message: 'bad' });
-      const result = await client.testConnection();
-      expect(result.errorType).toBe('unknown');
     });
   });
 
@@ -2298,177 +2236,6 @@ describe('GitHubClient', () => {
   });
 });
 
-describe('initializeGitHubClient', () => {
-  let originalEnv: NodeJS.ProcessEnv;
-  let initializeGitHubClient: typeof import('./client.js').initializeGitHubClient;
-
-  beforeEach(async () => {
-    originalEnv = { ...process.env };
-    vi.resetModules();
-    vi.clearAllMocks();
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    const module = await import('./client.js');
-    initializeGitHubClient = module.initializeGitHubClient;
-  });
-
-  afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
-  });
-
-  it('returns a client when the token is found and the connection test succeeds', async () => {
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    octokitHolder.instance = {
-      rest: {
-        users: { getAuthenticated: vi.fn().mockResolvedValue({ data: { login: 'octocat' } }) },
-      },
-    };
-    const client = await initializeGitHubClient();
-    expect(mockLoadTokenFile).toHaveBeenCalledWith('token');
-    expect(client).not.toBeNull();
-    const opts = mockOctokitConstructor.mock.calls[
-      mockOctokitConstructor.mock.calls.length - 1
-    ][0] as { auth: string };
-    expect(opts.auth).toBe('test-token');
-  });
-
-  it('loads the token by name via loadTokenFile regardless of TOKENS_DIR', async () => {
-    process.env.TOKENS_DIR = '/custom/tokens';
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    octokitHolder.instance = {
-      rest: { users: { getAuthenticated: vi.fn().mockResolvedValue({ data: {} }) } },
-    };
-    await initializeGitHubClient();
-    expect(mockLoadTokenFile).toHaveBeenCalledWith('token');
-  });
-
-  it('returns null when the token is empty', async () => {
-    mockLoadTokenFile.mockResolvedValue('');
-    const result = await initializeGitHubClient();
-    expect(result).toBeNull();
-    expect(console.warn).toHaveBeenCalled();
-  });
-
-  it('returns null when the token is null', async () => {
-    mockLoadTokenFile.mockResolvedValue(null);
-    const result = await initializeGitHubClient();
-    expect(result).toBeNull();
-    expect(console.warn).toHaveBeenCalled();
-  });
-
-  it('returns client + schedules background test when testConnection fails', async () => {
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    octokitHolder.instance = {
-      rest: {
-        users: {
-          getAuthenticated: vi.fn().mockRejectedValue({ status: 401, message: 'Bad credentials' }),
-        },
-      },
-    };
-    const result = await initializeGitHubClient();
-    expect(result).not.toBeNull();
-    await vi.waitFor(() => expect(result!.statusTracker.getStatus()).toBe('failed'));
-  });
-
-  it('initializeGitHubClient resolves quickly when testConnection hangs', async () => {
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    octokitHolder.instance = {
-      rest: {
-        users: {
-          getAuthenticated: vi.fn().mockImplementation(() => new Promise(() => {})),
-        },
-      },
-    };
-    const t0 = Date.now();
-    const result = await initializeGitHubClient();
-    const elapsedMs = Date.now() - t0;
-    expect(result).not.toBeNull();
-    expect(elapsedMs).toBeLessThan(100);
-  });
-
-  it('status tracker drives makeStandardHealthCheck — bg failure makes hc throw', async () => {
-    const { makeStandardHealthCheck } = await import('@speedwave/mcp-shared');
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    octokitHolder.instance = {
-      rest: {
-        users: {
-          getAuthenticated: vi.fn().mockRejectedValue({ status: 401, message: 'Bad credentials' }),
-        },
-      },
-    };
-
-    const result = await initializeGitHubClient();
-    expect(result).not.toBeNull();
-    await vi.waitFor(() => expect(result!.statusTracker.getStatus()).toBe('failed'));
-
-    const hc = makeStandardHealthCheck(result!.statusTracker, 'GitHub');
-    await expect(hc()).rejects.toThrow(/GitHub connection failed/);
-  });
-
-  it('status tracker drives makeStandardHealthCheck — unknown during warmup is healthy', async () => {
-    const { makeStandardHealthCheck } = await import('@speedwave/mcp-shared');
-    mockLoadTokenFile.mockResolvedValue('test-token');
-    octokitHolder.instance = {
-      rest: {
-        users: {
-          getAuthenticated: vi.fn().mockImplementation(() => new Promise(() => {})),
-        },
-      },
-    };
-
-    const result = await initializeGitHubClient();
-    expect(result).not.toBeNull();
-    expect(result!.statusTracker.getStatus()).toBe('unknown');
-
-    const hc = makeStandardHealthCheck(result!.statusTracker, 'GitHub');
-    await expect(hc()).resolves.toBeUndefined();
-  });
-
-  it('getHealthStatus delegates to the shared statusTracker', async () => {
-    const { GitHubClient } = await import('./client.js');
-    const c = new GitHubClient({ token: 'x' });
-    expect(c.getHealthStatus()).toEqual({ connection: 'unknown', connectionError: null });
-    c.statusTracker.setFailed(new Error('boom'));
-    expect(c.getHealthStatus()).toEqual({ connection: 'failed', connectionError: 'boom' });
-  });
-
-  it('returns null when loadToken throws, logging the error detail', async () => {
-    mockLoadTokenFile.mockRejectedValue(new Error('EACCES: permission denied, open /tokens/token'));
-    const result = await initializeGitHubClient();
-    expect(result).toBeNull();
-    const warned = (console.warn as unknown as { mock: { calls: unknown[][] } }).mock.calls
-      .map((c) => c.join(' '))
-      .join('\n');
-    expect(warned).toContain('Failed to initialize GitHub client');
-    expect(warned).toContain('EACCES: permission denied');
-  });
-
-  it('falls back to error.message when the thrown Error has no stack', async () => {
-    const e = new Error('no-stack error');
-    e.stack = undefined;
-    mockLoadTokenFile.mockRejectedValue(e);
-    const result = await initializeGitHubClient();
-    expect(result).toBeNull();
-    const warned = (console.warn as unknown as { mock: { calls: unknown[][] } }).mock.calls
-      .map((c) => c.join(' '))
-      .join('\n');
-    expect(warned).toContain('no-stack error');
-  });
-
-  it('stringifies a non-Error thrown value', async () => {
-    mockLoadTokenFile.mockRejectedValue('plain string failure');
-    const result = await initializeGitHubClient();
-    expect(result).toBeNull();
-    const warned = (console.warn as unknown as { mock: { calls: unknown[][] } }).mock.calls
-      .map((c) => c.join(' '))
-      .join('\n');
-    expect(warned).toContain('plain string failure');
-  });
-});
-
 describe('Response mappers — defensive fallbacks', () => {
   let GitHubClientClass: typeof GitHubClientType;
   let client: InstanceType<typeof GitHubClientType>;
@@ -2770,19 +2537,5 @@ describe('Response mappers — defensive fallbacks', () => {
       sha: 'abc',
     });
     expect(result).toEqual({ tag: 'v3.0.0', sha: 'abc', ref: 'refs/tags/v3.0.0' });
-  });
-
-  it('treats a connection error without a message as "unknown" (testConnection)', async () => {
-    octokit.rest.users.getAuthenticated.mockRejectedValue({});
-    const result = await client.testConnection();
-    expect(result.success).toBe(false);
-    expect(result.errorType).toBe('unknown');
-  });
-
-  it('handles a falsy thrown value in testConnection (error || {} fallback)', async () => {
-    octokit.rest.users.getAuthenticated.mockRejectedValue(undefined);
-    const result = await client.testConnection();
-    expect(result.success).toBe(false);
-    expect(result.errorType).toBe('unknown');
   });
 });

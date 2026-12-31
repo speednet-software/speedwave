@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { notConfiguredMessage, type ToolsCallResult } from '@speedwave/mcp-shared';
 import { createAttachmentTools } from './attachment-tools.js';
-import { expectEmittedKeysDeclared } from './test-helpers.js';
+import { expectEmittedKeysDeclared, clientOf, unconfiguredClient } from './test-helpers.js';
 import { RedmineClient, ProjectScopeError } from '../client.js';
 
 type MockClient = { addAttachments: Mock; downloadAttachment: Mock; deleteAttachment: Mock };
@@ -18,7 +18,7 @@ describe('attachment tools', () => {
   let previous: string | undefined;
 
   const tool = (name: string) =>
-    createAttachmentTools(client as unknown as RedmineClient).find((t) => t.tool.name === name)!;
+    createAttachmentTools(clientOf(client)).find((t) => t.tool.name === name)!;
   const call = (name: string, params: Record<string, unknown>) => tool(name).handler(params);
 
   beforeEach(async () => {
@@ -185,7 +185,7 @@ describe('attachment tools', () => {
     it.each(['addAttachment', 'downloadAttachment', 'deleteAttachment'])(
       '%s reports Redmine as not configured',
       async (name) => {
-        const def = createAttachmentTools(null).find((t) => t.tool.name === name)!;
+        const def = createAttachmentTools(unconfiguredClient).find((t) => t.tool.name === name)!;
 
         const result = await def.handler({ issue_id: 7, file_paths: ['a.txt'], attachment_id: 3 });
 

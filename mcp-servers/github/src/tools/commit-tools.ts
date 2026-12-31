@@ -8,6 +8,7 @@ import {
   ToolDefinition,
   jsonResult,
   READ_ONLY_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitHubClient } from '../client.js';
 import { GitHubCommit } from '../types.js';
@@ -291,13 +292,13 @@ const getCommitDiffTool: Tool = {
 
 /**
  * Builds the commit tool definitions for the GitHub worker.
- * @param client - GitHub client instance (null when the service is not configured)
+ * @param getClient - Returns the current GitHub client
  */
-export function createCommitTools(client: GitHubClient | null): ToolDefinition[] {
+export function createCommitTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [
     {
       tool: listCommitsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, ...options } = params as {
           owner: string;
           repo: string;
@@ -314,7 +315,7 @@ export function createCommitTools(client: GitHubClient | null): ToolDefinition[]
     },
     {
       tool: listBranchCommitsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, branch, limit } = params as {
           owner: string;
           repo: string;
@@ -327,7 +328,7 @@ export function createCommitTools(client: GitHubClient | null): ToolDefinition[]
     },
     {
       tool: searchCommitsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { query, ...options } = params as {
           query: string;
           owner?: string;
@@ -340,7 +341,7 @@ export function createCommitTools(client: GitHubClient | null): ToolDefinition[]
     },
     {
       tool: getCommitDiffTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, ref } = params as { owner: string; repo: string; ref: string };
         const diff = await c.getCommitDiff(owner, repo, ref);
         return jsonResult({ diff });

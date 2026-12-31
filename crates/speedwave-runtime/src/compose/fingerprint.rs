@@ -17,7 +17,6 @@ pub(super) const RESOURCES: &str = "resource limits";
 pub(super) const MCP_OS: &str = "mcp-os process address";
 pub(super) const BROWSER: &str = "browser process address";
 pub(super) const IMAGE: &str = "image version";
-pub(super) const CREDENTIALS: &str = "credentials";
 pub(super) const PLUGIN_PREFIX: &str = "plugin";
 pub(super) const BRIDGE_PREFIX: &str = "host bridge";
 
@@ -163,7 +162,6 @@ mod tests {
             values.add_service(service);
             values.add_owned(service, IMAGE, b"img-1");
         }
-        values.add_owned(WORKER, CREDENTIALS, b"cred-1");
         values.add_owned(CLAUDE_SERVICE, "plugin acme", b"tree-1");
         values.add_owned(WORKER, "plugin acme", b"tree-1");
         values
@@ -229,7 +227,6 @@ mod tests {
 
         for (service, name) in [
             (WORKER, IMAGE),
-            (WORKER, CREDENTIALS),
             (CLAUDE_SERVICE, IMAGE),
             (PROXY_SERVICE, IMAGE),
             (HUB_SERVICE, IMAGE),
@@ -275,6 +272,6 @@ mod tests {
 
         let names: Vec<&str> = prints[WORKER].keys().map(String::as_str).collect();
 
-        assert_eq!(names, [CREDENTIALS, IMAGE, "plugin acme"]);
+        assert_eq!(names, [IMAGE, "plugin acme"]);
     }
 }

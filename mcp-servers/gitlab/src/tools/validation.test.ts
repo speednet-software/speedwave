@@ -1,13 +1,9 @@
-/**
- * Tests for the withValidation wrapper (client null-check, numeric-id
- * normalization, and error formatting).
- */
-
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { inspect } from 'node:util';
 import { withValidation } from './validation.js';
 import { GitLabClient } from '../client.js';
 import { notConfiguredMessage, jsonResult } from '@speedwave/mcp-shared';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 const CONSOLE_METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
 
@@ -25,9 +21,9 @@ afterEach(() => {
 });
 
 describe('withValidation', () => {
-  it('returns a "not configured" error when the client is null (handler is never invoked)', async () => {
+  it('returns a "not configured" error when the token file is missing (handler is never invoked)', async () => {
     let handlerCalled = false;
-    const wrapped = withValidation<{ x: number }>(null, async () => {
+    const wrapped = withValidation<{ x: number }>(unconfiguredClient, async () => {
       handlerCalled = true;
       return jsonResult({ ok: true });
     });
@@ -45,7 +41,7 @@ describe('withValidation', () => {
     const client = new GitLabClient({ token: 'x', host: 'https://gitlab.example.com' });
     let seenClient: GitLabClient | undefined;
     let seenParams: { name: string } | undefined;
-    const wrapped = withValidation<{ name: string }>(client, async (c, params) => {
+    const wrapped = withValidation<{ name: string }>(clientOf(client), async (c, params) => {
       seenClient = c;
       seenParams = params;
       return jsonResult({ greeting: `hi ${params.name}` });
@@ -60,7 +56,7 @@ describe('withValidation', () => {
 
   it('passes non-object params through untouched', async () => {
     const client = new GitLabClient({ token: 'x', host: 'https://gitlab.example.com' });
-    const wrapped = withValidation<undefined>(client, async (_c, params) => {
+    const wrapped = withValidation<undefined>(clientOf(client), async (_c, params) => {
       expect(params).toBeUndefined();
       return jsonResult({ ok: true });
     });
@@ -71,7 +67,7 @@ describe('withValidation', () => {
   it('formats errors thrown by the handler via GitLabClient.formatError, and logs non-GitBeaker errors', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const client = new GitLabClient({ token: 'x', host: 'https://gitlab.example.com' });
-    const wrapped = withValidation<undefined>(client, async () => {
+    const wrapped = withValidation<undefined>(clientOf(client), async () => {
       throw new Error('boom from handler');
     });
 
@@ -89,7 +85,7 @@ describe('withValidation', () => {
   it('keeps the message of an unexpected error out of the log', async () => {
     const logged = spyOnConsole();
     const client = new GitLabClient({ token: 'x', host: 'https://gitlab.example.com' });
-    const wrapped = withValidation<undefined>(client, async () => {
+    const wrapped = withValidation<undefined>(clientOf(client), async () => {
       throw new Error('boom SENTINEL-997-gitlab');
     });
 
@@ -103,7 +99,7 @@ describe('withValidation', () => {
   it('does not log GitBeaker request errors as bugs', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const client = new GitLabClient({ token: 'x', host: 'https://gitlab.example.com' });
-    const wrapped = withValidation<undefined>(client, async () => {
+    const wrapped = withValidation<undefined>(clientOf(client), async () => {
       const gbError = new Error('404 Not Found');
       gbError.name = 'GitbeakerRequestError';
       throw gbError;
@@ -128,7 +124,7 @@ describe('withValidation numeric-id normalization', () => {
 
   function echoHandler() {
     const client = new GitLabClient({ token: 'x', host: 'https://gitlab.example.com' });
-    return withValidation<Record<string, unknown>>(client, async (_c, params) =>
+    return withValidation<Record<string, unknown>>(clientOf(client), async (_c, params) =>
       jsonResult(params)
     );
   }

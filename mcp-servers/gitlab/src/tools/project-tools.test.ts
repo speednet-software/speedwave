@@ -7,7 +7,12 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage } from '@speedwave/mcp-shared';
 import { createProjectTools } from './project-tools.js';
 import { GitLabClient } from '../client.js';
-import { expectEmittedKeysDeclared, type SchemaNode } from './test-helpers.js';
+import {
+  expectEmittedKeysDeclared,
+  type SchemaNode,
+  clientOf,
+  unconfiguredClient,
+} from './test-helpers.js';
 
 type MockClient = {
   listProjects: Mock;
@@ -35,7 +40,7 @@ describe('createProjectTools', () => {
       ];
       mockClient.listProjects.mockResolvedValue(mockProjects);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const listProjectIdsTool = tools.find((t) => t.tool.name === 'listProjectIds');
       const result = await listProjectIdsTool!.handler({});
 
@@ -64,7 +69,7 @@ describe('createProjectTools', () => {
       const mockProjects = [{ id: 1, path_with_namespace: 'group/backend', name: 'Backend' }];
       mockClient.listProjects.mockResolvedValue(mockProjects);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const listProjectIdsTool = tools.find((t) => t.tool.name === 'listProjectIds');
       const result = await listProjectIdsTool!.handler({ search: 'backend' });
 
@@ -94,7 +99,7 @@ describe('createProjectTools', () => {
       ];
       mockClient.listProjects.mockResolvedValue(mockProjects);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const listProjectIdsTool = tools.find((t) => t.tool.name === 'listProjectIds');
       const result = await listProjectIdsTool!.handler({ limit: 3 });
 
@@ -132,7 +137,7 @@ describe('createProjectTools', () => {
       ];
       mockClient.listProjects.mockResolvedValue(mockProjects);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const listProjectIdsTool = tools.find((t) => t.tool.name === 'listProjectIds');
       const result = await listProjectIdsTool!.handler({});
 
@@ -143,7 +148,7 @@ describe('createProjectTools', () => {
     it('returns empty list when no projects found', async () => {
       mockClient.listProjects.mockResolvedValue([]);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const listProjectIdsTool = tools.find((t) => t.tool.name === 'listProjectIds');
       const result = await listProjectIdsTool!.handler({});
 
@@ -169,7 +174,7 @@ describe('createProjectTools', () => {
       mockClient.listProjects.mockRejectedValue(error);
       vi.spyOn(GitLabClient, 'formatError').mockReturnValue('API rate limit exceeded');
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const listProjectIdsTool = tools.find((t) => t.tool.name === 'listProjectIds');
       const result = await listProjectIdsTool!.handler({});
 
@@ -182,7 +187,7 @@ describe('createProjectTools', () => {
     it('forwards owned/membership/archived filters to the client ("my projects" support)', async () => {
       mockClient.listProjects.mockResolvedValue([]);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const listProjectIdsTool = tools.find((t) => t.tool.name === 'listProjectIds');
       await listProjectIdsTool!.handler({ owned: true, membership: false, archived: true });
 
@@ -194,7 +199,7 @@ describe('createProjectTools', () => {
     });
 
     it('declares owned in the input schema so "my projects" is discoverable', () => {
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const listProjectIdsTool = tools.find((t) => t.tool.name === 'listProjectIds');
 
       expect(listProjectIdsTool?.tool.inputSchema.properties).toHaveProperty('owned');
@@ -212,7 +217,7 @@ describe('createProjectTools', () => {
         },
       ]);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const listTool = tools.find((t) => t.tool.name === 'listProjectIds')!;
       const props = listTool.tool.outputSchema!.properties as Record<string, SchemaNode>;
 
@@ -235,7 +240,7 @@ describe('createProjectTools', () => {
       };
       mockClient.showProject.mockResolvedValue(mockProject);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
       const result = await getProjectFullTool!.handler({ project_id: 123 });
 
@@ -261,7 +266,7 @@ describe('createProjectTools', () => {
       };
       mockClient.showProject.mockResolvedValue(mockProject);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
       const result = await getProjectFullTool!.handler({ project_id: 'acme/backend-api' });
 
@@ -287,7 +292,7 @@ describe('createProjectTools', () => {
       };
       mockClient.showProject.mockResolvedValue(mockProject);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
       const result = await getProjectFullTool!.handler({
         project_id: 789,
@@ -319,7 +324,7 @@ describe('createProjectTools', () => {
       };
       mockClient.showProject.mockResolvedValue(mockProject);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
       const result = await getProjectFullTool!.handler({
         project_id: 101,
@@ -352,7 +357,7 @@ describe('createProjectTools', () => {
       };
       mockClient.showProject.mockResolvedValue(mockProject);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
       const result = await getProjectFullTool!.handler({
         project_id: 202,
@@ -377,7 +382,7 @@ describe('createProjectTools', () => {
       const mockProject = { id: 303, name: 'Simple Project' };
       mockClient.showProject.mockResolvedValue(mockProject);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
       const result = await getProjectFullTool!.handler({
         project_id: 303,
@@ -403,7 +408,7 @@ describe('createProjectTools', () => {
       mockClient.showProject.mockRejectedValue(error);
       vi.spyOn(GitLabClient, 'formatError').mockReturnValue('Resource not found in GitLab.');
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
       const result = await getProjectFullTool!.handler({ project_id: 'nonexistent/project' });
 
@@ -420,7 +425,7 @@ describe('createProjectTools', () => {
         'Permission denied. Your GitLab token may not have sufficient permissions.'
       );
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
       const result = await getProjectFullTool!.handler({ project_id: 999 });
 
@@ -450,7 +455,7 @@ describe('createProjectTools', () => {
       ];
       mockClient.searchCode.mockResolvedValue(mockResults);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const searchCodeTool = tools.find((t) => t.tool.name === 'searchCode');
       const result = await searchCodeTool!.handler({ query: 'authenticate' });
 
@@ -478,7 +483,7 @@ describe('createProjectTools', () => {
       ];
       mockClient.searchCode.mockResolvedValue(mockResults);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const searchCodeTool = tools.find((t) => t.tool.name === 'searchCode');
       const result = await searchCodeTool!.handler({
         query: 'API_KEY',
@@ -509,7 +514,7 @@ describe('createProjectTools', () => {
       ];
       mockClient.searchCode.mockResolvedValue(mockResults);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const searchCodeTool = tools.find((t) => t.tool.name === 'searchCode');
       const result = await searchCodeTool!.handler({
         query: 'Router',
@@ -532,7 +537,7 @@ describe('createProjectTools', () => {
     it('returns empty results when no matches found', async () => {
       mockClient.searchCode.mockResolvedValue([]);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const searchCodeTool = tools.find((t) => t.tool.name === 'searchCode');
       const result = await searchCodeTool!.handler({ query: 'nonexistentfunction' });
 
@@ -559,7 +564,7 @@ describe('createProjectTools', () => {
       ];
       mockClient.searchCode.mockResolvedValue(mockResults);
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const searchCodeTool = tools.find((t) => t.tool.name === 'searchCode');
       const result = await searchCodeTool!.handler({
         query: 'class Database',
@@ -581,7 +586,7 @@ describe('createProjectTools', () => {
       mockClient.searchCode.mockRejectedValue(error);
       vi.spyOn(GitLabClient, 'formatError').mockReturnValue('Search service unavailable');
 
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const searchCodeTool = tools.find((t) => t.tool.name === 'searchCode');
       const result = await searchCodeTool!.handler({ query: 'test' });
 
@@ -594,7 +599,7 @@ describe('createProjectTools', () => {
 
   describe('unconfigured client', () => {
     it('returns error for list_project_ids when client is null', async () => {
-      const tools = createProjectTools(null);
+      const tools = createProjectTools(unconfiguredClient);
       const listProjectIdsTool = tools.find((t) => t.tool.name === 'listProjectIds');
       const result = await listProjectIdsTool!.handler({});
 
@@ -610,7 +615,7 @@ describe('createProjectTools', () => {
     });
 
     it('returns error for get_project_full when client is null', async () => {
-      const tools = createProjectTools(null);
+      const tools = createProjectTools(unconfiguredClient);
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
       const result = await getProjectFullTool!.handler({ project_id: 123 });
 
@@ -626,7 +631,7 @@ describe('createProjectTools', () => {
     });
 
     it('returns error for search_code when client is null', async () => {
-      const tools = createProjectTools(null);
+      const tools = createProjectTools(unconfiguredClient);
       const searchCodeTool = tools.find((t) => t.tool.name === 'searchCode');
       const result = await searchCodeTool!.handler({ query: 'test' });
 
@@ -642,7 +647,7 @@ describe('createProjectTools', () => {
     });
 
     it('returns all three tools even when unconfigured', () => {
-      const tools = createProjectTools(null);
+      const tools = createProjectTools(unconfiguredClient);
 
       expect(tools.length).toBe(3);
       expect(tools.map((t) => t.tool.name).sort()).toEqual([
@@ -655,7 +660,7 @@ describe('createProjectTools', () => {
 
   describe('tool definitions', () => {
     it('returns correct tool definitions', () => {
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
 
       expect(tools.length).toBe(3);
 
@@ -684,7 +689,7 @@ describe('createProjectTools', () => {
     });
 
     it('has correct include enum values for get_project_full', () => {
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
 
       const includeProperty = getProjectFullTool?.tool.inputSchema.properties.include;
@@ -694,7 +699,7 @@ describe('createProjectTools', () => {
     });
 
     it('has correct project_id type for get_project_full', () => {
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
 
       const projectIdProperty = getProjectFullTool?.tool.inputSchema.properties.project_id;
@@ -703,7 +708,7 @@ describe('createProjectTools', () => {
     });
 
     it('has correct project_id type for search_code', () => {
-      const tools = createProjectTools(mockClient as unknown as GitLabClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const searchCodeTool = tools.find((t) => t.tool.name === 'searchCode');
 
       const projectIdProperty = searchCodeTool?.tool.inputSchema.properties.project_id;

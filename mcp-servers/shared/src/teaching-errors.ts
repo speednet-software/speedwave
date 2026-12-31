@@ -79,7 +79,7 @@ export function teachingErrorResult(params: TeachingErrorParams): ReturnType<typ
 }
 
 /**
- * Build a teaching-style {@link ToolResult} error envelope (Family A's `{ success, error }` shape) with the same message text as {@link teachingErrorResult}.
+ * Build a teaching-style {@link ToolResult} error envelope (`{ success, error }`) with the same message text as {@link teachingErrorResult}.
  * @param params - What was wrong, where a correct value comes from, and what to do next.
  * @param code - Error code to attach (default `INVALID_PARAM`).
  */

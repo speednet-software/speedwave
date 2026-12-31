@@ -6,13 +6,12 @@ import {
   Tool,
   ToolDefinition,
   jsonResult,
-  errorResult,
-  notConfiguredMessage,
   READ_ONLY_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { RedmineClient } from '../client.js';
-import { withRedmineErrors } from './error-handling.js';
+import { withRedmineErrors, withClient } from './error-handling.js';
 
 const getMappingsTool: Tool = {
   name: 'getMappings',
@@ -67,7 +66,7 @@ const getMappingsTool: Tool = {
 const getConfigTool: Tool = {
   name: 'getConfig',
   description:
-    'Get project configuration (default project_id, project_name, Redmine URL). project_name is auto-fetched from the Redmine API at startup when absent from config.',
+    'Get project configuration (default project_id, project_name, Redmine URL). project_name is fetched from the Redmine API on first use when absent from config.',
   annotations: READ_ONLY_ANNOTATIONS,
   _meta: { [META_KEYS.DEFER_LOADING]: true },
   keywords: ['redmine', 'config', 'configuration', 'project', 'url', 'settings'],
@@ -94,33 +93,27 @@ const getConfigTool: Tool = {
 
 /**
  * Builds the Redmine config tool definitions.
- * @param client - Redmine client instance
+ * @param getClient - Returns the current Redmine client
  */
-export function createConfigTools(client: RedmineClient | null): ToolDefinition[] {
-  const unconfigured = async () => errorResult(notConfiguredMessage('Redmine'));
-  if (!client) {
-    return [
-      { tool: getMappingsTool, handler: unconfigured },
-      { tool: getConfigTool, handler: unconfigured },
-    ];
-  }
-
+export function createConfigTools(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [
     {
       tool: getMappingsTool,
-      handler: async () =>
+      handler: withClient(getClient, async (client) =>
         withRedmineErrors(undefined, async () => {
           const result = client.getMappings();
           return jsonResult(result);
-        }),
+        })
+      ),
     },
     {
       tool: getConfigTool,
-      handler: async () =>
+      handler: withClient(getClient, async (client) =>
         withRedmineErrors(undefined, async () => {
           const result = await client.getConfig();
           return jsonResult(result);
-        }),
+        })
+      ),
     },
   ];
 }

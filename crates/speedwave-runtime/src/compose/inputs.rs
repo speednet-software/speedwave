@@ -11,6 +11,8 @@ use speedwave_secret_store::{SecretName, SecretStore};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+pub(super) const DIGEST_PURPOSE: &str = "digest";
+
 #[derive(Clone, Copy)]
 pub(super) struct Request<'a> {
     pub(super) data_dir: &'a Path,
@@ -39,7 +41,6 @@ pub(super) struct ComposeInputs<'a> {
     pub(super) browser_port: Option<u16>,
     pub(super) oauth_compat_ids: Vec<String>,
     pub(super) plugin_bearers: BTreeMap<String, String>,
-    pub(super) credentials_digests: BTreeMap<String, String>,
     pub(super) values: InputValues,
 }
 
@@ -97,13 +98,6 @@ pub(super) fn collect(request: Request<'_>) -> anyhow::Result<ComposeInputs<'_>>
         workers::collect_plugin_bearers(&store, project, integrations, &plugin_manifests)?;
 
     let worker_services = worker_services(integrations, &plugin_manifests);
-    let credentials_digests = workers::collect_credentials_digests(
-        &store,
-        project,
-        &super::resolve_tokens_dir_in(data_dir, project),
-        &worker_services,
-        &plugin_manifests,
-    )?;
 
     let mut inputs = ComposeInputs {
         request,
@@ -124,7 +118,6 @@ pub(super) fn collect(request: Request<'_>) -> anyhow::Result<ComposeInputs<'_>>
         browser_port,
         oauth_compat_ids,
         plugin_bearers,
-        credentials_digests,
         values: InputValues::default(),
     };
     inputs.values = input_values(&inputs, &store, &worker_services)?;
@@ -133,7 +126,7 @@ pub(super) fn collect(request: Request<'_>) -> anyhow::Result<ComposeInputs<'_>>
 
 pub(super) fn salt(store: &SecretStore, project: &str) -> anyhow::Result<String> {
     Ok(store
-        .derive_existing_token(workers::DIGEST_PURPOSE, project, "fingerprint")?
+        .derive_existing_token(DIGEST_PURPOSE, project, "fingerprint")?
         .map(|token| token.to_string())
         .unwrap_or_default())
 }
@@ -204,9 +197,6 @@ fn input_values(
     }
     for service in worker_services {
         values.add_service(service);
-        if let Some(digest) = inputs.credentials_digests.get(service) {
-            values.add_owned(service, fp::CREDENTIALS, digest.as_bytes());
-        }
     }
     add_plugin_inputs(&mut values, inputs);
     Ok(values)

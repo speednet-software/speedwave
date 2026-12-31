@@ -5,8 +5,12 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage, withSetupGuidance } from '@speedwave/mcp-shared';
 import { createCommitTools } from './commit-tools.js';
-import { expectNotFoundTeachingError, expectPermissionTeachingError } from './test-helpers.js';
-import type { GitLabClient } from '../client.js';
+import {
+  expectNotFoundTeachingError,
+  expectPermissionTeachingError,
+  clientOf,
+  unconfiguredClient,
+} from './test-helpers.js';
 
 type MockClient = {
   listBranchCommits: Mock;
@@ -53,7 +57,7 @@ describe('commit-tools', () => {
 
       mockClient.listBranchCommits.mockResolvedValue(mockCommits);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listBranchCommits');
       const result = await tool!.handler({ project_id: 123, branch: 'main' });
 
@@ -78,7 +82,7 @@ describe('commit-tools', () => {
 
       mockClient.listBranchCommits.mockResolvedValue(mockCommits);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listBranchCommits');
       const result = await tool!.handler({
         project_id: 'group/project',
@@ -95,7 +99,7 @@ describe('commit-tools', () => {
     it('should handle errors when listing branch commits', async () => {
       mockClient.listBranchCommits.mockRejectedValue(new Error('Branch not found'));
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listBranchCommits');
       const result = await tool!.handler({ project_id: 123, branch: 'nonexistent' });
 
@@ -105,7 +109,7 @@ describe('commit-tools', () => {
     it('should handle API errors', async () => {
       mockClient.listBranchCommits.mockRejectedValue(new Error('401 Unauthorized'));
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listBranchCommits');
       const result = await tool!.handler({ project_id: 123, branch: 'main' });
 
@@ -137,7 +141,7 @@ describe('commit-tools', () => {
 
       mockClient.listCommits.mockResolvedValue(mockCommits);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listCommits');
       const result = await tool!.handler({ project_id: 123 });
 
@@ -162,7 +166,7 @@ describe('commit-tools', () => {
 
       mockClient.listCommits.mockResolvedValue(mockCommits);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listCommits');
       const result = await tool!.handler({ project_id: 'group/project', ref: 'feature/branch' });
 
@@ -189,7 +193,7 @@ describe('commit-tools', () => {
 
       mockClient.listCommits.mockResolvedValue(mockCommits);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listCommits');
       const result = await tool!.handler({
         project_id: 123,
@@ -221,7 +225,7 @@ describe('commit-tools', () => {
 
       mockClient.listCommits.mockResolvedValue(mockCommits);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listCommits');
       const result = await tool!.handler({ project_id: 123, path: 'README.md' });
 
@@ -246,7 +250,7 @@ describe('commit-tools', () => {
 
       mockClient.listCommits.mockResolvedValue(mockCommits);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listCommits');
       const result = await tool!.handler({ project_id: 123, limit: 5 });
 
@@ -271,7 +275,7 @@ describe('commit-tools', () => {
 
       mockClient.listCommits.mockResolvedValue(mockCommits);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listCommits');
       const result = await tool!.handler({
         project_id: 'group/project',
@@ -297,7 +301,7 @@ describe('commit-tools', () => {
     it('should handle errors when listing commits', async () => {
       mockClient.listCommits.mockRejectedValue(new Error('Project not found'));
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listCommits');
       const result = await tool!.handler({ project_id: 999 });
 
@@ -307,7 +311,7 @@ describe('commit-tools', () => {
     it('should handle network errors', async () => {
       mockClient.listCommits.mockRejectedValue(new Error('Network timeout'));
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listCommits');
       const result = await tool!.handler({ project_id: 123 });
 
@@ -323,7 +327,7 @@ describe('commit-tools', () => {
     });
 
     it('declares only fields the client actually returns (no authored_date/web_url)', () => {
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listBranchCommits')?.tool;
 
       const outputProps = tool?.outputSchema?.properties as Record<string, unknown>;
@@ -337,7 +341,7 @@ describe('commit-tools', () => {
 
   describe('searchCommits', () => {
     it('describes the client-side substring search over the last 100 commits', () => {
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'searchCommits')?.tool;
 
       expect(tool?.description).toContain('100 commits');
@@ -368,7 +372,7 @@ describe('commit-tools', () => {
 
       mockClient.searchCommits.mockResolvedValue(mockCommits);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'searchCommits');
       const result = await tool!.handler({ project_id: 123, query: 'fix' });
 
@@ -393,7 +397,7 @@ describe('commit-tools', () => {
 
       mockClient.searchCommits.mockResolvedValue(mockCommits);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'searchCommits');
       const result = await tool!.handler({
         project_id: 'group/project',
@@ -424,7 +428,7 @@ describe('commit-tools', () => {
 
       mockClient.searchCommits.mockResolvedValue(mockCommits);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'searchCommits');
       const result = await tool!.handler({ project_id: 123, query: 'update', limit: 5 });
 
@@ -449,7 +453,7 @@ describe('commit-tools', () => {
 
       mockClient.searchCommits.mockResolvedValue(mockCommits);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'searchCommits');
       const result = await tool!.handler({
         project_id: 'group/project',
@@ -470,7 +474,7 @@ describe('commit-tools', () => {
     it('should handle empty search results', async () => {
       mockClient.searchCommits.mockResolvedValue([]);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'searchCommits');
       const result = await tool!.handler({ project_id: 123, query: 'nonexistent' });
 
@@ -483,7 +487,7 @@ describe('commit-tools', () => {
     it('should handle errors when searching commits', async () => {
       mockClient.searchCommits.mockRejectedValue(new Error('Search failed'));
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'searchCommits');
       const result = await tool!.handler({ project_id: 123, query: 'test' });
 
@@ -496,7 +500,7 @@ describe('commit-tools', () => {
     it('should handle permission errors', async () => {
       mockClient.searchCommits.mockRejectedValue(new Error('403 Forbidden'));
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'searchCommits');
       const result = await tool!.handler({ project_id: 123, query: 'test' });
 
@@ -527,7 +531,7 @@ describe('commit-tools', () => {
 
       mockClient.getCommitDiff.mockResolvedValue(mockDiff);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getCommitDiff');
       const result = await tool!.handler({ project_id: 123, commit_sha: 'abc123def456' });
 
@@ -551,7 +555,7 @@ describe('commit-tools', () => {
 
       mockClient.getCommitDiff.mockResolvedValue(mockDiff);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getCommitDiff');
       const result = await tool!.handler({
         project_id: 'group/project',
@@ -567,7 +571,7 @@ describe('commit-tools', () => {
     it('should handle empty diff', async () => {
       mockClient.getCommitDiff.mockResolvedValue([]);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getCommitDiff');
       const result = await tool!.handler({ project_id: 123, commit_sha: 'nochanges' });
 
@@ -591,7 +595,7 @@ describe('commit-tools', () => {
 
       mockClient.getCommitDiff.mockResolvedValue(mockDiff);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getCommitDiff');
       const result = await tool!.handler({ project_id: 123, commit_sha: 'newfile123' });
 
@@ -614,7 +618,7 @@ describe('commit-tools', () => {
 
       mockClient.getCommitDiff.mockResolvedValue(mockDiff);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getCommitDiff');
       const result = await tool!.handler({ project_id: 123, commit_sha: 'deletefile456' });
 
@@ -637,7 +641,7 @@ describe('commit-tools', () => {
 
       mockClient.getCommitDiff.mockResolvedValue(mockDiff);
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getCommitDiff');
       const result = await tool!.handler({ project_id: 123, commit_sha: 'rename789' });
 
@@ -649,7 +653,7 @@ describe('commit-tools', () => {
     it('should handle errors when getting commit diff', async () => {
       mockClient.getCommitDiff.mockRejectedValue(new Error('Commit not found'));
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getCommitDiff');
       const result = await tool!.handler({ project_id: 123, commit_sha: 'nonexistent' });
 
@@ -659,7 +663,7 @@ describe('commit-tools', () => {
     it('should handle invalid SHA errors', async () => {
       mockClient.getCommitDiff.mockRejectedValue(new Error('Invalid commit SHA'));
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getCommitDiff');
       const result = await tool!.handler({ project_id: 123, commit_sha: 'invalid' });
 
@@ -672,7 +676,7 @@ describe('commit-tools', () => {
     it('should handle API errors', async () => {
       mockClient.getCommitDiff.mockRejectedValue(new Error('500 Internal Server Error'));
 
-      const tools = createCommitTools(mockClient as unknown as GitLabClient);
+      const tools = createCommitTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getCommitDiff');
       const result = await tool!.handler({ project_id: 123, commit_sha: 'abc123' });
 
@@ -685,7 +689,7 @@ describe('commit-tools', () => {
 
   describe('unconfigured client', () => {
     it('should return error for list_branch_commits when client is null', async () => {
-      const tools = createCommitTools(null);
+      const tools = createCommitTools(unconfiguredClient);
       const tool = tools.find((t) => t.tool.name === 'listBranchCommits');
       const result = await tool!.handler({ project_id: 123, branch: 'main' });
 
@@ -701,7 +705,7 @@ describe('commit-tools', () => {
     });
 
     it('should return error for list_commits when client is null', async () => {
-      const tools = createCommitTools(null);
+      const tools = createCommitTools(unconfiguredClient);
       const tool = tools.find((t) => t.tool.name === 'listCommits');
       const result = await tool!.handler({ project_id: 123 });
 
@@ -717,7 +721,7 @@ describe('commit-tools', () => {
     });
 
     it('should return error for search_commits when client is null', async () => {
-      const tools = createCommitTools(null);
+      const tools = createCommitTools(unconfiguredClient);
       const tool = tools.find((t) => t.tool.name === 'searchCommits');
       const result = await tool!.handler({ project_id: 123, query: 'test' });
 
@@ -733,7 +737,7 @@ describe('commit-tools', () => {
     });
 
     it('should return error for get_commit_diff when client is null', async () => {
-      const tools = createCommitTools(null);
+      const tools = createCommitTools(unconfiguredClient);
       const tool = tools.find((t) => t.tool.name === 'getCommitDiff');
       const result = await tool!.handler({ project_id: 123, commit_sha: 'abc123' });
 

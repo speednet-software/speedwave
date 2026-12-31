@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage, META_KEYS } from '@speedwave/mcp-shared';
 import { createActionsTools } from './actions-tools.js';
 import type { GitHubClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   listWorkflowRuns: Mock;
@@ -77,11 +78,11 @@ describe('actions-tools', () => {
   });
 
   it('exposes exactly the 7 expected tools', () => {
-    expect(createActionsTools(null).map((t) => t.tool.name)).toEqual(ALL_TOOLS);
+    expect(createActionsTools(unconfiguredClient).map((t) => t.tool.name)).toEqual(ALL_TOOLS);
   });
 
   it('eagerly loads only listWorkflowRuns', () => {
-    const tools = createActionsTools(null);
+    const tools = createActionsTools(unconfiguredClient);
     expect(tools.find((t) => t.tool.name === 'listWorkflowRuns')!.tool._meta).toEqual({
       [META_KEYS.DEFER_LOADING]: false,
     });
@@ -94,7 +95,7 @@ describe('actions-tools', () => {
 
   describe('unconfigured client', () => {
     it.each(ALL_TOOLS)('returns not-configured error for %s', async (name) => {
-      const handler = findHandler(createActionsTools(null), name);
+      const handler = findHandler(createActionsTools(unconfiguredClient), name);
       const result = await handler({
         owner: 'octocat',
         repo: 'hello-world',
@@ -114,10 +115,7 @@ describe('actions-tools', () => {
         rawRun(10),
         rawRun(11, { conclusion: null, name: undefined }),
       ]);
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'listWorkflowRuns'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'listWorkflowRuns');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
 
@@ -133,10 +131,7 @@ describe('actions-tools', () => {
     it('forwards branch/status/limit filters', async () => {
       const client = createMockClient();
       client.listWorkflowRuns.mockResolvedValue([]);
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'listWorkflowRuns'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'listWorkflowRuns');
 
       await handler({
         owner: 'octocat',
@@ -156,10 +151,7 @@ describe('actions-tools', () => {
     it('returns an empty list with count 0', async () => {
       const client = createMockClient();
       client.listWorkflowRuns.mockResolvedValue([]);
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'listWorkflowRuns'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'listWorkflowRuns');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
 
@@ -169,10 +161,7 @@ describe('actions-tools', () => {
     it('maps a 401 error via the client formatter', async () => {
       const client = createMockClient();
       client.listWorkflowRuns.mockRejectedValue({ status: 401, message: 'Bad credentials' });
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'listWorkflowRuns'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'listWorkflowRuns');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
 
@@ -190,10 +179,7 @@ describe('actions-tools', () => {
         updated_at: '2024-01-02T00:00:00Z',
       };
       client.getWorkflowRun.mockResolvedValue(run);
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'getWorkflowRun'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'getWorkflowRun');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', run_id: 42 });
 
@@ -204,10 +190,7 @@ describe('actions-tools', () => {
     it('returns an error result on 404', async () => {
       const client = createMockClient();
       client.getWorkflowRun.mockRejectedValue({ status: 404 });
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'getWorkflowRun'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'getWorkflowRun');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', run_id: 99 });
 
@@ -223,10 +206,7 @@ describe('actions-tools', () => {
         download_url: 'https://logs.example/abc',
         note: 'ZIP, valid ~1 min',
       });
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'getRunLogs'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'getRunLogs');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', run_id: 42 });
 
@@ -239,10 +219,7 @@ describe('actions-tools', () => {
     it('returns an error result when the client throws', async () => {
       const client = createMockClient();
       client.getRunLogs.mockRejectedValue(new Error('no logs'));
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'getRunLogs'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'getRunLogs');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', run_id: 42 });
 
@@ -257,10 +234,7 @@ describe('actions-tools', () => {
     it('returns the rerun confirmation', async () => {
       const client = createMockClient();
       client.rerunWorkflow.mockResolvedValue({ rerun: true });
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'rerunWorkflow'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'rerunWorkflow');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', run_id: 42 });
 
@@ -271,10 +245,7 @@ describe('actions-tools', () => {
     it('returns an error result on permission denied', async () => {
       const client = createMockClient();
       client.rerunWorkflow.mockRejectedValue({ status: 403, response: { headers: {} } });
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'rerunWorkflow'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'rerunWorkflow');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', run_id: 42 });
 
@@ -291,10 +262,7 @@ describe('actions-tools', () => {
         workflow_id: 'ci.yml',
         ref: 'main',
       });
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'triggerWorkflow'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'triggerWorkflow');
 
       const result = await handler({
         owner: 'octocat',
@@ -317,10 +285,7 @@ describe('actions-tools', () => {
         workflow_id: 12345,
         ref: 'release/1.0',
       });
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'triggerWorkflow'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'triggerWorkflow');
 
       await handler({
         owner: 'octocat',
@@ -343,10 +308,7 @@ describe('actions-tools', () => {
         status: 422,
         message: 'no workflow_dispatch trigger',
       });
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'triggerWorkflow'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'triggerWorkflow');
 
       const result = await handler({
         owner: 'octocat',
@@ -371,10 +333,7 @@ describe('actions-tools', () => {
         { id: 1, name: 'build', size_in_bytes: 1024, archive_download_url: 'u1', expired: false },
         { id: 2, name: 'coverage', size_in_bytes: 2048, archive_download_url: 'u2', expired: true },
       ]);
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'listWorkflowRunArtifacts'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'listWorkflowRunArtifacts');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', run_id: 42 });
 
@@ -395,10 +354,7 @@ describe('actions-tools', () => {
     it('forwards the limit option', async () => {
       const client = createMockClient();
       client.listWorkflowRunArtifacts.mockResolvedValue([]);
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'listWorkflowRunArtifacts'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'listWorkflowRunArtifacts');
 
       await handler({ owner: 'octocat', repo: 'hello-world', run_id: 42, limit: 10 });
 
@@ -410,10 +366,7 @@ describe('actions-tools', () => {
     it('returns an empty list with count 0', async () => {
       const client = createMockClient();
       client.listWorkflowRunArtifacts.mockResolvedValue([]);
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'listWorkflowRunArtifacts'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'listWorkflowRunArtifacts');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', run_id: 42 });
 
@@ -428,10 +381,7 @@ describe('actions-tools', () => {
         download_url: 'https://artifacts.example/zip',
         note: 'ZIP, valid ~1 min',
       });
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'downloadArtifact'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'downloadArtifact');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', artifact_id: 7 });
 
@@ -444,10 +394,7 @@ describe('actions-tools', () => {
     it('returns an error result on 404', async () => {
       const client = createMockClient();
       client.downloadArtifact.mockRejectedValue({ status: 404 });
-      const handler = findHandler(
-        createActionsTools(client as unknown as GitHubClient),
-        'downloadArtifact'
-      );
+      const handler = findHandler(createActionsTools(clientOf(client)), 'downloadArtifact');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', artifact_id: 7 });
 

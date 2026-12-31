@@ -8,6 +8,7 @@ import {
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { withValidation, withClients, failureResult, ToolResult } from './validation.js';
 import { SlackClients, listDms, openDm } from '../client.js';
@@ -156,10 +157,10 @@ export async function handleOpenDirectMessage(
 
 /**
  * Tool factory (shared NOT_CONFIGURED gating).
- * @param clients - The Slack client container.
+ * @param getClient - Returns the Slack client container for one call
  */
-export function createDmTools(clients: SlackClients): ToolDefinition[] {
-  const gate = withClients(clients);
+export function createDmTools(getClient: GetClient<SlackClients>): ToolDefinition[] {
+  const gate = withClients(getClient);
 
   return [
     {

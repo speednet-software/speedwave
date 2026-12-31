@@ -4,7 +4,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { MockAgent } from 'undici';
-import { Context7Client, Context7Error, clampTokens } from './client.js';
+import { Context7Client, clampTokens } from './client.js';
 import { MAX_OUTPUT_TOKENS, MIN_OUTPUT_TOKENS } from './consts.js';
 
 const ORIGIN = 'https://context7.com';
@@ -453,11 +453,17 @@ describe('Context7Client misc', () => {
     expect(new Context7Client({ apiKey: '  ' }).anonymous).toBe(true);
   });
 
-  it('Context7Error preserves status/tier/retryable', () => {
-    const e = new Context7Error('msg', 429, 'anonymous', false);
-    expect(e.status).toBe(429);
-    expect(e.tier).toBe('anonymous');
-    expect(e.retryable).toBe(false);
+  it('a failed request rejects with the error name, status, tier and retryable flag', async () => {
+    const { client, mock } = makeClient();
+    mock
+      .intercept({ path: '/api/v2/libs/search?libraryName=react&query=q', method: 'GET' })
+      .reply(429, '', { headers: { 'context7-quota-tier': 'anonymous' } });
+    await expect(client.searchLibraries('react', 'q')).rejects.toMatchObject({
+      name: 'Context7Error',
+      status: 429,
+      tier: 'anonymous',
+      retryable: false,
+    });
   });
 
   it('aborts when response body exceeds MAX_RESPONSE_BYTES — OOM regression guard', async () => {

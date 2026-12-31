@@ -6,16 +6,8 @@
 import { Octokit } from '@octokit/rest';
 import { throttling } from '@octokit/plugin-throttling';
 import { retry } from '@octokit/plugin-retry';
-import {
-  loadTokenFile,
-  tokensDir,
-  ts,
-  withSetupGuidance,
-  ConnectionStatusTracker,
-  backgroundConnectionTest,
-  clampPageSize,
-} from '@speedwave/mcp-shared';
-import type { HealthStatus } from '@speedwave/mcp-shared';
+import { ts, withSetupGuidance, clampPageSize } from '@speedwave/mcp-shared';
+import type { CredentialFields, Credentials } from '@speedwave/mcp-shared';
 import type {
   GitHubConfig,
   GitHubRepo,
@@ -37,7 +29,6 @@ import type {
   GitHubCommitComparison,
   GitHubUser,
 } from './types.js';
-import type { ConnectionTestResult } from '@speedwave/mcp-shared';
 import { TOOL_NAMES } from './tool-names.js';
 
 const MERGE_API_VERSION = '2026-03-10';
@@ -65,7 +56,8 @@ export type {
   GitHubCommitComparison,
   GitHubUser,
 } from './types.js';
-export type { ConnectionTestResult } from '@speedwave/mcp-shared';
+
+export const GITHUB_CREDENTIALS: CredentialFields = { required: ['token'] };
 
 const MyOctokit = Octokit.plugin(throttling, retry);
 
@@ -121,14 +113,12 @@ function decodeDiffData(data: unknown): string {
   return String(data ?? '');
 }
 
-/** Generic shape of an Octokit RequestError used by formatError / testConnection. */
 interface OctokitErrorLike {
   status?: number;
   message?: string;
   response?: { headers?: Record<string, string | undefined> };
 }
 
-/** Coarse category of a GitHub API failure — shared by `formatError` and `testConnection`. */
 type ErrorCategory =
   'auth' | 'permission' | 'not_found' | 'validation' | 'network' | 'server' | 'unknown';
 
@@ -217,18 +207,19 @@ async function withValidationMessage<T>(
 }
 
 /**
+ * Builds the GitHub client from the current token file content.
+ * @param credentials - Values read for {@link GITHUB_CREDENTIALS}
+ */
+export function createGitHubClient(credentials: Credentials): GitHubClient {
+  return new GitHubClient({ token: credentials.token });
+}
+
+/**
  * GitHub API client for repos, pull requests, reviews, branches, commits, content, Actions, issues, labels, releases.
  * Wraps `@octokit/rest` (throttling + retry plugins) with consistent error handling and type-safe mapping; github.com only in v1.
  */
 export class GitHubClient {
   private octokit: InstanceType<typeof MyOctokit>;
-  /** Connection status tracker. Updated by background test scheduled in init. */
-  public readonly statusTracker = new ConnectionStatusTracker();
-
-  /** Shared health snapshot. Read by the index.ts healthCheck callback. */
-  getHealthStatus(): HealthStatus {
-    return this.statusTracker.getHealth();
-  }
 
   /**
    * Creates a new authenticated GitHub API client; the Octokit instance retries transient errors and warns + retries rate limits up to twice.
@@ -632,26 +623,6 @@ export class GitHubClient {
         return withSetupGuidance('Network error reaching GitHub.');
       case 'unknown':
         return message || 'GitHub API error';
-    }
-  }
-
-  /**
-   * Tests GitHub API connectivity by fetching the authenticated user.
-   * @returns Connection test result with success status and categorized error details if it failed
-   */
-  async testConnection(): Promise<ConnectionTestResult> {
-    try {
-      await this.octokit.rest.users.getAuthenticated();
-      return { success: true };
-    } catch (error) {
-      const errorMessage = GitHubClient.formatError(error);
-      console.error(`${ts()} GitHub connection test failed:`, errorMessage);
-
-      const category = classifyOctokitError(error);
-      const errorType: ConnectionTestResult['errorType'] =
-        category === 'validation' || category === 'server' ? 'unknown' : category;
-
-      return { success: false, error: errorMessage, errorType };
     }
   }
 
@@ -1889,36 +1860,5 @@ export class GitHubClient {
       `Could not create a release for tag '${params.tag_name}' in ${owner}/${repo} (a release for this tag may already exist)`
     );
     return this.mapRelease(res.data as Record<string, unknown>);
-  }
-}
-
-/** Initializes the GitHub client from /tokens/token; returns null (not throws) when the token is missing or invalid. */
-export async function initializeGitHubClient(): Promise<GitHubClient | null> {
-  try {
-    console.log(`${ts()} 📖 Loading GitHub token from: ${tokensDir()}/token`);
-    const token = await loadTokenFile('token');
-    if (!token) {
-      console.warn(`${ts()} ${withSetupGuidance('GitHub token is empty or not found.')}`);
-      return null;
-    }
-
-    const client = new GitHubClient({ token });
-    backgroundConnectionTest(
-      client.statusTracker,
-      async () => {
-        const result = await client.testConnection();
-        if (!result.success) {
-          throw new Error(result.error ?? 'connection test failed');
-        }
-      },
-      'GitHub'
-    );
-
-    console.log(`${ts()} ✅ GitHub client initialized, connection test scheduled`);
-    return client;
-  } catch (error) {
-    const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
-    console.warn(`${ts()} Failed to initialize GitHub client: ${detail}`);
-    return null;
   }
 }

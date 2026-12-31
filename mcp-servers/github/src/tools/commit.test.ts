@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage, META_KEYS } from '@speedwave/mcp-shared';
 import { createCommitTools } from './commit-tools.js';
 import type { GitHubClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   listCommits: Mock;
@@ -52,12 +53,12 @@ describe('commit-tools', () => {
   });
 
   it('exposes exactly the 4 expected tools', () => {
-    const names = createCommitTools(null).map((t) => t.tool.name);
+    const names = createCommitTools(unconfiguredClient).map((t) => t.tool.name);
     expect(names).toEqual(['listCommits', 'listBranchCommits', 'searchCommits', 'getCommitDiff']);
   });
 
   it('marks listCommits as the only eagerly-loaded tool (identity _meta swept centrally in metadata.test.ts)', () => {
-    const tools = createCommitTools(null);
+    const tools = createCommitTools(unconfiguredClient);
     const deferOf = (name: string) =>
       tools.find((t) => t.tool.name === name)!.tool._meta?.[META_KEYS.DEFER_LOADING];
     expect(deferOf('listCommits')).toBe(false);
@@ -70,7 +71,7 @@ describe('commit-tools', () => {
     it.each(['listCommits', 'listBranchCommits', 'searchCommits', 'getCommitDiff'])(
       'returns not-configured error for %s',
       async (name) => {
-        const handler = findHandler(createCommitTools(null), name);
+        const handler = findHandler(createCommitTools(unconfiguredClient), name);
         const result = await handler({
           owner: 'octocat',
           repo: 'hello-world',
@@ -90,10 +91,7 @@ describe('commit-tools', () => {
         rawCommit('aaa111', 'first'),
         rawCommit('bbb222', 'second'),
       ]);
-      const handler = findHandler(
-        createCommitTools(client as unknown as GitHubClient),
-        'listCommits'
-      );
+      const handler = findHandler(createCommitTools(clientOf(client)), 'listCommits');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
 
@@ -115,10 +113,7 @@ describe('commit-tools', () => {
     it('spreads all optional filters to the client', async () => {
       const client = createMockClient();
       client.listCommits.mockResolvedValue([]);
-      const handler = findHandler(
-        createCommitTools(client as unknown as GitHubClient),
-        'listCommits'
-      );
+      const handler = findHandler(createCommitTools(clientOf(client)), 'listCommits');
 
       await handler({
         owner: 'octocat',
@@ -144,10 +139,7 @@ describe('commit-tools', () => {
     it('returns empty list with count 0 when there are no commits', async () => {
       const client = createMockClient();
       client.listCommits.mockResolvedValue([]);
-      const handler = findHandler(
-        createCommitTools(client as unknown as GitHubClient),
-        'listCommits'
-      );
+      const handler = findHandler(createCommitTools(clientOf(client)), 'listCommits');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
 
@@ -159,10 +151,7 @@ describe('commit-tools', () => {
     it('returns an error result when the client throws', async () => {
       const client = createMockClient();
       client.listCommits.mockRejectedValue(new Error('boom'));
-      const handler = findHandler(
-        createCommitTools(client as unknown as GitHubClient),
-        'listCommits'
-      );
+      const handler = findHandler(createCommitTools(clientOf(client)), 'listCommits');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
 
@@ -172,10 +161,7 @@ describe('commit-tools', () => {
     it('maps 404 errors via the client formatter', async () => {
       const client = createMockClient();
       client.listCommits.mockRejectedValue({ status: 404, message: 'Not Found' });
-      const handler = findHandler(
-        createCommitTools(client as unknown as GitHubClient),
-        'listCommits'
-      );
+      const handler = findHandler(createCommitTools(clientOf(client)), 'listCommits');
 
       const result = await handler({ owner: 'octocat', repo: 'missing' });
 
@@ -195,10 +181,7 @@ describe('commit-tools', () => {
     it('passes the branch and a limit option to the client', async () => {
       const client = createMockClient();
       client.listBranchCommits.mockResolvedValue([rawCommit('ccc333', 'on branch')]);
-      const handler = findHandler(
-        createCommitTools(client as unknown as GitHubClient),
-        'listBranchCommits'
-      );
+      const handler = findHandler(createCommitTools(clientOf(client)), 'listBranchCommits');
 
       const result = await handler({
         owner: 'octocat',
@@ -226,10 +209,7 @@ describe('commit-tools', () => {
     it('passes an undefined limit when omitted', async () => {
       const client = createMockClient();
       client.listBranchCommits.mockResolvedValue([]);
-      const handler = findHandler(
-        createCommitTools(client as unknown as GitHubClient),
-        'listBranchCommits'
-      );
+      const handler = findHandler(createCommitTools(clientOf(client)), 'listBranchCommits');
 
       await handler({ owner: 'octocat', repo: 'hello-world', branch: 'main' });
 
@@ -243,10 +223,7 @@ describe('commit-tools', () => {
     it('passes only the query when no scope is given', async () => {
       const client = createMockClient();
       client.searchCommits.mockResolvedValue([rawCommit('ddd444', 'matched')]);
-      const handler = findHandler(
-        createCommitTools(client as unknown as GitHubClient),
-        'searchCommits'
-      );
+      const handler = findHandler(createCommitTools(clientOf(client)), 'searchCommits');
 
       const result = await handler({ query: 'fix parser' });
 
@@ -264,10 +241,7 @@ describe('commit-tools', () => {
     it('forwards owner/repo/limit scoping options', async () => {
       const client = createMockClient();
       client.searchCommits.mockResolvedValue([]);
-      const handler = findHandler(
-        createCommitTools(client as unknown as GitHubClient),
-        'searchCommits'
-      );
+      const handler = findHandler(createCommitTools(clientOf(client)), 'searchCommits');
 
       await handler({ query: 'release', owner: 'octocat', repo: 'hello-world', limit: 10 });
 
@@ -281,10 +255,7 @@ describe('commit-tools', () => {
     it('surfaces 403 permission errors from the client', async () => {
       const client = createMockClient();
       client.searchCommits.mockRejectedValue({ status: 403, response: { headers: {} } });
-      const handler = findHandler(
-        createCommitTools(client as unknown as GitHubClient),
-        'searchCommits'
-      );
+      const handler = findHandler(createCommitTools(clientOf(client)), 'searchCommits');
 
       const result = await handler({ query: 'x' });
 
@@ -298,10 +269,7 @@ describe('commit-tools', () => {
       const client = createMockClient();
       const diff = 'diff --git a/x b/x\n@@ -1 +1 @@\n-old\n+new\n';
       client.getCommitDiff.mockResolvedValue(diff);
-      const handler = findHandler(
-        createCommitTools(client as unknown as GitHubClient),
-        'getCommitDiff'
-      );
+      const handler = findHandler(createCommitTools(clientOf(client)), 'getCommitDiff');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', ref: 'abc123' });
 
@@ -315,10 +283,7 @@ describe('commit-tools', () => {
     it('returns an empty diff under the `diff` field', async () => {
       const client = createMockClient();
       client.getCommitDiff.mockResolvedValue('');
-      const handler = findHandler(
-        createCommitTools(client as unknown as GitHubClient),
-        'getCommitDiff'
-      );
+      const handler = findHandler(createCommitTools(clientOf(client)), 'getCommitDiff');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', ref: 'main' });
 
@@ -330,10 +295,7 @@ describe('commit-tools', () => {
     it('returns an error result when the diff fetch fails', async () => {
       const client = createMockClient();
       client.getCommitDiff.mockRejectedValue(new Error('network down'));
-      const handler = findHandler(
-        createCommitTools(client as unknown as GitHubClient),
-        'getCommitDiff'
-      );
+      const handler = findHandler(createCommitTools(clientOf(client)), 'getCommitDiff');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', ref: 'main' });
 

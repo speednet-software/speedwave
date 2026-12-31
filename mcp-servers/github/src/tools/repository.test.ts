@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage, META_KEYS } from '@speedwave/mcp-shared';
 import { createRepositoryTools } from './repository-tools.js';
 import type { GitHubClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   getTree: Mock;
@@ -35,14 +36,14 @@ describe('repository-tools', () => {
   });
 
   it('exposes exactly the 2 expected tools, all deferred', () => {
-    const tools = createRepositoryTools(null);
+    const tools = createRepositoryTools(unconfiguredClient);
     expect(tools.map((t) => t.tool.name)).toEqual(['getTree', 'getFileContents']);
     expect(tools.every((t) => t.tool._meta![META_KEYS.DEFER_LOADING] === true)).toBe(true);
   });
 
   describe('unconfigured client', () => {
     it.each(['getTree', 'getFileContents'])('returns not-configured error for %s', async (name) => {
-      const handler = findHandler(createRepositoryTools(null), name);
+      const handler = findHandler(createRepositoryTools(unconfiguredClient), name);
       const result = await handler({
         owner: 'octocat',
         repo: 'hello-world',
@@ -61,10 +62,7 @@ describe('repository-tools', () => {
         { path: 'src', mode: '040000', type: 'tree', sha: 't1', size: undefined },
         { path: 'src/index.ts', mode: '100644', type: 'blob', sha: 'b1', size: 123 },
       ]);
-      const handler = findHandler(
-        createRepositoryTools(client as unknown as GitHubClient),
-        'getTree'
-      );
+      const handler = findHandler(createRepositoryTools(clientOf(client)), 'getTree');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
 
@@ -83,10 +81,7 @@ describe('repository-tools', () => {
     it('forwards ref and recursive options', async () => {
       const client = createMockClient();
       client.getTree.mockResolvedValue([]);
-      const handler = findHandler(
-        createRepositoryTools(client as unknown as GitHubClient),
-        'getTree'
-      );
+      const handler = findHandler(createRepositoryTools(clientOf(client)), 'getTree');
 
       await handler({ owner: 'octocat', repo: 'hello-world', ref: 'v1.0.0', recursive: true });
 
@@ -99,10 +94,7 @@ describe('repository-tools', () => {
     it('returns an empty tree with count 0', async () => {
       const client = createMockClient();
       client.getTree.mockResolvedValue([]);
-      const handler = findHandler(
-        createRepositoryTools(client as unknown as GitHubClient),
-        'getTree'
-      );
+      const handler = findHandler(createRepositoryTools(clientOf(client)), 'getTree');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
 
@@ -112,10 +104,7 @@ describe('repository-tools', () => {
     it('returns an error result when the client throws', async () => {
       const client = createMockClient();
       client.getTree.mockRejectedValue(new Error('tree fail'));
-      const handler = findHandler(
-        createRepositoryTools(client as unknown as GitHubClient),
-        'getTree'
-      );
+      const handler = findHandler(createRepositoryTools(clientOf(client)), 'getTree');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
 
@@ -136,10 +125,7 @@ describe('repository-tools', () => {
         sha: 'file-sha',
         size: 7,
       });
-      const handler = findHandler(
-        createRepositoryTools(client as unknown as GitHubClient),
-        'getFileContents'
-      );
+      const handler = findHandler(createRepositoryTools(clientOf(client)), 'getFileContents');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', path: 'README.md' });
 
@@ -163,10 +149,7 @@ describe('repository-tools', () => {
         sha: 's',
         size: 1,
       });
-      const handler = findHandler(
-        createRepositoryTools(client as unknown as GitHubClient),
-        'getFileContents'
-      );
+      const handler = findHandler(createRepositoryTools(clientOf(client)), 'getFileContents');
 
       await handler({ owner: 'octocat', repo: 'hello-world', path: 'src/a.ts', ref: 'develop' });
 
@@ -178,10 +161,7 @@ describe('repository-tools', () => {
     it('returns an error result when the path is a directory', async () => {
       const client = createMockClient();
       client.getFileContents.mockRejectedValue(new Error('Path is a directory, not a file'));
-      const handler = findHandler(
-        createRepositoryTools(client as unknown as GitHubClient),
-        'getFileContents'
-      );
+      const handler = findHandler(createRepositoryTools(clientOf(client)), 'getFileContents');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', path: 'src' });
 

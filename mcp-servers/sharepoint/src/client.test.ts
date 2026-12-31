@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   SharePointClient,
-  initializeSharePointClient,
+  createSharePointClient,
   SharePointConfig,
   validateGraphSiteId,
   resolveCompositeSiteId,
@@ -1723,190 +1723,48 @@ describe('SharePointClient', () => {
     });
   });
 
-  describe('initializeSharePointClient', () => {
-    const originalEnv = process.env.TOKENS_DIR;
+  describe('createSharePointClient', () => {
+    const composite =
+      'contoso.sharepoint.com,11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222';
 
-    beforeEach(() => {
-      delete process.env.TOKENS_DIR;
-    });
-
-    afterEach(() => {
-      if (originalEnv) {
-        process.env.TOKENS_DIR = originalEnv;
-      } else {
-        delete process.env.TOKENS_DIR;
-      }
-    });
-
-    it('should initialize client with valid tokens', async () => {
-      mockLoadToken.mockReset();
-      mockLoadToken.mockImplementation(async (path: string) => {
-        if (path.includes('access_token')) return 'test-access-token';
-        if (path.includes('refresh_token')) return 'test-refresh-token';
-        if (path.includes('client_id')) return 'test-client-id';
-        if (path.includes('tenant_id')) return 'test-tenant-id';
-        if (path.includes('site_id')) return 'test-site-id';
-        if (path.includes('base_path')) return 'Documents/Test';
-        return '';
+    it('builds the client from the access token and site id', () => {
+      const client = createSharePointClient({
+        access_token: 'test-access-token',
+        site_id: composite,
       });
-
-      const client = await initializeSharePointClient();
 
       expect(client).toBeInstanceOf(SharePointClient);
-      expect(client?.getConfig().accessToken).toBe('test-access-token');
-      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('SharePoint tokens loaded'));
+      expect(client.getConfig()).toEqual({ accessToken: 'test-access-token', siteId: composite });
     });
 
-    it('should use TOKENS_DIR environment variable', async () => {
-      process.env.TOKENS_DIR = '/custom/tokens';
-
-      mockLoadToken.mockImplementation(async () => 'token-value');
-
-      await initializeSharePointClient();
-
-      expect(mockLoadToken).toHaveBeenCalledWith(expect.stringContaining('/custom/tokens'));
-    });
-
-    it('should use /tokens as default directory', async () => {
-      mockLoadToken.mockImplementation(async () => 'token-value');
-
-      await initializeSharePointClient();
-
-      expect(mockLoadToken).toHaveBeenCalledWith(expect.stringContaining('/tokens'));
-    });
-
-    it('should return null when tokens are empty', async () => {
-      mockLoadToken.mockResolvedValue('');
-
-      const result = await initializeSharePointClient();
-      expect(result).toBeNull();
-      expect(console.warn).toHaveBeenCalled();
-    });
-
-    it('should return null when access token is missing', async () => {
-      mockLoadToken.mockImplementation(async (path: string) => {
-        if (path.includes('access_token')) return '';
-        return 'valid-token';
-      });
-
-      const result = await initializeSharePointClient();
-      expect(result).toBeNull();
-      expect(console.warn).toHaveBeenCalled();
-    });
-
-    it('should return null when loadToken throws error', async () => {
-      mockLoadToken.mockRejectedValue(new Error('Token not found'));
-
-      const result = await initializeSharePointClient();
-      expect(result).toBeNull();
-      expect(console.warn).toHaveBeenCalled();
-    });
-
-    it('should return null when any worker-mounted required token is missing', async () => {
-      const required = ['access_token', 'site_id'];
-
-      for (const key of required) {
-        mockLoadToken.mockImplementation(async (path: string) => {
-          if (path.includes(key)) return '';
-          return 'valid';
-        });
-
-        const result = await initializeSharePointClient();
-        expect(result).toBeNull();
-        expect(console.warn).toHaveBeenCalled();
-      }
-    });
-
-    it('should NOT require legacy fields removed by ADR-060', async () => {
-      mockLoadToken.mockImplementation(async (path: string) => {
-        if (
-          path.includes('refresh_token') ||
-          path.includes('client_id') ||
-          path.includes('tenant_id')
-        ) {
-          return '';
-        }
-        return 'valid';
-      });
-
-      const result = await initializeSharePointClient();
-      expect(result).not.toBeNull();
-    });
-
-    it('should return null when site_id is a SharePoint URL', async () => {
-      mockLoadToken.mockImplementation(async (path: string) => {
-        if (path.includes('access_token')) return 'test-access-token';
-        if (path.includes('site_id')) return 'https://contoso.sharepoint.com/sites/Speedwave';
-        return '';
-      });
-
-      const result = await initializeSharePointClient();
-      expect(result).toBeNull();
-      expect(console.warn).toHaveBeenCalledWith(
-        expect.stringContaining('site_id must be a Graph site id, not a URL')
+    it.each([
+      [
+        'a URL',
+        'https://contoso.sharepoint.com/sites/Speedwave',
+        'must be a Graph site id, not a URL',
+      ],
+      ['whitespace', 'contoso.sharepoint.com, guid, guid', 'site_id contains whitespace'],
+      ['a ".." segment', 'contoso.sharepoint.com:/sites/../Other:', '"..".'],
+    ])('throws when site_id is %s', (_label, siteId, message) => {
+      expect(() => createSharePointClient({ access_token: 'token', site_id: siteId })).toThrow(
+        message
       );
     });
 
-    it('should return null when site_id contains whitespace', async () => {
-      mockLoadToken.mockImplementation(async (path: string) => {
-        if (path.includes('access_token')) return 'test-access-token';
-        if (path.includes('site_id')) return 'contoso.sharepoint.com, guid, guid';
-        return '';
-      });
-
-      const result = await initializeSharePointClient();
-      expect(result).toBeNull();
-      expect(console.warn).toHaveBeenCalledWith(
-        expect.stringContaining('site_id contains whitespace')
-      );
-    });
-
-    it('should return null when site_id contains ".." traversal segment', async () => {
-      mockLoadToken.mockImplementation(async (path: string) => {
-        if (path.includes('access_token')) return 'test-access-token';
-        if (path.includes('site_id')) return 'contoso.sharepoint.com:/sites/../Other:';
-        return '';
-      });
-
-      const result = await initializeSharePointClient();
-      expect(result).toBeNull();
-      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('"..".'));
-    });
-
-    it('should accept composite-form site_id', async () => {
-      mockLoadToken.mockImplementation(async (path: string) => {
-        if (path.includes('access_token')) return 'test-access-token';
-        if (path.includes('site_id'))
-          return 'contoso.sharepoint.com,11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222';
-        return '';
-      });
-
-      const result = await initializeSharePointClient();
-      expect(result).not.toBeNull();
-    });
-
-    it('accepts path-form site_id and resolves it to composite in background', async () => {
-      mockLoadToken.mockImplementation(async (path: string) => {
-        if (path.includes('access_token')) return 'test-access-token';
-        if (path.includes('site_id')) return 'contoso.sharepoint.com:/sites/Speedwave:';
-        return '';
-      });
+    it('resolves a path-form site_id to the composite form in the background', async () => {
       const fetchSpy = vi.fn().mockResolvedValue({
         ok: true,
-        json: async () => ({
-          id: 'contoso.sharepoint.com,11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222',
-        }),
+        json: async () => ({ id: composite }),
       });
       global.fetch = fetchSpy as unknown as typeof fetch;
 
-      const result = await initializeSharePointClient();
-      expect(result).not.toBeNull();
-      await vi.waitFor(() =>
-        expect(result!.getConfig().siteId).toBe(
-          'contoso.sharepoint.com,11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222'
-        )
-      );
-      expect(result!.statusTracker.getStatus()).toBe('ok');
+      const client = createSharePointClient({
+        access_token: 'test-access-token',
+        site_id: 'contoso.sharepoint.com:/sites/Speedwave:',
+      });
+
+      await vi.waitFor(() => expect(client.getConfig().siteId).toBe(composite));
+      expect(client.statusTracker.getStatus()).toBe('ok');
       expect(fetchSpy).toHaveBeenCalledWith(
         'https://graph.microsoft.com/v1.0/sites/contoso.sharepoint.com:/sites/Speedwave:',
         expect.objectContaining({
@@ -1915,57 +1773,38 @@ describe('SharePointClient', () => {
       );
     });
 
-    it('returns client + marks tracker failed when path-form site_id lookup 404s', async () => {
-      mockLoadToken.mockImplementation(async (path: string) => {
-        if (path.includes('access_token')) return 'test-access-token';
-        if (path.includes('site_id')) return 'contoso.sharepoint.com:/sites/Nonexistent:';
-        return '';
-      });
+    it.each([
+      [404, 'Not Found'],
+      [429, 'Too Many Requests'],
+    ])('marks the tracker failed when the site lookup answers %i', async (status, statusText) => {
       global.fetch = vi.fn().mockResolvedValue({
         ok: false,
-        status: 404,
-        statusText: 'Not Found',
+        status,
+        statusText,
       }) as unknown as typeof fetch;
 
-      const result = await initializeSharePointClient();
-      expect(result).not.toBeNull();
-      await vi.waitFor(() => expect(result!.statusTracker.getStatus()).toBe('failed'));
-      expect(result!.statusTracker.getError()).toContain('404');
+      const client = createSharePointClient({
+        access_token: 'test-access-token',
+        site_id: 'contoso.sharepoint.com:/sites/X:',
+      });
+
+      await vi.waitFor(() => expect(client.statusTracker.getStatus()).toBe('failed'));
+      expect(client.getHealthStatus().connectionError).toContain(String(status));
     });
 
-    it('returns client + marks tracker failed when site lookup returns 429', async () => {
-      mockLoadToken.mockImplementation(async (path: string) => {
-        if (path.includes('access_token')) return 'test-access-token';
-        if (path.includes('site_id')) return 'contoso.sharepoint.com:/sites/X:';
-        return '';
-      });
-      global.fetch = vi.fn().mockResolvedValue({
-        ok: false,
-        status: 429,
-        statusText: 'Too Many Requests',
-      }) as unknown as typeof fetch;
-
-      const result = await initializeSharePointClient();
-      expect(result).not.toBeNull();
-      await vi.waitFor(() => expect(result!.statusTracker.getStatus()).toBe('failed'));
-      expect(result!.statusTracker.getError()).toContain('429');
-    });
-
-    it('initializeSharePointClient resolves quickly when Graph lookup hangs', async () => {
-      mockLoadToken.mockImplementation(async (path: string) => {
-        if (path.includes('access_token')) return 'test-access-token';
-        if (path.includes('site_id')) return 'contoso.sharepoint.com:/sites/Slow:';
-        return '';
-      });
+    it('returns before a hanging Graph lookup completes', () => {
       global.fetch = vi
         .fn()
         .mockImplementation(() => new Promise(() => {})) as unknown as typeof fetch;
 
       const t0 = Date.now();
-      const result = await initializeSharePointClient();
-      const elapsedMs = Date.now() - t0;
-      expect(result).not.toBeNull();
-      expect(elapsedMs).toBeLessThan(100);
+      const client = createSharePointClient({
+        access_token: 'test-access-token',
+        site_id: 'contoso.sharepoint.com:/sites/Slow:',
+      });
+
+      expect(client).toBeInstanceOf(SharePointClient);
+      expect(Date.now() - t0).toBeLessThan(100);
     });
   });
 

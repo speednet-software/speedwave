@@ -6,8 +6,9 @@ import {
   expectNotFoundTeachingError,
   expectPermissionTeachingError,
   type SchemaNode,
+  clientOf,
+  unconfiguredClient,
 } from './test-helpers.js';
-import type { GitLabClient } from '../client.js';
 
 type MockClient = {
   listPipelines: Mock;
@@ -40,7 +41,7 @@ describe('pipeline-tools', () => {
         { id: 3, ref: 'feature', status: 'failed' },
       ]);
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPipelineIds')?.handler;
 
       const result = await handler!({ project_id: 'test-project' });
@@ -70,7 +71,7 @@ describe('pipeline-tools', () => {
     it('handles numeric project_id', async () => {
       mockClient.listPipelines.mockResolvedValue([]);
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPipelineIds')?.handler;
 
       await handler!({ project_id: 123 });
@@ -81,7 +82,7 @@ describe('pipeline-tools', () => {
     it('filters by ref parameter', async () => {
       mockClient.listPipelines.mockResolvedValue([{ id: 1, ref: 'main', status: 'success' }]);
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPipelineIds')?.handler;
 
       await handler!({ project_id: 'test-project', ref: 'main' });
@@ -92,7 +93,7 @@ describe('pipeline-tools', () => {
     it('filters by status parameter', async () => {
       mockClient.listPipelines.mockResolvedValue([{ id: 1, ref: 'main', status: 'success' }]);
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPipelineIds')?.handler;
 
       await handler!({ project_id: 'test-project', status: 'success' });
@@ -103,7 +104,7 @@ describe('pipeline-tools', () => {
     it('handles limit parameter', async () => {
       mockClient.listPipelines.mockResolvedValue([]);
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPipelineIds')?.handler;
 
       await handler!({ project_id: 'test-project', limit: 50 });
@@ -114,7 +115,7 @@ describe('pipeline-tools', () => {
     it('handles multiple filters together', async () => {
       mockClient.listPipelines.mockResolvedValue([]);
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPipelineIds')?.handler;
 
       await handler!({
@@ -134,7 +135,7 @@ describe('pipeline-tools', () => {
     it('handles empty results', async () => {
       mockClient.listPipelines.mockResolvedValue([]);
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPipelineIds')?.handler;
 
       const result = await handler!({ project_id: 'test-project' });
@@ -152,7 +153,7 @@ describe('pipeline-tools', () => {
     it('handles API errors gracefully', async () => {
       mockClient.listPipelines.mockRejectedValue(new Error('Network error'));
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPipelineIds')?.handler;
 
       const result = await handler!({ project_id: 'test-project' });
@@ -169,7 +170,7 @@ describe('pipeline-tools', () => {
     });
 
     it('references getPipelineFull (not the non-existent get_pipeline_full) for details', () => {
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listPipelineIds')?.tool;
 
       expect(tool?.description).toContain('getPipelineFull');
@@ -177,7 +178,7 @@ describe('pipeline-tools', () => {
     });
 
     it('declares a status enum on input and output that includes "skipped"', () => {
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listPipelineIds')?.tool;
 
       const inputStatus = tool?.inputSchema.properties.status as { enum?: string[] };
@@ -203,7 +204,7 @@ describe('pipeline-tools', () => {
         },
       ]);
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const listTool = tools.find((t) => t.tool.name === 'listPipelineIds')!;
       const props = listTool.tool.outputSchema!.properties as Record<string, SchemaNode>;
 
@@ -238,7 +239,7 @@ describe('pipeline-tools', () => {
 
       mockClient.showPipeline.mockResolvedValue(mockPipeline);
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPipelineFull')?.handler;
 
       const result = await handler!({ project_id: 'test-project', pipeline_id: 123 });
@@ -257,7 +258,7 @@ describe('pipeline-tools', () => {
     it('handles numeric project_id', async () => {
       mockClient.showPipeline.mockResolvedValue({ id: 123, status: 'success' });
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPipelineFull')?.handler;
 
       await handler!({ project_id: 456, pipeline_id: 123 });
@@ -266,7 +267,7 @@ describe('pipeline-tools', () => {
     });
 
     it('documents that duration can be absent/null while the pipeline is running', () => {
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getPipelineFull')?.tool;
 
       const outputProps = tool?.outputSchema?.properties as Record<string, unknown>;
@@ -277,7 +278,7 @@ describe('pipeline-tools', () => {
     });
 
     it('documents the jobs-list truncation cap in both the description and output schema', () => {
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getPipelineFull')?.tool;
 
       expect(tool?.description).toContain('truncated');
@@ -292,7 +293,7 @@ describe('pipeline-tools', () => {
         truncated: true,
       });
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPipelineFull')?.handler;
 
       const result = await handler!({ project_id: 'test-project', pipeline_id: 123 });
@@ -314,7 +315,7 @@ describe('pipeline-tools', () => {
     it('handles non-existent pipeline', async () => {
       mockClient.showPipeline.mockRejectedValue(new Error('404 Pipeline not found'));
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPipelineFull')?.handler;
 
       const result = await handler!({ project_id: 'test-project', pipeline_id: 9999 });
@@ -325,7 +326,7 @@ describe('pipeline-tools', () => {
     it('handles permission errors', async () => {
       mockClient.showPipeline.mockRejectedValue(new Error('403 Forbidden'));
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPipelineFull')?.handler;
 
       const result = await handler!({ project_id: 'test-project', pipeline_id: 123 });
@@ -336,7 +337,7 @@ describe('pipeline-tools', () => {
     it('accepts a "#"-prefixed pipeline_id', async () => {
       mockClient.showPipeline.mockResolvedValue({ id: 123, status: 'success' });
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPipelineFull')?.handler;
 
       await handler!({ project_id: 'test-project', pipeline_id: '#123' });
@@ -345,7 +346,7 @@ describe('pipeline-tools', () => {
     });
 
     it('returns a teaching error for a non-numeric pipeline_id without calling the client', async () => {
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPipelineFull')?.handler;
 
       const result = await handler!({ project_id: 'test-project', pipeline_id: 'bad' });
@@ -361,7 +362,7 @@ describe('pipeline-tools', () => {
 
       mockClient.getJobLog.mockResolvedValue(mockLog);
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getJobLog')?.handler;
 
       const result = await handler!({ project_id: 'test-project', job_id: 456 });
@@ -375,7 +376,7 @@ describe('pipeline-tools', () => {
     it('handles numeric project_id', async () => {
       mockClient.getJobLog.mockResolvedValue('Log output');
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getJobLog')?.handler;
 
       await handler!({ project_id: 789, job_id: 456 });
@@ -388,7 +389,7 @@ describe('pipeline-tools', () => {
 
       mockClient.getJobLog.mockResolvedValue(mockLog);
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getJobLog')?.handler;
 
       await handler!({ project_id: 'test-project', job_id: 456, tail_lines: 50 });
@@ -399,7 +400,7 @@ describe('pipeline-tools', () => {
     it('returns a structured result for an empty log', async () => {
       mockClient.getJobLog.mockResolvedValue('');
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getJobLog')?.handler;
 
       const result = await handler!({ project_id: 'test-project', job_id: 456 });
@@ -412,7 +413,7 @@ describe('pipeline-tools', () => {
     it('accepts a numeric-string job_id', async () => {
       mockClient.getJobLog.mockResolvedValue('log');
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getJobLog')?.handler;
 
       await handler!({ project_id: 'test-project', job_id: '456' });
@@ -421,7 +422,7 @@ describe('pipeline-tools', () => {
     });
 
     it('returns a teaching error for a non-numeric job_id without calling the client', async () => {
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getJobLog')?.handler;
 
       const result = await handler!({ project_id: 'test-project', job_id: 'nope' });
@@ -433,7 +434,7 @@ describe('pipeline-tools', () => {
     it('handles non-existent job', async () => {
       mockClient.getJobLog.mockRejectedValue(new Error('404 Job not found'));
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getJobLog')?.handler;
 
       const result = await handler!({ project_id: 'test-project', job_id: 9999 });
@@ -444,7 +445,7 @@ describe('pipeline-tools', () => {
     it('handles log retrieval errors', async () => {
       mockClient.getJobLog.mockRejectedValue(new Error('Log file not available'));
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getJobLog')?.handler;
 
       const result = await handler!({ project_id: 'test-project', job_id: 456 });
@@ -456,7 +457,7 @@ describe('pipeline-tools', () => {
     });
 
     it('declares a non-negative minimum for tail_lines in the input schema', () => {
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getJobLog')?.tool;
 
       const inputProps = tool?.inputSchema?.properties as Record<string, { minimum?: number }>;
@@ -478,7 +479,7 @@ describe('pipeline-tools', () => {
 
       mockClient.retryPipeline.mockResolvedValue(mockRetryResult);
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'retryPipeline')?.handler;
 
       const result = await handler!({ project_id: 'test-project', pipeline_id: 123 });
@@ -497,7 +498,7 @@ describe('pipeline-tools', () => {
     it('handles numeric project_id', async () => {
       mockClient.retryPipeline.mockResolvedValue({ id: 123, status: 'pending' });
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'retryPipeline')?.handler;
 
       await handler!({ project_id: 999, pipeline_id: 123 });
@@ -508,7 +509,7 @@ describe('pipeline-tools', () => {
     it('handles non-existent pipeline', async () => {
       mockClient.retryPipeline.mockRejectedValue(new Error('404 Pipeline not found'));
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'retryPipeline')?.handler;
 
       const result = await handler!({ project_id: 'test-project', pipeline_id: 9999 });
@@ -519,7 +520,7 @@ describe('pipeline-tools', () => {
     it('handles permission errors', async () => {
       mockClient.retryPipeline.mockRejectedValue(new Error('403 Forbidden'));
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'retryPipeline')?.handler;
 
       const result = await handler!({ project_id: 'test-project', pipeline_id: 123 });
@@ -530,7 +531,7 @@ describe('pipeline-tools', () => {
     it('handles already running pipeline', async () => {
       mockClient.retryPipeline.mockRejectedValue(new Error('400 Pipeline is already running'));
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'retryPipeline')?.handler;
 
       const result = await handler!({ project_id: 'test-project', pipeline_id: 123 });
@@ -544,7 +545,7 @@ describe('pipeline-tools', () => {
     it('accepts a numeric-string pipeline_id', async () => {
       mockClient.retryPipeline.mockResolvedValue({ id: 123, status: 'pending' });
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'retryPipeline')?.handler;
 
       await handler!({ project_id: 'test-project', pipeline_id: '123' });
@@ -553,7 +554,7 @@ describe('pipeline-tools', () => {
     });
 
     it('returns a teaching error for a non-numeric pipeline_id without calling the client', async () => {
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'retryPipeline')?.handler;
 
       const result = await handler!({ project_id: 'test-project', pipeline_id: 'oops' });
@@ -577,7 +578,7 @@ describe('pipeline-tools', () => {
 
       mockClient.triggerPipeline.mockResolvedValue(mockTriggeredPipeline);
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'triggerPipeline')?.handler;
 
       const result = await handler!({ project_id: 'test-project', ref: 'main' });
@@ -606,7 +607,7 @@ describe('pipeline-tools', () => {
 
       mockClient.triggerPipeline.mockResolvedValue(mockTriggeredPipeline);
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'triggerPipeline')?.handler;
 
       const variables = [
@@ -625,7 +626,7 @@ describe('pipeline-tools', () => {
     it('handles numeric project_id', async () => {
       mockClient.triggerPipeline.mockResolvedValue({ id: 125, status: 'pending' });
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'triggerPipeline')?.handler;
 
       await handler!({ project_id: 888, ref: 'main' });
@@ -639,7 +640,7 @@ describe('pipeline-tools', () => {
     it('triggers pipeline on tag', async () => {
       mockClient.triggerPipeline.mockResolvedValue({ id: 126, status: 'pending' });
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'triggerPipeline')?.handler;
 
       await handler!({ project_id: 'test-project', ref: 'v1.0.0' });
@@ -653,7 +654,7 @@ describe('pipeline-tools', () => {
     it('handles non-existent branch/tag', async () => {
       mockClient.triggerPipeline.mockRejectedValue(new Error('404 Reference not found'));
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'triggerPipeline')?.handler;
 
       const result = await handler!({ project_id: 'test-project', ref: 'nonexistent' });
@@ -664,7 +665,7 @@ describe('pipeline-tools', () => {
     it('handles permission errors', async () => {
       mockClient.triggerPipeline.mockRejectedValue(new Error('403 Forbidden'));
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'triggerPipeline')?.handler;
 
       const result = await handler!({ project_id: 'test-project', ref: 'main' });
@@ -675,7 +676,7 @@ describe('pipeline-tools', () => {
     it('handles pipeline configuration errors', async () => {
       mockClient.triggerPipeline.mockRejectedValue(new Error('400 .gitlab-ci.yml not found'));
 
-      const tools = createPipelineTools(mockClient as unknown as GitLabClient);
+      const tools = createPipelineTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'triggerPipeline')?.handler;
 
       const result = await handler!({ project_id: 'test-project', ref: 'main' });
@@ -686,7 +687,7 @@ describe('pipeline-tools', () => {
 
   describe('unconfigured client', () => {
     it('returns error for all tools when client is null', async () => {
-      const tools = createPipelineTools(null);
+      const tools = createPipelineTools(unconfiguredClient);
 
       expect(tools).toHaveLength(5);
 
@@ -705,7 +706,7 @@ describe('pipeline-tools', () => {
     });
 
     it('returns specific error for list_pipeline_ids when unconfigured', async () => {
-      const tools = createPipelineTools(null);
+      const tools = createPipelineTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'listPipelineIds')?.handler;
 
       const result = await handler!({ project_id: 'test' });
@@ -722,7 +723,7 @@ describe('pipeline-tools', () => {
     });
 
     it('returns specific error for get_pipeline_full when unconfigured', async () => {
-      const tools = createPipelineTools(null);
+      const tools = createPipelineTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'getPipelineFull')?.handler;
 
       const result = await handler!({ project_id: 'test', pipeline_id: 123 });
@@ -739,7 +740,7 @@ describe('pipeline-tools', () => {
     });
 
     it('returns specific error for get_job_log when unconfigured', async () => {
-      const tools = createPipelineTools(null);
+      const tools = createPipelineTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'getJobLog')?.handler;
 
       const result = await handler!({ project_id: 'test', job_id: 456 });
@@ -756,7 +757,7 @@ describe('pipeline-tools', () => {
     });
 
     it('returns specific error for retry_pipeline when unconfigured', async () => {
-      const tools = createPipelineTools(null);
+      const tools = createPipelineTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'retryPipeline')?.handler;
 
       const result = await handler!({ project_id: 'test', pipeline_id: 123 });
@@ -773,7 +774,7 @@ describe('pipeline-tools', () => {
     });
 
     it('returns specific error for trigger_pipeline when unconfigured', async () => {
-      const tools = createPipelineTools(null);
+      const tools = createPipelineTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'triggerPipeline')?.handler;
 
       const result = await handler!({ project_id: 'test', ref: 'main' });

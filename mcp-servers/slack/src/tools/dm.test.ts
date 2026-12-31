@@ -3,6 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 import { RefreshLock } from '@speedwave/mcp-shared';
 import { handleListDirectMessages, handleOpenDirectMessage, createDmTools } from './dm-tools.js';
 import type { SlackClients } from '../client.js';
@@ -36,16 +37,6 @@ function presentClients(): SlackClients {
     user: {} as never,
     tokenState: { accessToken: 'xoxp-test' },
     lock: new RefreshLock(),
-    _tokensStatus: 'present',
-  };
-}
-
-function unconfiguredClients(): SlackClients {
-  return {
-    user: {} as never,
-    tokenState: { accessToken: '' },
-    lock: new RefreshLock(),
-    _tokensStatus: 'missing',
   };
 }
 
@@ -124,14 +115,14 @@ describe('dm-tools', () => {
 
   describe('createDmTools', () => {
     it('registers both tools with the right annotations', () => {
-      const tools = createDmTools(presentClients());
+      const tools = createDmTools(clientOf(presentClients()));
       expect(tools.map((t) => t.tool.name)).toEqual(['listDirectMessages', 'openDirectMessage']);
       expect(tools[0].tool.annotations?.readOnlyHint).toBe(true);
       expect(tools[1].tool.annotations?.readOnlyHint).not.toBe(true);
     });
 
     it('returns NOT_CONFIGURED for both tools when the worker has no token', async () => {
-      const tools = createDmTools(unconfiguredClients());
+      const tools = createDmTools(unconfiguredClient);
 
       for (const { handler } of tools) {
         const result = await handler({ users: ['U1'] });

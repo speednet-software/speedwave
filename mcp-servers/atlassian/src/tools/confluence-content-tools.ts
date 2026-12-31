@@ -11,10 +11,11 @@ import {
   META_KEYS,
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
-import { AtlassianClient } from '../client.js';
+import type { AtlassianClient } from '../client.js';
 import { createConfluenceContentClient } from '../domains/confluence-content.js';
-import { toStorageBodyInput, unconfiguredDefinitions, withValidation } from './validation.js';
+import { toStorageBodyInput, withDomain } from './validation.js';
 
 const addPageCommentTool: Tool = {
   name: 'addPageComment',
@@ -172,51 +173,45 @@ const listAttachmentsTool: Tool = {
 
 /**
  * Build the Confluence page-content tool definitions.
- * @param client - The Atlassian client (`null` when not configured).
+ * @param getClient - Returns the current Atlassian client.
  */
-export function createConfluenceContentTools(client: AtlassianClient | null): ToolDefinition[] {
-  const tools = [
-    addPageCommentTool,
-    getPageCommentsTool,
-    addPageLabelsTool,
-    getPageLabelsTool,
-    listAttachmentsTool,
-  ];
-  if (!client) return unconfiguredDefinitions(tools);
-  const content = createConfluenceContentClient(client);
+export function createConfluenceContentTools(
+  getClient: GetClient<AtlassianClient>
+): ToolDefinition[] {
+  const withContent = withDomain(getClient, createConfluenceContentClient);
 
   const definitions: ToolDefinition[] = [
     {
       tool: addPageCommentTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withContent(async (content, params) => {
         const p = params as { pageId: string; bodyStorage?: string; bodyText?: string };
         return jsonResult({ comment: await content.addComment(p.pageId, toStorageBodyInput(p)) });
       }),
     },
     {
       tool: getPageCommentsTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withContent(async (content, params) => {
         const { pageId, limit } = params as { pageId: string; limit?: number };
         return jsonResult({ comments: await content.getComments(pageId, { limit }) });
       }),
     },
     {
       tool: addPageLabelsTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withContent(async (content, params) => {
         const { pageId, labels } = params as { pageId: string; labels: string[] };
         return jsonResult({ labels: await content.addLabels(pageId, labels) });
       }),
     },
     {
       tool: getPageLabelsTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withContent(async (content, params) => {
         const { pageId, limit } = params as { pageId: string; limit?: number };
         return jsonResult({ labels: await content.getLabels(pageId, { limit }) });
       }),
     },
     {
       tool: listAttachmentsTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withContent(async (content, params) => {
         const { pageId, limit } = params as { pageId: string; limit?: number };
         return jsonResult({ attachments: await content.listAttachments(pageId, { limit }) });
       }),

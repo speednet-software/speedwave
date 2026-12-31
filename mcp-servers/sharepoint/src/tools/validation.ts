@@ -5,9 +5,14 @@
 import {
   withResultValidation,
   teachingToolResult,
+  clientIfConfigured,
+  notConfiguredMessage,
+  type GetClient,
   type ToolResult,
   type ToolsCallResult,
 } from '@speedwave/mcp-shared';
+
+import type { SharePointClient } from '../client.js';
 
 export type { ToolResult };
 
@@ -50,4 +55,21 @@ export function withValidation<T>(
   handler: (params: T) => ToolResult | Promise<ToolResult>
 ): (params: Record<string, unknown>) => Promise<ToolsCallResult> {
   return withResultValidation(handler, 0);
+}
+
+/**
+ * Wrap a handler that needs the SharePoint client.
+ * @param getClient - Returns the current SharePoint client
+ */
+export function withClient(getClient: GetClient<SharePointClient>) {
+  return <T>(handler: (c: SharePointClient, p: T) => Promise<ToolResult>) =>
+    async (params: T): Promise<ToolResult> => {
+      const client = await clientIfConfigured(getClient);
+      return client
+        ? handler(client, params)
+        : {
+            success: false,
+            error: { code: 'NOT_CONFIGURED', message: notConfiguredMessage('SharePoint') },
+          };
+    };
 }

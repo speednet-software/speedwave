@@ -8,6 +8,7 @@ import {
   ToolDefinition,
   jsonResult,
   READ_ONLY_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitHubClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -126,13 +127,13 @@ const getFileContentsTool: Tool = {
 
 /**
  * Builds the repository-content tool definitions for the GitHub worker.
- * @param client - GitHub client instance (null when the service is not configured)
+ * @param getClient - Returns the current GitHub client
  */
-export function createRepositoryTools(client: GitHubClient | null): ToolDefinition[] {
+export function createRepositoryTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [
     {
       tool: getTreeTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, ...options } = params as {
           owner: string;
           repo: string;
@@ -148,7 +149,7 @@ export function createRepositoryTools(client: GitHubClient | null): ToolDefiniti
     },
     {
       tool: getFileContentsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, path, ...options } = params as {
           owner: string;
           repo: string;

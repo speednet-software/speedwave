@@ -8,6 +8,7 @@ import {
   ToolDefinition,
   jsonResult,
   READ_ONLY_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitHubClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -42,13 +43,13 @@ const getCurrentUserTool: Tool = {
 
 /**
  * Builds the user tool definitions for the GitHub worker.
- * @param client - GitHub client instance (null when the service is not configured)
+ * @param getClient - Returns the current GitHub client
  */
-export function createUserTools(client: GitHubClient | null): ToolDefinition[] {
+export function createUserTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [
     {
       tool: getCurrentUserTool,
-      handler: withValidation(client, async (c) => {
+      handler: withValidation(getClient, async (c) => {
         const result = await c.getCurrentUser();
         return jsonResult(result);
       }),

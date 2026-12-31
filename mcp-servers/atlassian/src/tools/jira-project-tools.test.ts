@@ -3,6 +3,7 @@ import { META_KEYS, type ToolsCallResult } from '@speedwave/mcp-shared';
 import { createJiraProjectTools } from './jira-project-tools.js';
 import { declaredFields, schemaKeys } from './jira-test-helpers.js';
 import type { AtlassianClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 const client = {
   get: vi.fn(),
@@ -13,7 +14,7 @@ const client = {
   confluenceSpaceKeys: [] as string[],
 };
 
-const asClient = () => client as unknown as AtlassianClient;
+const asClient = () => clientOf(client);
 
 function handlerFor(name: string) {
   const def = createJiraProjectTools(asClient()).find((d) => d.tool.name === name);
@@ -83,7 +84,7 @@ describe('definitions', () => {
 
 describe('unconfigured', () => {
   it('lists all tools but every handler errors', async () => {
-    const defs = createJiraProjectTools(null);
+    const defs = createJiraProjectTools(unconfiguredClient);
     expect(defs).toHaveLength(4);
     for (const { handler } of defs) {
       expect((await handler({ project: 'PROJ' })).isError).toBe(true);
@@ -91,7 +92,9 @@ describe('unconfigured', () => {
   });
 
   it('rejects an undeclared parameter before reporting the missing configuration', async () => {
-    const result = await createJiraProjectTools(null)[1].handler({ projectIdOrKey: 'PROJ' });
+    const result = await createJiraProjectTools(unconfiguredClient)[1].handler({
+      projectIdOrKey: 'PROJ',
+    });
     expect(textOf(result)).toContain('getProject does not accept this parameter');
   });
 });
