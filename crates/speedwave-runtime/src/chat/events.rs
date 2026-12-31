@@ -98,7 +98,7 @@ pub struct TurnBuffer {
     pub chunks: Vec<StreamChunk>,
     /// Whether the turn outgrew the buffer.
     pub truncated: bool,
-    /// Text of the user's message; empty for a retry, a control command or attachments only, `None` for a self-started or truncated turn.
+    /// Text of the user's message.
     pub prompt: Option<String>,
     /// Attachments the message of that turn shows.
     pub attachments: Vec<AttachmentBlock>,
