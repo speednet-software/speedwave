@@ -129,6 +129,31 @@ impl GitForge {
     }
 }
 
+struct ServedConfigurations {
+    llm: LlmConfig,
+    responses: Vec<Configuration>,
+    anthropic: bool,
+}
+
+impl ServedConfigurations {
+    fn of(resolved: &ResolvedClaudeConfig) -> Self {
+        let pinned = resolved.pinned_configuration.as_deref();
+        let served = |id: &str| pinned.is_none_or(|pinned| pinned == id);
+        let mut llm = resolved.llm.clone();
+        llm.providers.retain(|entry| served(&entry.id));
+        Self {
+            anthropic: pinned.is_none() || llm.providers.iter().any(|e| e.kind.is_anthropic()),
+            llm,
+            responses: resolved
+                .responses_configurations
+                .iter()
+                .filter(|configuration| served(&configuration.id))
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
 pub(super) struct RenderedProxyConfig {
     pub(super) content: String,
     pub(super) ner_url: Option<String>,
@@ -152,14 +177,17 @@ pub(super) fn project_proxy_config_in(
         &resolved_config.git_repositories,
         &resolved_config.access,
     );
+    let served = ServedConfigurations::of(resolved_config);
     let config = render_proxy_config_in(
         data_dir,
         project,
-        &resolved_config.llm,
-        &resolved_config.responses_configurations,
+        &served.llm,
+        &served.responses,
         resolved_config.pii_ner_enabled,
         &git_forges,
-        resolved_config.llm_egress.as_ref(),
+        served
+            .anthropic
+            .then(|| AnthropicEndpoint::of(resolved_config.llm_egress.as_ref(), project)),
     )?;
     Ok(ProjectProxyConfig { git_forges, config })
 }
@@ -250,7 +278,7 @@ fn render_proxy_config_in(
     responses: &[Configuration],
     pii_ner_enabled: bool,
     git_forges: &[GitForge],
-    egress: Option<&LlmEgress>,
+    anthropic: Option<AnthropicEndpoint>,
 ) -> anyhow::Result<RenderedProxyConfig> {
     crate::validation::validate_project_name(project)?;
     let ner = super::pii_ner::ner_config_in(data_dir, pii_ner_enabled)?;
@@ -259,7 +287,7 @@ fn render_proxy_config_in(
         responses,
         ner.as_ref(),
         git_forges,
-        AnthropicEndpoint::of(egress, project),
+        anthropic,
         crate::harness::claude_code(),
         &crate::harness::registered_descriptions(),
     );
@@ -274,7 +302,7 @@ fn render_proxy_config_full(
     responses: &[Configuration],
     ner: Option<&super::pii_ner::NerRenderConfig>,
     git_forges: &[GitForge],
-    anthropic: AnthropicEndpoint,
+    anthropic: Option<AnthropicEndpoint>,
     harness: &crate::harness::HarnessPlugin,
     harnesses: &[HarnessDescription],
 ) -> String {
@@ -299,14 +327,14 @@ fn render_proxy_config_full(
 
 fn harness_routes(
     llm: &LlmConfig,
-    anthropic: AnthropicEndpoint,
+    anthropic: Option<AnthropicEndpoint>,
     harness: &crate::harness::HarnessPlugin,
 ) -> Vec<RenderRoute> {
     let mut routes = Vec::new();
 
     let anthropic_kind = super::llm::anthropic_route_kind(llm).wire_str();
 
-    if harness.grants_subscription_route() {
+    if let Some(anthropic) = anthropic.filter(|_| harness.grants_subscription_route()) {
         routes.push(RenderRoute {
             prefix: "anthropic".into(),
             base_url: anthropic.base_url,
@@ -477,13 +505,17 @@ mod tests {
         collect_proxy_digest(content, &store, project)
     }
 
+    fn native_endpoint() -> Option<AnthropicEndpoint> {
+        Some(AnthropicEndpoint::of(None, "proj"))
+    }
+
     fn render_full_mix(forges: &[GitForge], endpoint: AnthropicEndpoint) -> String {
         render_proxy_config_full(
             &full_provider_mix(),
             &[],
             None,
             forges,
-            endpoint,
+            Some(endpoint),
             crate::harness::claude_code(),
             &crate::harness::registered_descriptions(),
         )
@@ -495,10 +527,62 @@ mod tests {
             &[],
             None,
             &[],
-            AnthropicEndpoint::of(None, "proj"),
+            native_endpoint(),
             crate::harness::claude_code(),
             &crate::harness::registered_descriptions(),
         )
+    }
+
+    fn prefixes_under_a_pin_of(pinned: Option<&str>) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut llm = full_provider_mix();
+        llm.active = pinned.map(active_of).or(llm.active);
+        let resolved = ResolvedClaudeConfig {
+            llm,
+            pinned_configuration: pinned.map(str::to_string),
+            ..Default::default()
+        };
+
+        let rendered = project_proxy_config_in(
+            dir.path(),
+            "proj",
+            &resolved,
+            &ResolvedIntegrationsConfig::default(),
+        )
+        .unwrap();
+
+        routes_of(&rendered.config.content)
+            .iter()
+            .map(|route| route["prefix"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_pinned_configuration_is_the_only_one_with_a_route() {
+        assert_eq!(
+            prefixes_under_a_pin_of(None),
+            ["anthropic", "local", "openrouter"]
+        );
+        for pinned in ["anthropic", "openrouter", "local"] {
+            assert_eq!(prefixes_under_a_pin_of(Some(pinned)), [pinned]);
+        }
+        assert!(prefixes_under_a_pin_of(Some("gone")).is_empty());
+    }
+
+    #[test]
+    fn a_pinned_configuration_leaves_the_responses_routes_of_the_others_out() {
+        let served_under = |pinned: &str| {
+            let resolved = ResolvedClaudeConfig {
+                responses_configurations: openai_configurations(),
+                pinned_configuration: Some(pinned.to_string()),
+                ..Default::default()
+            };
+            ServedConfigurations::of(&resolved).responses
+        };
+        let first = openai_configurations().remove(0);
+
+        assert!(served_under("anthropic").is_empty());
+        assert_eq!(served_under(&first.id), [first]);
     }
 
     #[test]
@@ -513,7 +597,7 @@ mod tests {
             &[],
             None,
             &[],
-            AnthropicEndpoint::of(None, "proj"),
+            native_endpoint(),
             &impostor,
             &[],
         );
@@ -541,7 +625,7 @@ mod tests {
             &[],
             None,
             &[],
-            AnthropicEndpoint::of(None, "proj"),
+            native_endpoint(),
             &silent,
             &[],
         );
@@ -592,7 +676,7 @@ mod tests {
             configurations,
             None,
             &[],
-            AnthropicEndpoint::of(None, "proj"),
+            native_endpoint(),
             crate::harness::claude_code(),
             harnesses,
         )
@@ -707,7 +791,7 @@ mod tests {
             &openai_configurations(),
             None,
             &[],
-            AnthropicEndpoint::of(None, "proj"),
+            native_endpoint(),
             crate::harness::claude_code(),
             &[codex_description(true)],
         );
@@ -810,7 +894,7 @@ mod tests {
     }
 
     fn rendered_content(dir: &Path, llm: &LlmConfig, forges: &[GitForge]) -> String {
-        render_proxy_config_in(dir, "proj", llm, &[], false, forges, None)
+        render_proxy_config_in(dir, "proj", llm, &[], false, forges, native_endpoint())
             .unwrap()
             .content
     }
@@ -855,7 +939,7 @@ mod tests {
             &[],
             false,
             &[],
-            None,
+            native_endpoint(),
         );
         assert!(result.is_err());
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
@@ -871,7 +955,7 @@ mod tests {
             &[],
             true,
             &[],
-            None,
+            native_endpoint(),
         );
         assert!(result.is_err());
     }
@@ -889,7 +973,8 @@ mod tests {
         );
         lock::write(&dir.path().join(crate::consts::PII_NER_LOCK_FILE), &lock).unwrap();
         let rendered =
-            render_proxy_config_in(dir.path(), "proj", &cfg, &[], true, &[], None).unwrap();
+            render_proxy_config_in(dir.path(), "proj", &cfg, &[], true, &[], native_endpoint())
+                .unwrap();
         let doc: serde_json::Value = serde_json::from_str(&rendered.content).unwrap();
         assert_eq!(doc["ner"]["token"], "ner-tok");
         assert_eq!(doc["ner"]["min_confidence"], 0.6);
@@ -919,7 +1004,7 @@ mod tests {
             &[],
             true,
             &[],
-            None,
+            native_endpoint(),
         )
         .unwrap();
         let doc: serde_json::Value = serde_json::from_str(&rendered.content).unwrap();
@@ -940,7 +1025,8 @@ mod tests {
         lock::write(&dir.path().join(crate::consts::PII_NER_LOCK_FILE), &lock).unwrap();
 
         let rendered =
-            render_proxy_config_in(dir.path(), "proj", &cfg, &[], false, &[], None).unwrap();
+            render_proxy_config_in(dir.path(), "proj", &cfg, &[], false, &[], native_endpoint())
+                .unwrap();
         assert!(!rendered.content.contains(r#""ner":"#));
         assert_eq!(
             rendered.ner_url, None,
@@ -957,7 +1043,7 @@ mod tests {
             &[],
             Some(&ner),
             &[],
-            AnthropicEndpoint::of(None, "proj"),
+            native_endpoint(),
             crate::harness::claude_code(),
             &crate::harness::registered_descriptions(),
         );

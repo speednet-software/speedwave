@@ -1679,6 +1679,7 @@ pub struct ResolvedClaudeConfig {
     pub access: speedwave_access_policy::AccessPolicy,
     pub(crate) llm_egress: Option<crate::llm_egress::LlmEgress>,
     pub(crate) responses_configurations: Vec<speedwave_llm_config::Configuration>,
+    pub(crate) pinned_configuration: Option<String>,
 }
 
 impl Default for ResolvedClaudeConfig {
@@ -1694,6 +1695,7 @@ impl Default for ResolvedClaudeConfig {
             access: speedwave_access_policy::AccessPolicy::default(),
             llm_egress: None,
             responses_configurations: Vec::new(),
+            pinned_configuration: None,
         }
     }
 }
@@ -1732,6 +1734,10 @@ pub(crate) fn resolve_layers(
         pii_policies_locked: layers.project.pii_policies_locked(),
         settings: &layers.project.settings,
         repo_model: layers.repo_model.clone(),
+        pinned_configuration: layers
+            .project
+            .pinned_default()
+            .and_then(|pin| pin.configuration().map(str::to_string)),
         limits: &layers.limits,
         policy_file: &policy_file,
     })
@@ -1770,6 +1776,7 @@ struct ResolveInputs<'a> {
     read_only_locked: bool,
     pii_policies_locked: bool,
     repo_model: Option<String>,
+    pinned_configuration: Option<String>,
     limits: &'a Limits,
     policy_file: &'a str,
 }
@@ -1787,6 +1794,7 @@ fn resolve_from(
         read_only_locked,
         pii_policies_locked,
         repo_model,
+        pinned_configuration,
         limits,
         policy_file,
     } = inputs;
@@ -1909,6 +1917,7 @@ fn resolve_from(
         access,
         llm_egress: limits.llm_egress.clone(),
         responses_configurations,
+        pinned_configuration,
     };
     Ok((claude, integrations))
 }
@@ -2073,6 +2082,7 @@ mod tests {
             read_only_locked: false,
             pii_policies_locked: false,
             repo_model: None,
+            pinned_configuration: None,
             limits,
             policy_file: "managed-config.json",
         }
