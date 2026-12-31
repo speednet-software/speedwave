@@ -12,6 +12,7 @@ use speedwave_runtime::api::harness_session::{
     SessionEvents, SessionInfo, SessionLog, SessionRequest, StreamEvent, WireContentBlock,
     MODEL_SETTLE_WAIT,
 };
+use speedwave_runtime::api::llm_selection::LaunchSelection;
 use speedwave_runtime::api::{config, consts, harness, runtime};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -91,6 +92,7 @@ pub struct ChatSession {
     first_turn_gate: FirstTurnGate,
     title_state: Arc<crate::session_title::TitleState>,
     recorder: Option<Recorder>,
+    pinned: Option<LaunchSelection>,
 }
 
 impl ChatSession {
@@ -112,7 +114,16 @@ impl ChatSession {
             first_turn_gate: FirstTurnGate::open(),
             title_state,
             recorder: None,
+            pinned: None,
         }
+    }
+
+    pub(crate) fn pin_selection(&mut self, selection: Option<LaunchSelection>) {
+        self.pinned = selection;
+    }
+
+    pub(crate) fn pinned_selection(&self) -> Option<&LaunchSelection> {
+        self.pinned.as_ref()
     }
 
     pub(crate) fn sharing_instance(mut self, slot: InstanceSlot) -> Self {
@@ -184,7 +195,7 @@ impl ChatSession {
         let request = SessionRequest {
             project: self.project_name.clone(),
             model_override: model_override.map(str::to_string),
-            selection: None,
+            selection: self.pinned.clone(),
             resume: resume_session_id.map(|id| Resume {
                 session_id: id.to_string(),
                 at_message: resume_at_uuid.map(str::to_string),

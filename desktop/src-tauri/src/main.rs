@@ -38,6 +38,7 @@ mod installer_hooks;
 mod integrations_cmd;
 mod keep_awake;
 mod llm_cmd;
+mod llm_configurations_cmd;
 mod logging_cmd;
 mod mic_permission_cmd;
 mod mirror_relay;
@@ -948,6 +949,18 @@ fn main() {
             containers_cmd::list_pii_rules,
             containers_cmd::update_security_policy,
             llm_cmd::discover_llm_models,
+            llm_configurations_cmd::list_llm_configurations,
+            llm_configurations_cmd::list_llm_kinds,
+            llm_configurations_cmd::add_llm_configuration,
+            llm_configurations_cmd::update_llm_configuration,
+            llm_configurations_cmd::remove_llm_configuration,
+            llm_configurations_cmd::test_llm_configuration,
+            llm_configurations_cmd::get_llm_sign_in_command,
+            llm_configurations_cmd::sign_out_of_llm_configuration,
+            llm_configurations_cmd::get_default_llm_pair,
+            llm_configurations_cmd::set_default_llm_pair,
+            llm_configurations_cmd::list_llm_pairs,
+            llm_configurations_cmd::get_chat_pair,
             llm_cmd::get_llm_usage,
             llm_cmd::get_usage_for_response,
             llm_cmd::get_conversation_cost,

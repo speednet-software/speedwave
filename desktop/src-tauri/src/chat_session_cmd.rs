@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use crate::chat::{self, ChatSession};
 use crate::chat_registry::clear_chat_sessions;
 use crate::chat_registry::{self, SharedChatSessions};
+use crate::llm_configurations_cmd::ChatSelection;
 use crate::reconcile::SharedIdeBridge;
 use crate::session_info::SessionInfoState;
 use crate::session_usage::{self, ContextUsage, PlanUsage};
@@ -21,6 +22,7 @@ pub(crate) async fn start_chat(
     project: String,
     tab_id: String,
     model: Option<String>,
+    selection: Option<ChatSelection>,
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<(), String> {
@@ -35,6 +37,7 @@ pub(crate) async fn start_chat(
             &tab_id,
             None,
             model.as_deref(),
+            selection.as_ref(),
             registry,
             app_handle,
         )
@@ -48,6 +51,7 @@ pub(crate) async fn resume_conversation(
     session_id: String,
     tab_id: String,
     model: Option<String>,
+    selection: Option<ChatSelection>,
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<(), String> {
@@ -63,6 +67,7 @@ pub(crate) async fn resume_conversation(
             &tab_id,
             Some(&session_id),
             model.as_deref(),
+            selection.as_ref(),
             registry,
             app_handle,
         )
@@ -75,6 +80,7 @@ fn start_session_inner(
     tab_id: &str,
     resume_session_id: Option<&str>,
     model_override: Option<&str>,
+    selection: Option<&ChatSelection>,
     registry: SharedChatSessions,
     app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
@@ -88,6 +94,11 @@ fn start_session_inner(
 
     registry
         .check_transcript_free(tab_id, resume_session_id)
+        .map_err(kept_session_error)?;
+
+    let launch = selection
+        .map(|selection| selection.resolve(project))
+        .transpose()
         .map_err(kept_session_error)?;
 
     session_refresh::refresh_before_session(&app_handle, project);
@@ -135,6 +146,7 @@ fn start_session_inner(
     log::info!("starting new session");
     let allow_log_truncate = !registry.other_entry_for_project(project, tab_id);
     start_then_await_first_turn(&entry.session, |session| {
+        session.pin_selection(launch);
         session
             .start(
                 app_handle,

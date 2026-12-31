@@ -53,6 +53,18 @@ export type CommandName =
   | 'list_pii_rules'
   | 'update_security_policy'
   | 'discover_llm_models'
+  | 'list_llm_configurations'
+  | 'list_llm_kinds'
+  | 'add_llm_configuration'
+  | 'update_llm_configuration'
+  | 'remove_llm_configuration'
+  | 'test_llm_configuration'
+  | 'get_llm_sign_in_command'
+  | 'sign_out_of_llm_configuration'
+  | 'get_default_llm_pair'
+  | 'set_default_llm_pair'
+  | 'list_llm_pairs'
+  | 'get_chat_pair'
   | 'get_llm_usage'
   | 'get_usage_for_response'
   | 'get_conversation_cost'
@@ -454,6 +466,81 @@ export function discoverLlmModels<T = unknown>(
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('discover_llm_models', ...rest);
+}
+
+export function listLlmConfigurations<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('list_llm_configurations', ...rest);
+}
+
+export function listLlmKinds<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('list_llm_kinds', ...rest);
+}
+
+export function addLlmConfiguration<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('add_llm_configuration', ...rest);
+}
+
+export function updateLlmConfiguration<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('update_llm_configuration', ...rest);
+}
+
+export function removeLlmConfiguration<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('remove_llm_configuration', ...rest);
+}
+
+export function testLlmConfiguration<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('test_llm_configuration', ...rest);
+}
+
+export function getLlmSignInCommand<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('get_llm_sign_in_command', ...rest);
+}
+
+export function signOutOfLlmConfiguration<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('sign_out_of_llm_configuration', ...rest);
+}
+
+export function getDefaultLlmPair<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('get_default_llm_pair', ...rest);
+}
+
+export function setDefaultLlmPair<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('set_default_llm_pair', ...rest);
+}
+
+export function listLlmPairs<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('list_llm_pairs', ...rest);
+}
+
+export function getChatPair<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('get_chat_pair', ...rest);
 }
 
 export function getLlmUsage<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {

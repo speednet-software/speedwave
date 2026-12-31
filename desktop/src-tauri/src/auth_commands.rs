@@ -303,7 +303,11 @@ pub(crate) fn build_auth_command_for_platform(
     }
 }
 
-fn build_auth_command(project: &str, home: &std::path::Path, data_dir: &std::path::Path) -> String {
+pub(crate) fn build_auth_command(
+    project: &str,
+    home: &std::path::Path,
+    data_dir: &std::path::Path,
+) -> String {
     build_auth_command_for_platform(project, home, data_dir, cfg!(target_os = "windows"))
 }
 
