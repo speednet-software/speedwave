@@ -346,6 +346,42 @@ describe('LlmConfigurationsComponent', () => {
     });
   });
 
+  it('tests a typed OpenAI key from the add form before it is saved', async () => {
+    backend.kinds[1] = kind({ kind: 'openai_api_key', name: 'OpenAI API key' });
+    await render();
+    await click('llm-add-configuration');
+    await click('llm-add-openai_api_key');
+
+    expect(q<HTMLButtonElement>('llm-config-test').disabled).toBe(true);
+    await type('llm-config-api-key', 'sk-SENTINEL-OPENAI');
+    await click('llm-config-test');
+
+    expect(called('discover_llm_models')).toEqual([
+      { args: { provider: 'openai', baseUrl: '', project: 'proj', apiKey: 'sk-SENTINEL-OPENAI' } },
+    ]);
+    expect(q('llm-config-test-ok').textContent).toContain('Connection OK');
+    expect(called('add_llm_configuration').length).toBe(0);
+    expect(el.textContent).not.toContain('SENTINEL-OPENAI');
+  });
+
+  it('shows why the test of a typed OpenAI key failed and still lets the key be saved', async () => {
+    backend.kinds[1] = kind({ kind: 'openai_api_key', name: 'OpenAI API key' });
+    backend.fail['discover_llm_models'] = 'Authentication failed. Check the API key.';
+    await render();
+    await click('llm-add-configuration');
+    await click('llm-add-openai_api_key');
+    await type('llm-config-api-key', 'sk-wrong');
+
+    await click('llm-config-test');
+    expect(q('llm-config-test-error').textContent).toContain('Authentication failed');
+    await click('llm-config-save');
+
+    expect(called('add_llm_configuration')[0]).toEqual({
+      project: 'proj',
+      configuration: { kind: 'openai_api_key', api_key: 'sk-wrong' },
+    });
+  });
+
   it('replaces a key through an update that clears nothing', async () => {
     await render();
     await click('llm-action-replace-key', q('llm-config-openrouter'));

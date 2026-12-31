@@ -34,6 +34,12 @@ const PRIMARY_CLASS =
 const SECONDARY_CLASS =
   'mono rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-3 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-3)] disabled:cursor-not-allowed disabled:opacity-40';
 
+const PROBED_PROVIDER: Partial<Record<ConfigurationKind, string>> = {
+  local: 'local',
+  open_router: 'openrouter',
+  openai_api_key: 'openai',
+};
+
 /** Form of one LLM configuration. */
 @Component({
   selector: 'app-llm-configuration-form',
@@ -201,9 +207,7 @@ export class LlmConfigurationFormComponent {
   protected readonly saveError = signal('');
   private touched = false;
 
-  protected readonly testable = computed(
-    () => this.kind() === 'local' || this.kind() === 'open_router'
-  );
+  protected readonly testable = computed(() => this.probedProvider() !== null);
   protected readonly keyLabel = computed(() =>
     this.kind() === 'local' ? 'api_key (optional)' : 'api_key'
   );
@@ -213,9 +217,12 @@ export class LlmConfigurationFormComponent {
   protected readonly chosenModel = computed(
     () => this.model() || this.configuration()?.model || this.models()?.[0]?.id || ''
   );
-  protected readonly canTest = computed(
-    () => this.kind() !== 'local' || this.effectiveUrl() !== ''
-  );
+  protected readonly canTest = computed(() => {
+    let ready = true;
+    if (this.kind() === 'local') ready = this.effectiveUrl() !== '';
+    else if (this.kind() === 'openai_api_key') ready = this.apiKey().trim() !== '';
+    return ready;
+  });
   protected readonly canSave = computed(() => {
     const key = this.apiKey().trim() !== '';
     const hasKey = this.configuration()?.has_api_key ?? false;
@@ -243,7 +250,7 @@ export class LlmConfigurationFormComponent {
     this.testing.set(true);
     this.testError.set('');
     try {
-      const provider = this.kind() === 'local' ? 'local' : 'openrouter';
+      const provider = this.probedProvider();
       const args: Record<string, unknown> = {
         provider,
         baseUrl: provider === 'local' ? this.effectiveUrl() : '',
@@ -270,10 +277,10 @@ export class LlmConfigurationFormComponent {
     this.saving.set(true);
     this.saveError.set('');
     try {
-      if (this.testable() && this.mustTestBeforeSaving() && this.models() === null) {
+      if (this.mustTestBeforeSaving() && this.models() === null) {
         await this.runTest();
       }
-      if (this.testable() && this.mustTestBeforeSaving() && this.models() === null) {
+      if (this.mustTestBeforeSaving() && this.models() === null) {
         this.saveError.set('Fix the connection to save.');
       } else {
         this.saved.emit(await this.persist());
@@ -354,7 +361,11 @@ export class LlmConfigurationFormComponent {
       this.touched ||
       !existing ||
       (this.kind() === 'local' && this.effectiveUrl() !== (existing.base_url ?? ''));
-    return changed;
+    return changed && (this.kind() === 'local' || this.kind() === 'open_router');
+  }
+
+  private probedProvider(): string | null {
+    return PROBED_PROVIDER[this.kind()] ?? null;
   }
 
   private invalidateTest(): void {
