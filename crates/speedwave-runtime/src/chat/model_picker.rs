@@ -21,7 +21,7 @@ pub struct PickerRow {
     pub wire_id: String,
     /// Whether Claude Code picks this model by default.
     pub is_default: bool,
-    /// Name to show when the catalog has none.
+    /// Fallback display name.
     pub display_name: Option<String>,
     /// Description Claude Code lists for the model.
     pub description: Option<String>,

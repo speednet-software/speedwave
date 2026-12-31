@@ -128,7 +128,7 @@ pub mod api {
             TitleChangedEvent, TurnBuffer, TurnOrigin, TurnUsage, WireContentBlock, WorkflowAgent,
             WorkflowPhase,
         };
-        /// Transcript types of `chat`, apart from `stream::state_tree::MessageBlock`.
+        /// Transcript types of `chat`.
         pub mod history {
             pub use crate::chat::{
                 ConversationMessage, ConversationSummary, ConversationTranscript, MessageBlock,

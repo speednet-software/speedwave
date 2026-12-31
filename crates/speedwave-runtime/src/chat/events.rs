@@ -30,7 +30,7 @@ pub enum SessionEvent {
 /// One event of a chat session, in publication order.
 #[derive(Debug, Clone)]
 pub enum ChatEvent {
-    /// A fragment of a turn, already detokenized and sanitized.
+    /// A fragment of a turn.
     Chunk {
         /// Tab the fragment belongs to.
         tab_id: String,
@@ -52,30 +52,30 @@ pub enum ChatEvent {
         /// What happened.
         kind: SessionEvent,
     },
-    /// The list of open cards changed; carries the whole list.
+    /// The list of open cards changed.
     CardsChanged(OpenCards),
 }
 
 /// What a chat session needs from the process that hosts it.
 pub trait ChatHost: Send + Sync {
-    /// Prepares the machine before a session starts; an error keeps the running session.
+    /// Prepares the machine before a session starts.
     fn prepare_start(&self, project: &str) -> Result<(), String>;
-    /// Keeps the machine awake until the returned guard is dropped.
+    /// Keeps the machine awake.
     fn hold_awake(&self, reason: &'static str) -> Box<dyn Send>;
     /// Returns the arguments Claude Code is spawned with.
     fn spawn_args(&self, _tab_id: &str, args: Vec<String>) -> Vec<String> {
         args
     }
-    /// Called once Claude Code has been spawned.
+    /// Called after Claude Code is spawned.
     fn spawn_started(&self, _tab_id: &str, _awaits_initialize: bool) {}
 }
 
 /// The fragments of the running turn of a tab.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct TurnBuffer {
-    /// Fragments from the start of the turn; empty between turns and once `truncated`.
+    /// Fragments of the running turn.
     pub chunks: Vec<StreamChunk>,
-    /// The turn outgrew the buffer, so `chunks` is empty until the turn ends.
+    /// Whether the turn outgrew the buffer.
     pub truncated: bool,
 }
 
@@ -90,7 +90,7 @@ pub struct TabSnapshot {
     pub session_id: Option<String>,
     /// Whether a session runs in the tab.
     pub running: bool,
-    /// Transcript size in bytes when the running turn started; `None` between turns.
+    /// Transcript size when the running turn started.
     pub history_until: Option<u64>,
     /// Session info of the tab.
     pub session_info: SessionInfoState,
@@ -98,7 +98,7 @@ pub struct TabSnapshot {
     pub turn: TurnBuffer,
 }
 
-/// The state of the chat service at the moment of a subscription.
+/// The state of the chat service.
 #[derive(Debug, Clone, Serialize)]
 pub struct ChatSnapshot {
     /// Open cards.

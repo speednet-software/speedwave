@@ -5483,6 +5483,31 @@ mod tests {
     }
 
     #[test]
+    fn a_start_resets_the_turn_first_and_announces_the_session_before_the_reader_runs() {
+        let source = include_str!("session.rs");
+        let from = source
+            .find("    pub(crate) fn start_with_retry(")
+            .expect("start_with_retry");
+        let to = from
+            + source[from..]
+                .find("    pub(crate) fn send_message(")
+                .expect("the next method");
+        let body: String = source[from..to].split_whitespace().collect();
+
+        assert!(
+            body.contains("->anyhow::Result<()>{ctx.reset_turn(&self.tab_id);"),
+            "the turn state is reset before anything stops or spawns"
+        );
+        let announced = body
+            .find("ctx.session_started(&self.tab_id,resume_session_id);")
+            .expect("the session is announced");
+        let reader = body
+            .find("std::thread::spawn(move||{letmutparser=StreamParser::new();")
+            .expect("the stdout reader");
+        assert!(announced < reader);
+    }
+
+    #[test]
     fn reap_instance_is_noop_without_an_id() {
         let mut s = ChatSession::new(
             "test-project",

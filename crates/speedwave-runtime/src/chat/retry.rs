@@ -5,7 +5,7 @@ use crate::chat::events::ChatContext;
 use crate::chat::history::validate_session_id;
 use crate::chat::session::validate_retry_uuid;
 
-/// Errors of `retry_last_turn`, serialised as a tagged enum.
+/// Errors of `retry_last_turn`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(tag = "kind", content = "message")]
 pub enum RetryError {

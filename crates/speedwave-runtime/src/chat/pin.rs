@@ -1,7 +1,7 @@
 use crate::claude_settings;
 use crate::settings::{self, ProjectSettings};
 
-/// Moves a legacy effort pin of the project to its current place, once.
+/// Moves a legacy effort pin to its current place.
 pub fn ensure_effort_pin_migrated(project_name: &str) -> Result<(), String> {
     let data_dir = crate::consts::data_dir();
     let mut ran = false;

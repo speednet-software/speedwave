@@ -38,7 +38,7 @@ pub struct ChatService {
 }
 
 impl ChatService {
-    /// Creates the service; `queue` holds the messages queued behind running turns.
+    /// Creates the service.
     pub fn new(
         data_dir: PathBuf,
         host: Arc<dyn ChatHost>,
@@ -50,12 +50,12 @@ impl ChatService {
         })
     }
 
-    /// Subscribes to the events published from now on, with the state they continue from.
+    /// Subscribes to the events.
     pub fn subscribe(&self) -> ChatSubscription {
         self.ctx.subscribe(|| self.registry.tab_identities())
     }
 
-    /// Adds a card to the open cards; a card already open in that project stays as it is.
+    /// Adds a card to the open cards.
     pub fn open_card(&self, tab_id: &str, project: &str) -> Result<(), String> {
         self.ctx.edit_cards(|open| open_card(open, tab_id, project))
     }
@@ -65,7 +65,7 @@ impl ChatService {
         self.ctx.edit_cards(|open| set_active_card(open, tab_id))
     }
 
-    /// Starts a session in a tab, resuming a conversation when `resume_session_id` is given.
+    /// Starts a session in a tab.
     pub fn start(
         &self,
         project: &str,
@@ -153,7 +153,7 @@ impl ChatService {
         operations::session_info_state_inner(&self.registry, project)
     }
 
-    /// Returns the session info once Claude Code has reported it.
+    /// Returns the session info of a project when it is ready.
     pub fn ready_session_info(&self, project: &str) -> Option<SessionInfo> {
         crate::chat::model_picker::session_info_for(&self.registry, project)
     }
@@ -217,7 +217,7 @@ impl ChatService {
         )
     }
 
-    /// Queues a message behind the running turn; returns the message it displaced.
+    /// Queues a message behind the running turn.
     pub fn queue_message(
         &self,
         session_id: &str,
@@ -239,7 +239,7 @@ impl ChatService {
             .queue(session_id, QueuedMessage { text, queued_at }))
     }
 
-    /// Drops the message queued for a session; returns whether there was one.
+    /// Drops the message queued for a session.
     pub fn cancel_queued_message(&self, session_id: &str) -> Result<bool, String> {
         if session_id.is_empty() {
             return Err("session_id required".to_string());
@@ -259,7 +259,7 @@ impl ChatService {
         Ok(summaries)
     }
 
-    /// Reads a conversation, detokenized for display, up to `until_offset` when given.
+    /// Reads a conversation.
     pub fn conversation(
         &self,
         project: &str,
