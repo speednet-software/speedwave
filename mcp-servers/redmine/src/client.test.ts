@@ -4392,7 +4392,7 @@ describe('createRedmineClient', () => {
 
   it('builds the client from config.json with its mappings', () => {
     const client = createRedmineClient({
-      api_key: 'valid-api-key-123',
+      api_key: 'valid-api-key',
       'config.json': JSON.stringify({
         host_url: 'https://redmine.example.com',
         project_id: 'test-project',
@@ -4405,14 +4405,14 @@ describe('createRedmineClient', () => {
     expect(mockedAxios.create).toHaveBeenCalledWith(
       expect.objectContaining({
         baseURL: 'https://redmine.example.com',
-        headers: expect.objectContaining({ 'X-Redmine-API-Key': 'valid-api-key-123' }),
+        headers: expect.objectContaining({ 'X-Redmine-API-Key': 'valid-api-key' }),
       })
     );
   });
 
   it('has empty mappings when config.json holds none', () => {
     const client = createRedmineClient({
-      api_key: 'valid-api-key-123',
+      api_key: 'valid-api-key',
       'config.json': JSON.stringify({ host_url: 'https://redmine.example.com' }),
     });
 
@@ -4473,7 +4473,7 @@ describe('createRedmineClient', () => {
   describe('lazy project_name fetch', () => {
     it('should fetch project_name when project_id is set but project_name is absent', async () => {
       const credentials = {
-        api_key: 'valid-api-key-123',
+        api_key: 'valid-api-key',
         'config.json': JSON.stringify({
           host_url: 'https://redmine.example.com',
           project_id: 'my-project',
@@ -4492,7 +4492,7 @@ describe('createRedmineClient', () => {
 
     it('should use existing project_name when both project_id and project_name are present', async () => {
       const credentials = {
-        api_key: 'valid-api-key-123',
+        api_key: 'valid-api-key',
         'config.json': JSON.stringify({
           host_url: 'https://redmine.example.com',
           project_id: 'my-project',
@@ -4508,7 +4508,7 @@ describe('createRedmineClient', () => {
 
     it('should handle network error from showProject gracefully', async () => {
       const credentials = {
-        api_key: 'valid-api-key-123',
+        api_key: 'valid-api-key',
         'config.json': JSON.stringify({
           host_url: 'https://redmine.example.com',
           project_id: 'my-project',
@@ -4527,7 +4527,7 @@ describe('createRedmineClient', () => {
 
     it('keeps the error message of a failed project lookup out of the log', async () => {
       const credentials = {
-        api_key: 'valid-api-key-123',
+        api_key: 'valid-api-key',
         'config.json': JSON.stringify({
           host_url: 'https://redmine.example.com',
           project_id: 'my-project',
@@ -4545,7 +4545,7 @@ describe('createRedmineClient', () => {
 
     it('should handle 404 from showProject gracefully', async () => {
       const credentials = {
-        api_key: 'valid-api-key-123',
+        api_key: 'valid-api-key',
         'config.json': JSON.stringify({
           host_url: 'https://redmine.example.com',
           project_id: 'nonexistent-project',
@@ -4571,7 +4571,7 @@ describe('createRedmineClient', () => {
 
     it('should handle non-Error thrown by showProject gracefully, without logging it', async () => {
       const credentials = {
-        api_key: 'valid-api-key-123',
+        api_key: 'valid-api-key',
         'config.json': JSON.stringify({
           host_url: 'https://redmine.example.com',
           project_id: 'my-project',
@@ -4590,7 +4590,7 @@ describe('createRedmineClient', () => {
 
     it('should not fetch when project_id is absent and project_name is absent', async () => {
       const credentials = {
-        api_key: 'valid-api-key-123',
+        api_key: 'valid-api-key',
         'config.json': JSON.stringify({
           host_url: 'https://redmine.example.com',
         }),
@@ -4604,7 +4604,7 @@ describe('createRedmineClient', () => {
 
     it('should not fetch when project_id is empty string', async () => {
       const credentials = {
-        api_key: 'valid-api-key-123',
+        api_key: 'valid-api-key',
         'config.json': JSON.stringify({
           host_url: 'https://redmine.example.com',
           project_id: '',
@@ -4618,7 +4618,7 @@ describe('createRedmineClient', () => {
 
     it('should not fetch when project_id is null', async () => {
       const credentials = {
-        api_key: 'valid-api-key-123',
+        api_key: 'valid-api-key',
         'config.json': JSON.stringify({
           host_url: 'https://redmine.example.com',
           project_id: null,
@@ -4632,7 +4632,7 @@ describe('createRedmineClient', () => {
 
     it('should fetch when project_id is "0" (valid slug, falsy in JS)', async () => {
       const credentials = {
-        api_key: 'valid-api-key-123',
+        api_key: 'valid-api-key',
         'config.json': JSON.stringify({
           host_url: 'https://redmine.example.com',
           project_id: '0',
@@ -4651,7 +4651,7 @@ describe('createRedmineClient', () => {
 
     it('should encode a project_id with special characters as one path segment', async () => {
       const credentials = {
-        api_key: 'valid-api-key-123',
+        api_key: 'valid-api-key',
         'config.json': JSON.stringify({
           host_url: 'https://redmine.example.com',
           project_id: 'proj/with&special chars',
@@ -4678,7 +4678,7 @@ describe('createRedmineClient', () => {
 
     it('should percent-encode a Unicode project_id', async () => {
       const credentials = {
-        api_key: 'valid-api-key-123',
+        api_key: 'valid-api-key',
         'config.json': JSON.stringify({
           host_url: 'https://redmine.example.com',
           project_id: 'проект-юникод',
