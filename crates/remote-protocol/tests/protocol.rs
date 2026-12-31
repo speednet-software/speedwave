@@ -133,7 +133,7 @@ fn session(c: &Value, connection: &str, k: &PairingKey) -> (Digest, AeadKey, Aea
     let z_e: SharedSecret = ephemeral(&conn["client_eph_key"])
         .agree(&ephemeral(&conn["server_eph_key"]).public_key())
         .unwrap();
-    let keys = session_keys(k, &z_e, &t_auth);
+    let keys = session_keys(k, z_e, &t_auth);
     (t_auth, keys.server_to_client, keys.client_to_server)
 }
 
@@ -831,8 +831,8 @@ fn both_sides_run_the_pairing_and_authentication_on_the_codec() {
     let client_z_e = ephemeral(&auth["client_eph_key"])
         .agree(&eph_of(&hello_s.body))
         .unwrap();
-    let server_keys = session_keys(&candidates[matched], &server_z_e, &server_t_auth);
-    let client_keys = session_keys(&device_k, &client_z_e, &client_t_auth);
+    let server_keys = session_keys(&candidates[matched], server_z_e, &server_t_auth);
+    let client_keys = session_keys(&device_k, client_z_e, &client_t_auth);
     assert_eq!(
         server_keys.server_to_client.as_bytes(),
         client_keys.server_to_client.as_bytes()
@@ -995,7 +995,7 @@ fn the_qr_fixture_parses_and_refuses_as_listed() {
         let parsed = QrPayload::parse(text(case, "text"))
             .unwrap_or_else(|e| panic!("{}: {e:?}", text(case, "name")));
         assert_eq!(
-            parsed.to_text(),
+            parsed.to_text().as_str(),
             text(case, "text"),
             "{}",
             text(case, "name")

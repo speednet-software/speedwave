@@ -135,7 +135,19 @@ pub fn match_device_proof(
 }
 
 /// Keys of one connection from `K`, the ephemeral secret and `T_auth`.
-pub fn session_keys(k: &PairingKey, z_e: &SharedSecret, t_auth: &Digest) -> SessionKeys {
+///
+/// The ephemeral secret is moved in, so a second derivation needs a second handshake.
+///
+/// ```compile_fail,E0382
+/// use speedwave_remote_protocol::{session_keys, Digest, PairingKey, SharedSecret};
+///
+/// let k = PairingKey::from_bytes([1u8; 32]);
+/// let z_e = SharedSecret::from_bytes([2u8; 32]);
+/// let t_auth = Digest::new([3u8; 32]);
+/// let _first = session_keys(&k, z_e, &t_auth);
+/// let _second = session_keys(&k, z_e, &t_auth);
+/// ```
+pub fn session_keys(k: &PairingKey, z_e: SharedSecret, t_auth: &Digest) -> SessionKeys {
     let mut ikm = Zeroizing::new([0u8; 64]);
     ikm[..32].copy_from_slice(k.as_bytes());
     ikm[32..].copy_from_slice(z_e.as_bytes());
@@ -201,7 +213,7 @@ mod tests {
     fn direction_keys_and_proofs_differ_by_role() {
         let k = PairingKey::from_bytes([7u8; 32]);
         let t = Digest::new([8u8; 32]);
-        let keys = session_keys(&k, &z_e(1, 2), &t);
+        let keys = session_keys(&k, z_e(1, 2), &t);
         assert_ne!(
             keys.server_to_client.as_bytes(),
             keys.client_to_server.as_bytes()
@@ -220,9 +232,9 @@ mod tests {
     fn session_keys_depend_on_the_ephemeral_secret_and_the_transcript() {
         let k = PairingKey::from_bytes([7u8; 32]);
         let t = Digest::new([8u8; 32]);
-        let base = session_keys(&k, &z_e(1, 2), &t);
-        let other_ephemeral = session_keys(&k, &z_e(3, 2), &t);
-        let other_transcript = session_keys(&k, &z_e(1, 2), &Digest::new([9u8; 32]));
+        let base = session_keys(&k, z_e(1, 2), &t);
+        let other_ephemeral = session_keys(&k, z_e(3, 2), &t);
+        let other_transcript = session_keys(&k, z_e(1, 2), &Digest::new([9u8; 32]));
         assert_ne!(
             base.server_to_client.as_bytes(),
             other_ephemeral.server_to_client.as_bytes()

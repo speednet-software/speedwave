@@ -48,7 +48,7 @@ impl<const N: usize> Bytes<N> {
     /// Decodes base64url.
     pub fn from_text(text: &str) -> Result<Self, InvalidValue> {
         b64_decode(text)
-            .and_then(|bytes| <[u8; N]>::try_from(bytes).ok())
+            .and_then(|bytes| <[u8; N]>::try_from(bytes.as_slice()).ok())
             .map(Self)
             .ok_or(InvalidValue::new("base64url value"))
     }
@@ -100,15 +100,20 @@ impl PairSecret {
 
     /// Decodes base64url.
     pub fn from_text(text: &str) -> Result<Self, InvalidValue> {
-        let decoded = b64_decode(text).map(Zeroizing::new);
+        let decoded = b64_decode(text);
         let mut bytes = Zeroizing::new([0u8; 32]);
         match decoded.as_deref().map(Vec::as_slice) {
             Some(raw) if raw.len() == 32 => {
                 bytes.copy_from_slice(raw);
-                Ok(Self(bytes))
+                Ok(Self::from_zeroizing(bytes))
             }
             _ => Err(InvalidValue::new("base64url value")),
         }
+    }
+
+    /// Takes over bytes that are already zeroized on drop.
+    pub fn from_zeroizing(bytes: Zeroizing<[u8; 32]>) -> Self {
+        Self(bytes)
     }
 
     /// The raw bytes.
@@ -117,8 +122,8 @@ impl PairSecret {
     }
 
     /// The base64url text without padding.
-    pub fn to_text(&self) -> String {
-        b64_encode(self.0.as_slice())
+    pub fn to_text(&self) -> Zeroizing<String> {
+        Zeroizing::new(b64_encode(self.0.as_slice()))
     }
 }
 
@@ -146,7 +151,7 @@ impl fmt::Debug for PairSecret {
 
 impl Serialize for PairSecret {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&Zeroizing::new(self.to_text()))
+        serializer.serialize_str(&self.to_text())
     }
 }
 
@@ -271,10 +276,10 @@ macro_rules! wire_enum {
 /// String type checked by a function.
 #[macro_export]
 macro_rules! checked_string {
-    ($(#[$meta:meta])* $name:ident, $kind:literal, $pattern:literal, max $max:ident, $check:path) => {
+    ($(#[$meta:meta])* $name:ident, $kind:literal, $pattern:expr, max $max:ident, $check:path) => {
         $crate::checked_string!(@schema $(#[$meta])* $name, $kind, { "type": "string", "pattern": $pattern, "maxLength": $max }, $check);
     };
-    ($(#[$meta:meta])* $name:ident, $kind:literal, $pattern:literal, $check:path) => {
+    ($(#[$meta:meta])* $name:ident, $kind:literal, $pattern:expr, $check:path) => {
         $crate::checked_string!(@schema $(#[$meta])* $name, $kind, { "type": "string", "pattern": $pattern }, $check);
     };
     (@schema $(#[$meta:meta])* $name:ident, $kind:literal, $schema:tt, $check:path) => {
@@ -334,8 +339,10 @@ fn b64_encode(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn b64_decode(text: &str) -> Option<Vec<u8>> {
-    URL_SAFE_NO_PAD.decode(text).ok()
+fn b64_decode(text: &str) -> Option<Zeroizing<Vec<u8>>> {
+    let mut out = Zeroizing::new(Vec::with_capacity(base64::decoded_len_estimate(text.len())));
+    URL_SAFE_NO_PAD.decode_vec(text, &mut out).ok()?;
+    Some(out)
 }
 
 #[cfg(test)]
@@ -389,7 +396,9 @@ mod tests {
         let text = Bytes::<32>::new([7u8; 32]).to_text();
         let secret = PairSecret::from_text(&text).unwrap_or_else(|_| panic!("valid"));
         assert_eq!(*secret.as_bytes(), [7u8; 32]);
-        assert_eq!(secret.to_text(), text);
+        assert_eq!(*secret.to_text(), text);
+        let adopted = PairSecret::from_zeroizing(Zeroizing::new([7u8; 32]));
+        assert_eq!(adopted, secret);
         assert_eq!(
             serde_json::to_string(&secret).unwrap_or_default(),
             format!("\"{text}\"")
@@ -411,7 +420,7 @@ mod tests {
         assert_ne!(secret, PairSecret::new([0xacu8; 32]));
         let printed = format!("{secret:?}");
         assert_eq!(printed, "PairSecret(..)");
-        assert!(!printed.contains(&secret.to_text()));
+        assert!(!printed.contains(secret.to_text().as_str()));
         assert!(!printed.contains("171"));
     }
 

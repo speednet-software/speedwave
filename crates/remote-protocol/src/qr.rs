@@ -3,6 +3,7 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use speedwave_secure_channel::{nullable, PairSecret, PairingId, PublicKey};
+use zeroize::Zeroizing;
 
 use crate::codes::{PairMethod, QrKind};
 use crate::consts::MAX_QR_ADDRS;
@@ -94,8 +95,8 @@ impl QrPayload {
     }
 
     /// The text to put in the code.
-    pub fn to_text(&self) -> String {
-        serde_json::to_string(self).unwrap_or_default()
+    pub fn to_text(&self) -> Zeroizing<String> {
+        Zeroizing::new(serde_json::to_string(self).unwrap_or_default())
     }
 
     fn check(&self) -> Result<(), QrError> {
@@ -141,12 +142,12 @@ mod tests {
         assert_eq!(pair.method, Some(PairMethod::Qr));
         assert_eq!(pair.port, 49213);
         assert_eq!(pair.addrs.len(), 1);
-        assert_eq!(pair.to_text(), PAIR);
+        assert_eq!(pair.to_text().as_str(), PAIR);
         let locate = QrPayload::parse(LOCATE).unwrap();
         assert_eq!(locate.kind, QrKind::Locate);
         assert_eq!(locate.pairing_id, None);
         assert_eq!(locate.addrs.len(), 2);
-        assert_eq!(locate.to_text(), LOCATE);
+        assert_eq!(locate.to_text().as_str(), LOCATE);
     }
 
     #[test]
@@ -173,7 +174,7 @@ mod tests {
     fn white_space_around_the_object_is_read_and_dropped_on_write() {
         let spaced = format!("  \n{}\n", PAIR.replace(',', ", "));
         let payload = QrPayload::parse(&spaced).unwrap();
-        assert_eq!(payload.to_text(), PAIR);
+        assert_eq!(payload.to_text().as_str(), PAIR);
     }
 
     #[test]

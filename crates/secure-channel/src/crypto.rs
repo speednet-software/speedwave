@@ -52,7 +52,7 @@ secret_bytes!(
     DirectionKey
 );
 secret_bytes!(
-    /// AES-256-GCM key. It is neither `Clone` nor `Copy`, so a key is moved into exactly one sender or receiver.
+    /// AES-256-GCM key. It is neither `Clone` nor `Copy`, so the compiler refuses a second use of one key value. A second sender can still come from copied key bytes (`as_bytes`, `from_bytes`) or from the public `seal` function, which stays the adapter's duty.
     ///
     /// ```compile_fail,E0599
     /// use speedwave_secure_channel::AeadKey;

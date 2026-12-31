@@ -222,11 +222,12 @@ fn connection(scalars: &Scalars, k: &PairingKey) -> Connection {
     let z_e = ephemeral(scalars.client_eph)
         .agree(&ephemeral(scalars.server_eph).public_key())
         .unwrap();
-    let keys = session_keys(k, &z_e, &t_auth);
+    let z_e_bytes = *z_e.as_bytes();
+    let keys = session_keys(k, z_e, &t_auth);
     Connection {
         hellos,
         t_auth,
-        z_e: *z_e.as_bytes(),
+        z_e: z_e_bytes,
         k_s2c: *keys.server_to_client.as_bytes(),
         k_c2s: *keys.client_to_server.as_bytes(),
     }
@@ -1684,8 +1685,8 @@ fn qr_vector(d: &Derived) -> Value {
     json!({
         "description": "QR texts of the Desktop. The pair code carries the test pair_secret of crypto-v1.json; a real code carries a fresh secret.",
         "valid": [
-            { "name": "pair", "text": pair },
-            { "name": "locate", "text": locate },
+            { "name": "pair", "text": pair.as_str() },
+            { "name": "locate", "text": locate.as_str() },
         ],
         "invalid": rejected,
     })

@@ -33,6 +33,20 @@ const FORMAT_CHAR_RANGES: &[(char, char)] = &[
     ('\u{e0020}', '\u{e007f}'),
 ];
 
+fn device_name_pattern() -> String {
+    let mut class = String::from("\\u0000-\\u001f\\u007f-\\u009f");
+    for &(start, end) in FORMAT_CHAR_RANGES
+        .iter()
+        .filter(|(_, end)| *end <= '\u{ffff}')
+    {
+        class.push_str(&format!("\\u{:04x}", start as u32));
+        if start != end {
+            class.push_str(&format!("-\\u{:04x}", end as u32));
+        }
+    }
+    format!("^[^{class}]+$")
+}
+
 checked_string!(
     /// Frame id.
     FrameId,
@@ -109,7 +123,7 @@ checked_string!(
     /// Name of a device.
     DeviceName,
     "device name",
-    "^[^\\u0000-\\u001f\\u007f-\\u009f]+$",
+    device_name_pattern(),
     max MAX_DEVICE_NAME_CHARS,
     is_device_name
 );
@@ -304,6 +318,32 @@ mod tests {
             );
         }
         assert!(DeviceName::new("Telefon \u{2065}").is_ok());
+    }
+
+    #[test]
+    fn the_schema_pattern_of_a_device_name_excludes_controls_and_the_bmp_format_characters() {
+        let schema = schemars::schema_for!(DeviceName);
+        let pattern = schema
+            .get("pattern")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| panic!("pattern"));
+        assert_eq!(pattern, device_name_pattern());
+        assert!(pattern.starts_with("^[^\\u0000-\\u001f\\u007f-\\u009f"));
+        assert!(pattern.ends_with("]+$"));
+        for &(start, end) in FORMAT_CHAR_RANGES {
+            let item = if start == end {
+                format!("\\u{:04x}", start as u32)
+            } else {
+                format!("\\u{:04x}-\\u{:04x}", start as u32, end as u32)
+            };
+            assert_eq!(
+                pattern.contains(&item),
+                end <= '\u{ffff}',
+                "{start:?}-{end:?}"
+            );
+        }
+        assert!(!pattern.contains("\\u{"));
+        assert!(!pattern.contains("\\u0000-\\u001f\\u007f-\\u009f]"));
     }
 
     #[test]
