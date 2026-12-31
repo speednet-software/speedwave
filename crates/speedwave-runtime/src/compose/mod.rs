@@ -1,3 +1,6 @@
+use crate::claude_managed::{
+    managed_settings, managed_settings_target, proxy_address, ProxyAddress,
+};
 use crate::config::{ResolvedClaudeConfig, ResolvedIntegrationsConfig};
 use crate::consts;
 use crate::defaults;
@@ -53,6 +56,8 @@ pub use llm::{
     anthropic_login_unset_keys, canonicalize_local_base_url, default_base_url,
     ensure_provider_selected, read_local_llm_token_opt_in, strip_trailing_v1, validate_base_url,
 };
+
+pub(crate) use llm::{llm_route, LlmRoute};
 
 pub(crate) use networks::{
     compose_egress_less_networks_in, egress_less_network_name, egress_less_network_names,
@@ -356,12 +361,11 @@ fn render_text(
 
     yaml = inject_claude_env(&yaml, &resolved_config.env)?;
 
-    if resolved_config.telemetry.any_locked {
-        let src = crate::claude_managed::managed_settings_path(data_dir, project_name);
+    if let Some(settings) = managed_settings(data_dir, project_name, resolved_config) {
         let mount = format!(
-            "{}:/etc/claude-code/{}:ro",
-            to_engine_path(&src)?,
-            crate::consts::MANAGED_SETTINGS_FILE
+            "{}:{}:ro",
+            to_engine_path(&settings.host_path)?,
+            managed_settings_target()
         );
         let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&yaml)?;
         add_claude_volume(&mut doc, &mount)?;
@@ -369,6 +373,9 @@ fn render_text(
     }
 
     yaml = inject_claude_env(&yaml, &collected.llm_env)?;
+    if proxy_address(resolved_config) == ProxyAddress::ManagedSettings {
+        yaml = without_claude_env(&yaml, consts::ANTHROPIC_BASE_URL_ENV)?;
+    }
 
     yaml = apply_git_transport_in(&yaml, project_name, &collected.proxy.git_forges)?;
     yaml = pii_ner::apply_ner_url_env(&yaml, collected.proxy.config.ner_url.as_deref())?;
@@ -745,8 +752,12 @@ fn apply_auth_config(yaml: &str, api_key_present: bool) -> anyhow::Result<String
     if !api_key_present {
         return Ok(yaml.to_string());
     }
+    without_claude_env(yaml, llm::ATTRIBUTION_HEADER_ENV)
+}
+
+fn without_claude_env(yaml: &str, name: &str) -> anyhow::Result<String> {
     let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
-    workers::remove_env_from(&mut doc, "claude", llm::ATTRIBUTION_HEADER_ENV);
+    workers::remove_env_from(&mut doc, "claude", name);
     Ok(serde_yaml_ng::to_string(&doc)?)
 }
 
@@ -995,6 +1006,7 @@ mod tests {
     use super::workers::test_support::{mcp_os_gateway_url, read_lock_port};
     use super::workers::{enabled_hub_service_ids, remove_env_from};
     use super::*;
+    use crate::claude_managed::test_support::with_pii_policy;
     use crate::config::LlmConfig;
     use crate::plugin::PluginManifest;
     use strum::IntoEnumIterator;
@@ -1183,7 +1195,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial(host_addressing)]
-    fn managed_settings_mount_present_only_when_locked() {
+    fn managed_settings_mount_follows_locked_telemetry_without_an_anthropic_login() {
         let data_dir = tempfile::tempdir().unwrap();
         let project = format!("mdm-mount-{}", std::process::id());
         let tmp = tempfile::tempdir().unwrap();
@@ -6138,14 +6150,14 @@ services:
 
     #[test]
     #[serial_test::serial(host_addressing)]
-    fn test_render_compose_default_anthropic() {
+    fn test_render_compose_anthropic_login_with_pii_policy() {
         let data_dir = tempfile::tempdir().unwrap();
-        let config = ResolvedClaudeConfig {
+        let config = with_pii_policy(ResolvedClaudeConfig {
             env: crate::defaults::base_env(),
             flags: default_flags(),
             llm: configured_anthropic_llm(),
             ..Default::default()
-        };
+        });
         let yaml = render_compose_isolated(
             data_dir.path(),
             "test-project",
@@ -6158,13 +6170,13 @@ services:
         .unwrap();
         assert!(
             !yaml.contains("llm-proxy"),
-            "Default anthropic provider should not add llm-proxy"
+            "An Anthropic login with a PII policy should not add llm-proxy"
         );
         assert!(
             get_claude_env(&yaml)
                 .iter()
                 .any(|e| e == "ANTHROPIC_BASE_URL=http://proxy:4000"),
-            "Default anthropic must route claude env through the proxy passthrough (ADR-073)"
+            "An Anthropic login with a PII policy must route claude env through the proxy passthrough (ADR-073)"
         );
         assert!(
             !yaml.contains("ghcr.io/berriai"),
@@ -6184,7 +6196,7 @@ services:
         });
         assert!(
             !has_foreign_base_url,
-            "Default anthropic should not set an ANTHROPIC_BASE_URL other than the proxy passthrough"
+            "An Anthropic login with a PII policy should not set an ANTHROPIC_BASE_URL other than the proxy passthrough"
         );
     }
 
@@ -6201,14 +6213,14 @@ services:
 
     #[test]
     #[serial_test::serial(host_addressing)]
-    fn test_proxy_injection_anthropic_oauth() {
+    fn test_proxy_injection_anthropic_oauth_with_pii_policy() {
         let data_dir = tempfile::tempdir().unwrap();
-        let config = ResolvedClaudeConfig {
+        let config = with_pii_policy(ResolvedClaudeConfig {
             env: crate::defaults::base_env(),
             flags: default_flags(),
             llm: v2_llm("anthropic", None, None),
             ..Default::default()
-        };
+        });
         let yaml = render_compose_isolated(
             data_dir.path(),
             "test-project",
@@ -6223,7 +6235,7 @@ services:
         assert!(
             env.iter()
                 .any(|e| e == "ANTHROPIC_BASE_URL=http://proxy:4000"),
-            "oauth sessions must use the passthrough route, got: {env:?}"
+            "oauth sessions with a PII policy must get the passthrough route in the env, got: {env:?}"
         );
         assert!(
             !env.iter()

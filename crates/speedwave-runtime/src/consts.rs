@@ -19,6 +19,7 @@ pub const CLAUDE_HOME_SUBDIR: &str = "claude-home";
 pub(crate) const CLI_SESSION_LOCK_FILE: &str = "cli-session.lock";
 pub(crate) const CLAUDE_MANAGED_SUBDIR: &str = "claude-managed";
 pub(crate) const MANAGED_SETTINGS_FILE: &str = "managed-settings.json";
+pub(crate) const PROXY_ADDRESS_FILE: &str = "proxy-address.json";
 pub(crate) const MANAGED_CONFIG_VENDOR_DIR: &str = "Speedwave";
 const MANAGED_CONFIG_FILE_STEM: &str = "managed-config";
 /// CLI binary name.
@@ -82,9 +83,8 @@ pub const SPEEDWAVE_EXEC_WRAPPER: &str = "/usr/local/bin/speedwave-exec";
 /// Claude Code env switch that turns off background prefetches, telemetry and update checks.
 pub const CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV: &str =
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
-/// Proxy URL with no listener (closed local port): short-lived Claude Code invocations get it as
-/// `https_proxy`/`HTTPS_PROXY` so a startup OAuth refresh cannot leave the container (ADR-052).
-pub const CLAUDE_OFFLINE_HTTPS_PROXY: &str = "http://127.0.0.1:1";
+pub(crate) const ANTHROPIC_BASE_URL_ENV: &str = "ANTHROPIC_BASE_URL";
+pub(crate) const CLAUDE_OFFLINE_HTTPS_PROXY: &str = "http://127.0.0.1:1";
 pub(crate) const CLAUDE_OFFLINE_BASE_URL: &str = CLAUDE_OFFLINE_HTTPS_PROXY;
 
 /// Upper bound for one in-container exec probe (`true`, `claude auth status`): a stalled container

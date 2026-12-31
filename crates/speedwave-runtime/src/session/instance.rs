@@ -18,6 +18,16 @@ pub fn instance_env_argv(id: &str) -> Vec<String> {
     ]
 }
 
+/// Env assignments that leave a Claude Code invocation without an HTTPS route.
+pub fn offline_https_env_argv() -> Vec<String> {
+    vec![
+        format!("https_proxy={}", consts::CLAUDE_OFFLINE_HTTPS_PROXY),
+        format!("HTTPS_PROXY={}", consts::CLAUDE_OFFLINE_HTTPS_PROXY),
+        "no_proxy=".to_string(),
+        "NO_PROXY=".to_string(),
+    ]
+}
+
 /// Fresh per-spawn instance id for [`SESSION_INSTANCE_ENV`].
 pub fn new_instance_id() -> String {
     uuid::Uuid::new_v4().to_string()

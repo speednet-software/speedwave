@@ -13,6 +13,7 @@ pub(super) const GIT_HOSTS: &str = "git hosts";
 pub(super) const LLM_PROVIDER: &str = "LLM provider";
 pub(super) const CLAUDE_ENV: &str = "claude environment variables";
 pub(super) const TELEMETRY: &str = "telemetry policy";
+pub(super) const ORGANIZATION_SETTINGS: &str = "Claude organization settings";
 pub(super) const RESOURCES: &str = "resource limits";
 pub(super) const MCP_OS: &str = "mcp-os process address";
 pub(super) const BROWSER: &str = "browser process address";
@@ -72,6 +73,10 @@ pub(super) const SHARED_INPUTS: &[SharedInput] = &[
     },
     SharedInput {
         name: TELEMETRY,
+        services: &[CLAUDE_SERVICE],
+    },
+    SharedInput {
+        name: ORGANIZATION_SETTINGS,
         services: &[CLAUDE_SERVICE],
     },
     SharedInput {
@@ -186,7 +191,7 @@ mod tests {
 
     #[test]
     fn a_shared_input_changes_exactly_the_services_the_table_names() {
-        let expected: [(&str, &[&str]); 12] = [
+        let expected: [(&str, &[&str]); 13] = [
             (PII_POLICY, &["mcp-hub", "proxy"]),
             (ACCESS_MODE, &["mcp-hub", "proxy"]),
             (PROXY_CONFIG, &["proxy"]),
@@ -196,6 +201,7 @@ mod tests {
             (LLM_PROVIDER, &["claude"]),
             (CLAUDE_ENV, &["claude"]),
             (TELEMETRY, &["claude"]),
+            (ORGANIZATION_SETTINGS, &["claude"]),
             (RESOURCES, &["claude"]),
             (MCP_OS, &["mcp-hub"]),
             (BROWSER, &["claude", "mcp-hub"]),

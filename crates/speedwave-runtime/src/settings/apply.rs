@@ -391,9 +391,8 @@ fn render_checked(
             .iter()
             .map(|verified| verified.manifest().clone())
             .collect::<Vec<_>>();
-    let expected_paths = SecurityExpectedPaths::compute(&inputs.dir)
-        .map_err(ApplyError::Prepare)?
-        .with_telemetry_locked(inputs.resolved.telemetry.any_locked);
+    let expected_paths = SecurityExpectedPaths::compute(&inputs.dir, &inputs.resolved)
+        .map_err(ApplyError::Prepare)?;
     let violations = SecurityCheck::run_with_data_dir(
         &rendered.yaml,
         project,

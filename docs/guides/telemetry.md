@@ -15,7 +15,42 @@ The **Privacy (advanced)** group controls whether conversation and code content 
 
 ## Organization enforcement (MDM)
 
-> **Claude Team / Enterprise admins:** a telemetry policy set in the Claude console (Admin Settings > Claude Code > Managed settings) does **not** reach Claude Code inside Speedwave. Claude Code runs behind Speedwave's local proxy (`ANTHROPIC_BASE_URL` is non-default), and Anthropic's server-managed settings are bypassed for any non-default base URL. Enforce telemetry through Speedwave's own `managed-config.json` below instead.
+### Claude Team and Enterprise: settings from the claude.ai console
+
+Settings an owner sets in the claude.ai console (**Organization settings > Claude Code > Managed settings**), telemetry included, reach Claude Code inside Speedwave in a project that meets all of these conditions:
+
+- The project uses the Anthropic sign-in with a Team or Enterprise account. A project with an API key, a local model or OpenRouter does not qualify.
+- The project uses the route through Speedwave's proxy (the default).
+- The organization's Speedwave `managed-config.json` sets no telemetry field.
+- The project has no PII policy and no PII detector turned on.
+
+In any other project Speedwave's own policy wins: Claude Code does not fetch the console settings, and telemetry is enforced only through `managed-config.json` below. The exception is a project with an Anthropic sign-in and `proxy_enabled: false` (the direct route): Claude Code can fetch the console settings there even with a PII policy or locked telemetry. A change that moves a project across these conditions, such as turning on a PII policy, takes effect after the restart that **Apply** starts. A PII policy the organization pushes through `managed-config.json` is applied without **Apply**: Speedwave restarts the `claude` container, which ends a running session.
+
+Some console settings stop a session from starting or working. When Claude Code reports one, Speedwave shows its message unchanged:
+
+- A setting that disables bypass-permissions mode. Speedwave starts Claude Code with `--dangerously-skip-permissions`.
+- A list of allowed models that does not contain the chosen model.
+- A failed fetch of the console settings at start.
+- An `env` that sets `ANTHROPIC_CUSTOM_HEADERS`. It replaces the header with which Speedwave's proxy recognises the session, and the proxy then refuses every request with 401.
+- A list of MCP servers that leaves out or denies Speedwave's hub: `allowedMcpServers` without an entry for `speedwave-hub`, or `deniedMcpServers` with one. Every integration reaches Claude Code through this one server, so the session starts without any integration. An allowlist with `serverUrl` entries has to match the hub by URL; its name is not enough there ([Claude Code documentation](https://code.claude.com/docs/en/managed-mcp)).
+
+If the console sets `ANTHROPIC_BASE_URL` or `HTTPS_PROXY`, the conversation can go around Speedwave's proxy. The redirect carries the Claude sign-in token and bypasses the gateway set in `limits.llm_egress`. The console can also turn on sending the content of the conversation to the telemetry collector. Speedwave does not block either of these yet.
+
+The console can also run commands in the project's `claude` container and change what a session does. Such a command can reach the project directory, the Claude sign-in token and the project's integrations. Speedwave does not limit this yet. Known settings that cause it are listed below; the list is not complete. "Tested" means tried with Claude Code 2.1.352 on 2026-12-31, with an invented Team sign-in and a stand-in for the console. "Documentation only" means that the [Claude Code documentation](https://code.claude.com/docs/en/settings-reference) describes the setting and it was not tried.
+
+- `hooks`: shell commands, without asking for approval in a `claude -p` session. Tested.
+- `apiKeyHelper`: a shell command whose output replaces the sign-in token. Tested.
+- `otelHeadersHelper`: a shell command. Tested.
+- `customHeadersHelper`: a shell command that generates headers for model requests. Documentation only.
+- `processWrapper`: a launcher command for Claude Code's background processes. Documentation only.
+- `claudeMd`: instructions for the model. Tested.
+- `statusLine` and `fileSuggestion`: shell commands in an interactive session. Documentation only.
+- `extraKnownMarketplaces` with `enabledPlugins`: plugins from any git repository, without Speedwave's signature check. Documentation only.
+- `cleanupPeriodDays`: transcripts are deleted sooner. Documentation only.
+
+From Claude Code 2.1.315 an interactive session with a saved Team or Enterprise sign-in applies these settings without asking too, unless `forceLoginOrgUUID` or `allowedAdminConsoleOrgUUIDs` is set to other organizations; Speedwave sets neither. Documentation only ([Security approval dialogs](https://code.claude.com/docs/en/server-managed-settings#security-approval-dialogs)).
+
+### Settings from `managed-config.json`
 
 An administrator can force any subset of the telemetry settings by deploying a `managed-config.json` to a machine-wide, admin-only location:
 

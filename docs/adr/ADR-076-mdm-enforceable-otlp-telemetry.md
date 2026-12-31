@@ -1,6 +1,6 @@
 # ADR-076: MDM-enforceable OTLP Telemetry
 
-**Status:** Superseded in part by [ADR-131](ADR-131-settings-files-and-the-merge-with-the-managed-config.md): the syntax of the managed config file and the per-block lock rules; and by [ADR-132](ADR-132-settings-plan-and-apply.md): the re-render on every start path, now the one entry `settings::apply_with`. Accepted otherwise (amended by [ADR-121](ADR-121-llm-egress-mdm-key-and-unknown-key-handling.md): unknown keys at the top level of the file are ignored with a warning; amended on 2026-12-18 and 2026-12-23 by the `browser` key, see "The `browser` key")
+**Status:** Superseded in part by [ADR-131](ADR-131-settings-files-and-the-merge-with-the-managed-config.md): the syntax of the managed config file and the per-block lock rules; and by [ADR-132](ADR-132-settings-plan-and-apply.md): the re-render on every start path, now the one entry `settings::apply_with`. Accepted otherwise (amended by [ADR-121](ADR-121-llm-egress-mdm-key-and-unknown-key-handling.md): unknown keys at the top level of the file are ignored with a warning; amended on 2026-12-18 and 2026-12-23 by the `browser` key, see "The `browser` key"; amended on 2026-12-31: settings from the claude.ai console reach a project without a Speedwave policy, see "Amendment (2026-12-31: organization settings from the claude.ai console)", which supersedes the consequence "Org-policy interaction is a known limitation")
 
 **Date:** 2026-07-04
 
@@ -58,6 +58,47 @@ Amendment of 2026-12-23. The block gains `work_from_screenshots` (only `false`):
 
 `OTEL_LOG_TOOL_NAMES` is modelled as the `log_tool_names` field, the same way as the content gates above, and defaults off. The intent is that events carry MCP server, tool and skill names without `tool_input`. The monitoring page[^1] does not document `OTEL_LOG_TOOL_NAMES`, so this effect is unverified against Claude Code's documentation. MDM locks the field by the presence of the `log_tool_names` key, which `managed-config.json` accepts. Through the hub the MCP names are `speedwave-hub` and `execute_code`, so the setting mainly adds skill names.
 
+## Amendment (2026-12-31: organization settings from the claude.ai console)
+
+This amendment supersedes the consequence "Org-policy interaction is a known limitation".
+
+**Decision.** A project on an Anthropic Team or Enterprise sign-in gets the server-managed settings its organization sets in the claude.ai console, unless a Speedwave policy applies to the project. `claude_managed.rs::proxy_address` holds the condition. All of these must be true:
+
+- the active provider is the Anthropic login, on the route through the proxy;
+- the organization's `managed-config.json` locks no telemetry field;
+- PII protection is inactive. The detector alone counts as active, and so does a policy that cannot be resolved.
+
+**Why the variable leaves the environment.** Claude Code skips the fetch of server-managed settings when a non-default `ANTHROPIC_BASE_URL` is exported in its environment.[^8] For an eligible project the render drops `ANTHROPIC_BASE_URL` from the `claude` environment and mounts a file with the same address at `/etc/claude-code/managed-settings.json`. Measured with Claude Code 2.1.352 on 2026-12-31: the address in the file routes the conversation to the proxy and does not switch the fetch off, and a cached copy of the console settings (`~/.claude/remote-settings.json`) is not applied once the variable is back in the environment. In every other project on the route through the proxy the variable stays, so the console settings are not fetched there, and a mounted file holds only locked telemetry variables. The exception is a project with an Anthropic sign-in and `proxy_enabled: false` (the direct route): it has no `ANTHROPIC_BASE_URL`, so Claude Code can fetch the console settings even with a PII policy or locked telemetry, as it could before this amendment.
+
+**Two host files, one mount.** The address is in `<data_dir>/claude-managed/<project>/proxy-address.json` and the locked telemetry variables are in `managed-settings.json` in the same directory. A render writes one of them and mounts it at the same container path. It replaces the file only when its content changed. The files are separate because a render runs before the restart: when an organization locks a telemetry field, the running container still depends on the address file until it is recreated.
+
+**What follows from the ranking of the sources.** The console is the first source Claude Code checks, before the file.[^8] `env` blocks merge per variable from version 2.1.223: each variable comes from the highest-ranked source that defines it, and lower sources fill in the rest.[^9] The address from the file therefore applies until the console sets the same variable. For the same reason the console could outrank a locked telemetry variable, which is why a project with locked telemetry is not eligible.
+
+**This is client-side configuration, not a boundary.** The network does not enforce the route through the proxy: the `claude` container can reach the internet directly. Four loosenings are accepted for eligible projects:
+
+- the console can redirect the conversation, with the sign-in token, around the proxy (`ANTHROPIC_BASE_URL`, `HTTPS_PROXY`);
+- the console can turn on content logging (for example `OTEL_LOG_USER_PROMPTS`) to a collector, and that traffic does not pass the proxy;
+- the redirect also bypasses the gateway an organization sets in `limits.llm_egress`;
+- the console can run shell commands in the `claude` container and change what the session does, with access to the project directory, the Claude sign-in token and the project's integrations.
+
+Known settings that cause the fourth loosening are listed below; the list is not complete. "Tested" means tried with Claude Code 2.1.352 on 2026-12-31, with an invented Team sign-in and a stubbed console. "Documentation only" means that the setting is documented and was not tried.
+
+- `hooks`: shell commands, without an approval in a `claude -p` session. Tested.
+- `apiKeyHelper`: a shell command whose output replaces the sign-in token. Tested.
+- `otelHeadersHelper`: a shell command. Tested.
+- `customHeadersHelper`: a shell command that generates headers for model requests. Documentation only.[^10]
+- `processWrapper`: a launcher command for Claude Code's background processes. Documentation only.[^10]
+- `claudeMd`: instructions for the model. Tested.
+- `statusLine` and `fileSuggestion`: shell commands in an interactive session. Documentation only.[^10]
+- `extraKnownMarketplaces` with `enabledPlugins`: plugins from any git repository, without Speedwave's signature check. Documentation only.[^10]
+- `cleanupPeriodDays`: transcripts are deleted sooner. Documentation only.[^10]
+
+The Claude Code documentation says that a non-interactive run such as `claude -p` cannot show the approval dialog and usually applies such settings anyway (section "Security approval dialogs").[^8] From version 2.1.315 an interactive session with a saved Team or Enterprise sign-in applies these settings without asking too, unless `forceLoginOrgUUID` or `allowedAdminConsoleOrgUUIDs` is set to other organizations; Speedwave sets neither (same section, documentation only).[^8] The acceptance holds until a separate change limits the console settings.
+
+**Checks.** `SecurityCheck` refuses a `claude` service without `ANTHROPIC_BASE_URL` when the project is eligible and `proxy-address.json` is not mounted or does not set the address, and when the project is not eligible but routes through the proxy. The second case covers a rollback to a snapshot older than a PII policy. A mount whose source is the file of the other mode is refused as well. The eligibility is an input of the `claude` fingerprint, so turning on a PII policy marks `claude` as waiting for a restart. A PII policy pushed through `managed-config.json` does not wait: `settings::apply_managed_change` recreates the running `claude` container of an eligible project and ends a live session, as a telemetry policy already does. This was read from the code, not tried.
+
+**Slash discovery.** An address in the file wins over the closed-port `ANTHROPIC_BASE_URL` slash discovery sets for its own process. Measured with 2.1.352 on 2026-12-31 against a stub: 8 `/v1/messages` requests of one discovery reached the proxy. Discovery now also gets the closed-port `https_proxy`/`HTTPS_PROXY` with empty `no_proxy`/`NO_PROXY` of the `auth status` probe ([ADR-052](ADR-052-anthropic-oauth-login-flow.md)); with them the count was 0 and the `system/init` line still arrived.
+
 ## Footnotes
 
 [^1]: https://code.claude.com/docs/en/monitoring-usage.md - Claude Code monitoring & telemetry: `CLAUDE_CODE_ENABLE_TELEMETRY`, the `OTEL_*` exporter/endpoint/header variables, and the privacy gates including `OTEL_LOG_TOOL_DETAILS` (works with logs export) vs `OTEL_LOG_TOOL_CONTENT` (traces/spans only).
@@ -73,3 +114,9 @@ Amendment of 2026-12-23. The block gains `work_from_screenshots` (only `false`):
 [^6]: https://code.claude.com/docs/en/data-usage.md - Claude Code data usage: `DISABLE_TELEMETRY` controls Anthropic's own operational telemetry (Statsig), independent of the OTLP exporter; it also gates feature-flag/killswitch evaluation.
 
 [^7]: https://code.claude.com/docs/en/server-managed-settings.md - Claude Code server-managed settings: "Server-managed settings are bypassed" when the user configures a third-party model provider, including "a non-default `ANTHROPIC_BASE_URL`"; endpoint-managed settings (a `managed-settings.json` file) are the MDM alternative.
+
+[^8]: https://code.claude.com/docs/en/server-managed-settings - Claude Code server-managed settings: "If you export a `CLAUDE_CODE_USE_*` provider variable or a non-default `ANTHROPIC_BASE_URL` in your shell, Claude Code skips the settings fetch for your sessions"; within the managed tier Claude Code checks server-managed settings first and then endpoint-managed settings.
+
+[^9]: https://code.claude.com/docs/en/managed-settings - Claude Code managed settings: `env` is "merged per variable across the admin sources: each variable comes from the highest-priority source that defines it, so lower sources fill in variables the higher ones leave unset"; requires v2.1.223 or later.
+
+[^10]: https://code.claude.com/docs/en/settings-reference - Claude Code settings reference: documents the keys `customHeadersHelper`, `processWrapper`, `statusLine`, `fileSuggestion`, `extraKnownMarketplaces`, `enabledPlugins` and `cleanupPeriodDays`.
