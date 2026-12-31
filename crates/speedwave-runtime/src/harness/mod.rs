@@ -13,8 +13,8 @@ pub use claude_code_history::{
 };
 pub use interactive::Interactive;
 pub use manifest::{HarnessCapabilities, HarnessManifest};
-pub(crate) use plugin::{registered_plugin, registered_plugins};
 pub use plugin::{claude_code, claude_code_version, registered_descriptions, HarnessPlugin};
+pub(crate) use plugin::{registered_plugin, registered_plugins};
 
 #[cfg(test)]
 pub(crate) use plugin::test_support;

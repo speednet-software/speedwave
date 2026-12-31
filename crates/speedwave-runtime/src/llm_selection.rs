@@ -63,11 +63,11 @@ pub enum SelectionError {
     Resolve(ResolveError),
     /// The pair is not one the project can start.
     NotAvailable,
-    /// The harness exists and the experimental harnesses flag hides it.
+    /// The experimental flag hides the harness.
     ExperimentalHarnessesOff(String),
-    /// The request leaves the harness to the default pair and the project has none.
+    /// The request needs a default pair and the project has none.
     NoDefault,
-    /// The configuration is not the one the project runs on.
+    /// The project does not run on the configuration.
     NotApplied {
         /// Id of the configuration asked for.
         configuration: String,
@@ -227,17 +227,15 @@ pub(crate) fn launch_selection_in(
     }
 }
 
-/// What an interactive session runs: the harness plugin and the flags that select the model.
+/// The harness plugin and the flags of an interactive session.
 pub struct InteractiveLaunch {
-    /// The harness plugin of the session.
+    /// The harness plugin.
     pub plugin: &'static HarnessPlugin,
-    /// Flags added to the harness command.
+    /// Flags that select the model.
     pub flags: Vec<String>,
 }
 
-/// The session a request starts. Without a harness and a model the project's default pair
-/// starts; the harness alone starts its first compatible pair; the model alone keeps the
-/// harness of the default pair.
+/// The session a harness and model request starts.
 pub fn interactive_launch(
     project: &str,
     harness: Option<&str>,
@@ -266,7 +264,7 @@ pub(crate) fn interactive_launch_in(
     launch_of(selection, default.as_ref())
 }
 
-/// The listed pair the project's default names.
+/// The listed pair the default names.
 pub fn default_choice(project: &str) -> Result<Option<Pair>, SelectionError> {
     default_choice_in(crate::consts::data_dir(), project)
 }
@@ -285,7 +283,7 @@ pub(crate) fn default_choice_in(
     }))
 }
 
-/// Makes the pair a harness and a model (or `model@configuration`) name the project's default.
+/// Makes a harness and a model the default pair.
 pub fn set_default_selection(
     project: &str,
     harness: &str,

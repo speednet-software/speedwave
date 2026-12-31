@@ -185,7 +185,7 @@ impl Pairs {
         self.matching(pair).is_some()
     }
 
-    /// The first pair `pair` names, with the configuration name the person sees.
+    /// The listed pair `pair` names.
     pub fn matching(&self, pair: &DefaultPair) -> Option<&Pair> {
         self.pairs.iter().find(|candidate| {
             candidate.harness == pair.harness
@@ -258,7 +258,7 @@ impl Pairs {
         }
     }
 
-    /// The first pair of `harness`: its first compatible configuration with that configuration's first model.
+    /// The first pair of `harness`.
     pub fn first_of(&self, harness: &str) -> Result<&Pair, ResolveError> {
         self.of_harness(harness).map(|pairs| pairs[0])
     }
