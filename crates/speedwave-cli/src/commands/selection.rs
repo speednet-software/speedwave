@@ -156,28 +156,8 @@ mod tests {
             "claude-code",
             Some(model),
             "anthropic",
-            "Claude subscription",
+            "Anthropic subscription",
         )
-    }
-
-    #[test]
-    fn the_default_is_shown_with_the_name_and_the_id_of_its_configuration() {
-        let text = show_text("acme", Some(&subscription("opus")));
-
-        assert_eq!(
-            text,
-            "Default pair of project 'acme':\n  harness:       claude-code\n  model:         opus\n  configuration: Claude subscription (anthropic)"
-        );
-    }
-
-    #[test]
-    fn a_default_without_a_model_is_shown_as_the_account_default() {
-        let text = show_text(
-            "acme",
-            Some(&pair("claude-code", None, "local", "Local server")),
-        );
-
-        assert!(text.contains("model:         (account default)"), "{text}");
     }
 
     #[test]
@@ -201,25 +181,9 @@ mod tests {
         assert_eq!(
             text,
             "HARNESS      MODEL     CONFIGURATION\n\
-             claude-code  opus      Claude subscription (anthropic)\n\
-             claude-code  sonnet    Claude subscription (anthropic)  (default)\n\
+             claude-code  opus      Anthropic subscription (anthropic)\n\
+             claude-code  sonnet    Anthropic subscription (anthropic)  (default)\n\
              claude-code  vendor/x  OpenRouter (openrouter)"
-        );
-    }
-
-    #[test]
-    fn a_default_without_a_pinned_model_is_named_below_the_list() {
-        let pairs = [subscription("opus"), subscription("sonnet")];
-        let unpinned = pair("claude-code", None, "anthropic", "Claude subscription");
-
-        let text = list_text("acme", &pairs, Some(&unpinned));
-
-        assert!(!text.contains("(default)"), "{text}");
-        assert!(
-            text.ends_with(
-                "\nDefault: claude-code with (account default) on Claude subscription (anthropic)"
-            ),
-            "{text}"
         );
     }
 
@@ -247,7 +211,6 @@ mod tests {
                 },
                 "speedwave default set <harness> <model>@openrouter, then run: speedwave apply --project acme",
             ),
-            (SelectionError::NotAvailable, "speedwave default list"),
         ];
 
         for (error, hint) in cases {

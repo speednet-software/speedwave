@@ -10,6 +10,10 @@ use std::process::{Command, Output};
 
 const PROJECT: &str = "acme";
 
+const ANTHROPIC_DEFAULT: &str = r#"{"llm":{"schema_version":1,
+    "configurations":[{"id":"anthropic","kind":"anthropic_oauth","name":"Anthropic subscription"}],
+    "default":{"harness":"claude-code","configuration_id":"anthropic"}}}"#;
+
 fn data_dir_with_project(settings: &str) -> tempfile::TempDir {
     let root = tempfile::tempdir().expect("tempdir");
     let data = root.path().join("speedwave-test");
@@ -40,10 +44,6 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-const ANTHROPIC_DEFAULT: &str = r#"{"llm":{"schema_version":1,
-    "configurations":[{"id":"anthropic","kind":"anthropic_oauth","name":"Claude subscription"}],
-    "default":{"harness":"claude-code","configuration_id":"anthropic"}}}"#;
-
 #[test]
 fn default_shows_the_pair_the_project_starts() {
     let root = data_dir_with_project(ANTHROPIC_DEFAULT);
@@ -54,7 +54,10 @@ fn default_shows_the_pair_the_project_starts() {
     let text = stdout(&output);
     assert!(text.contains("claude-code"), "{text}");
     assert!(text.contains("(account default)"), "{text}");
-    assert!(text.contains("Claude subscription (anthropic)"), "{text}");
+    assert!(
+        text.contains("Anthropic subscription (anthropic)"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -68,7 +71,7 @@ fn default_list_names_a_default_pair_without_a_model() {
     assert!(text.contains("HARNESS"), "{text}");
     assert!(
         text.contains(
-            "Default: claude-code with (account default) on Claude subscription (anthropic)"
+            "Default: claude-code with (account default) on Anthropic subscription (anthropic)"
         ),
         "{text}"
     );
