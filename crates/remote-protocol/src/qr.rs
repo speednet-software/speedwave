@@ -38,7 +38,7 @@ impl fmt::Display for QrError {
 impl std::error::Error for QrError {}
 
 /// Content of the QR code Desktop shows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QrPayload {
     /// Protocol version Desktop shows.
@@ -65,6 +65,22 @@ pub struct QrPayload {
     pub port: u16,
     /// Name of the computer.
     pub name: String,
+}
+
+impl fmt::Debug for QrPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QrPayload")
+            .field("v", &self.v)
+            .field("kind", &self.kind)
+            .field("method", &self.method)
+            .field("pairing_id", &self.pairing_id)
+            .field("pair_secret", &self.pair_secret.map(|_| ".."))
+            .field("desktop_pub", &self.desktop_pub)
+            .field("addrs", &self.addrs)
+            .field("port", &self.port)
+            .field("name", &self.name)
+            .finish()
+    }
 }
 
 impl QrPayload {
@@ -131,6 +147,18 @@ mod tests {
         assert_eq!(locate.pairing_id, None);
         assert_eq!(locate.addrs.len(), 2);
         assert_eq!(locate.to_text(), LOCATE);
+    }
+
+    #[test]
+    fn debug_output_does_not_contain_the_pair_secret() {
+        let payload = QrPayload::parse(PAIR).unwrap();
+        let printed = format!("{payload:?}");
+        let secret = "gYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6A";
+        assert!(!printed.contains(secret));
+        assert!(!printed.contains("129, 130"));
+        assert!(printed.contains("pair_secret: Some(\"..\")"));
+        let locate = format!("{:?}", QrPayload::parse(LOCATE).unwrap());
+        assert!(locate.contains("pair_secret: None"));
     }
 
     #[test]
