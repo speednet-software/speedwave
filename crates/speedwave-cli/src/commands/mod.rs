@@ -10,6 +10,7 @@ mod pii_ner;
 mod plugin;
 mod restage;
 mod secret;
+mod selection;
 mod session;
 mod settings;
 mod update;
@@ -19,11 +20,25 @@ use crate::project_command::Prepared;
 
 pub(crate) fn run(action: &CliAction, mut prepared: Prepared) -> anyhow::Result<()> {
     match action {
-        CliAction::Run { resume, .. } => session::run(
+        CliAction::Run {
+            resume,
+            harness,
+            model,
+            ..
+        } => session::run(
             prepared.take_project()?,
             prepared.take_runtime()?,
-            resume.as_deref(),
+            &session::Request {
+                resume: resume.as_deref(),
+                harness: harness.as_deref(),
+                model: model.as_deref(),
+            },
         ),
+        CliAction::DefaultShow(_) => selection::show(&prepared.take_project()?.name),
+        CliAction::DefaultList(_) => selection::list(&prepared.take_project()?.name),
+        CliAction::DefaultSet { harness, model, .. } => {
+            selection::set(&prepared.take_project()?.name, harness, model)
+        }
         CliAction::Login(_) => login::run(prepared.take_project()?, prepared.take_runtime()?),
         CliAction::Update(_) => update::run(prepared.take_project()?, prepared.take_runtime()?),
         CliAction::Check => check::run(prepared.take_project()?, prepared.take_runtime()?),

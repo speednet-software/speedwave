@@ -25,7 +25,16 @@ pub(crate) enum CliAction {
     Run {
         project: Option<String>,
         resume: Option<String>,
+        harness: Option<String>,
+        model: Option<String>,
     },
+    DefaultShow(Option<String>),
+    DefaultSet {
+        project: Option<String>,
+        harness: String,
+        model: String,
+    },
+    DefaultList(Option<String>),
     SettingsGet {
         scope: Scope,
         path: Option<String>,
@@ -94,7 +103,10 @@ impl CliAction {
             CliAction::Run { project, .. }
             | CliAction::Login(project)
             | CliAction::Logout(project)
-            | CliAction::Update(project) => project.as_deref(),
+            | CliAction::Update(project)
+            | CliAction::DefaultShow(project)
+            | CliAction::DefaultList(project)
+            | CliAction::DefaultSet { project, .. } => project.as_deref(),
             CliAction::PluginEnable { project, .. }
             | CliAction::PluginDisable { project, .. }
             | CliAction::PluginCredentialSet { project, .. }
@@ -136,6 +148,8 @@ mod tests {
             CliAction::Run {
                 project: Some("p".to_string()),
                 resume: None,
+                harness: None,
+                model: None,
             },
             CliAction::Login(Some("p".to_string())),
             CliAction::Logout(Some("p".to_string())),
@@ -193,6 +207,13 @@ mod tests {
                 project: "p".to_string(),
                 service: "slack".to_string(),
             },
+            CliAction::DefaultShow(Some("p".to_string())),
+            CliAction::DefaultList(Some("p".to_string())),
+            CliAction::DefaultSet {
+                project: Some("p".to_string()),
+                harness: "claude-code".to_string(),
+                model: "opus".to_string(),
+            },
         ];
         assert!(named.iter().all(|a| a.explicit_project() == Some("p")));
     }
@@ -203,8 +224,17 @@ mod tests {
             CliAction::Run {
                 project: None,
                 resume: None,
+                harness: None,
+                model: None,
             },
             CliAction::Login(None),
+            CliAction::DefaultShow(None),
+            CliAction::DefaultList(None),
+            CliAction::DefaultSet {
+                project: None,
+                harness: "claude-code".to_string(),
+                model: "opus".to_string(),
+            },
             CliAction::Check,
             CliAction::Init(Some("name".to_string())),
             CliAction::SelfUpdate,

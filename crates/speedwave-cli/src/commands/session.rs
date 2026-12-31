@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
-use speedwave_runtime::api::harness::{self, Interactive};
+use speedwave_runtime::api::harness::{self, HarnessPlugin, Interactive};
+use speedwave_runtime::api::llm_selection;
 use speedwave_runtime::api::oauth_refresh::{self, RefreshOutcome};
 use speedwave_runtime::api::resources;
 use speedwave_runtime::api::runtime::{
@@ -16,6 +17,7 @@ use speedwave_runtime::api::settings::{self, ApplyError, ApplyInput, Intent};
 
 use super::compose_inputs;
 use super::pii_ner::SessionDetector;
+use super::selection;
 use crate::paste_watcher::PasteWatcher;
 use crate::project_command::ProjectContext;
 use crate::{cli_logger, pty_session, redact_err, terminal_restore};
@@ -91,12 +93,20 @@ impl ReconnectWarnings {
     }
 }
 
+pub(super) struct Request<'a> {
+    pub(super) resume: Option<&'a str>,
+    pub(super) harness: Option<&'a str>,
+    pub(super) model: Option<&'a str>,
+}
+
 pub(super) fn run(
     project: ProjectContext,
     runtime: LockedRuntime,
-    resume: Option<&str>,
+    request: &Request<'_>,
 ) -> anyhow::Result<()> {
     speedwave_runtime::api::compose::ensure_provider_selected(&project.name)?;
+    let launch = llm_selection::interactive_launch(&project.name, request.harness, request.model)
+        .map_err(|e| selection::refused(e, &project.name))?;
     let attached = attach_to_running_stack(&project, &runtime, || {
         config::resolve_project_config(&project.name).map(|(resolved, _)| resolved.flags)
     })?;
@@ -122,11 +132,12 @@ pub(super) fn run(
         }
     });
 
-    require_sign_in(&project.name, &runtime)?;
+    require_sign_in(launch.plugin, &project.name, &runtime)?;
 
     let mut flags = started.flags.clone();
-    flags.extend(resume_argv(resume));
-    let interactive = Interactive::session(harness::claude_code(), &flags);
+    flags.extend(launch.flags);
+    flags.extend(resume_argv(request.resume));
+    let interactive = Interactive::session(launch.plugin, &flags);
     reconnect_warnings.hold();
     let terminal = cli_logger::hand_over_terminal();
     let exit_result = run_exec(
@@ -210,8 +221,11 @@ fn resume_hint(cli: &str, project: &str, session_id: Option<&str>) -> String {
     }
 }
 
-fn require_sign_in(project: &str, runtime: &LockedRuntime) -> anyhow::Result<()> {
-    let plugin = harness::claude_code();
+fn require_sign_in(
+    plugin: &HarnessPlugin,
+    project: &str,
+    runtime: &LockedRuntime,
+) -> anyhow::Result<()> {
     let probed = harness::check_signed_in(plugin, runtime, project, |_, _| Ok(()));
     sign_in_verdict(probed, &plugin.manifest().name, project)
 }

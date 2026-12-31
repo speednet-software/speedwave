@@ -268,6 +268,8 @@ mod tests {
         let action = CliAction::Run {
             project: Some("beta".to_string()),
             resume: None,
+            harness: None,
+            model: None,
         };
         assert_eq!(resolve_action_project(&action, &cfg).unwrap(), "beta");
     }
@@ -278,6 +280,8 @@ mod tests {
         let action = CliAction::Run {
             project: None,
             resume: None,
+            harness: None,
+            model: None,
         };
         assert_eq!(resolve_action_project(&action, &cfg).unwrap(), "beta");
     }
@@ -295,6 +299,8 @@ mod tests {
         let action = CliAction::Run {
             project: Some("typo".to_string()),
             resume: None,
+            harness: None,
+            model: None,
         };
         let err = resolve_action_project(&action, &cfg).unwrap_err();
         assert!(

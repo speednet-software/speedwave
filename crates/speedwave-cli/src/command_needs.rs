@@ -46,6 +46,9 @@ pub(crate) fn command_needs(action: &CliAction) -> CommandNeeds {
         CliAction::SettingsGet { scope, .. }
         | CliAction::SettingsSet { scope, .. }
         | CliAction::SettingsUnset { scope, .. } => offline(!matches!(scope, Scope::Machine)),
+        CliAction::DefaultShow(_) | CliAction::DefaultList(_) | CliAction::DefaultSet { .. } => {
+            offline(true)
+        }
         CliAction::PluginCredentialSet { .. }
         | CliAction::SecretSet { .. }
         | CliAction::SecretDelete { .. }
@@ -122,7 +125,13 @@ mod tests {
                 Some("550e8400-e29b-41d4-a716-446655440000".to_string()),
             ),
         ] {
-            assert_eq!(command_needs(&CliAction::Run { project, resume }), expected);
+            let run = CliAction::Run {
+                project,
+                resume,
+                harness: None,
+                model: None,
+            };
+            assert_eq!(command_needs(&run), expected);
         }
     }
 
@@ -213,6 +222,8 @@ mod tests {
             CliAction::Run {
                 project: None,
                 resume: None,
+                harness: None,
+                model: None,
             },
             CliAction::Login(None),
             CliAction::Logout(None),
@@ -231,6 +242,8 @@ mod tests {
             CliAction::Run {
                 project: None,
                 resume: None,
+                harness: None,
+                model: None,
             },
             CliAction::Login(None),
             CliAction::Update(None),
@@ -273,6 +286,19 @@ mod tests {
         assert_eq!(command_needs(&get), expected);
         assert_eq!(command_needs(&set), expected);
         assert_eq!(command_needs(&unset), expected);
+    }
+
+    #[test]
+    fn the_default_pair_commands_need_a_project_and_no_runtime() {
+        let expected = needs(true, RuntimeNeed::None, false, false);
+        let set = CliAction::DefaultSet {
+            project: None,
+            harness: "claude-code".to_string(),
+            model: "opus".to_string(),
+        };
+        assert_eq!(command_needs(&CliAction::DefaultShow(None)), expected);
+        assert_eq!(command_needs(&CliAction::DefaultList(None)), expected);
+        assert_eq!(command_needs(&set), expected);
     }
 
     #[test]

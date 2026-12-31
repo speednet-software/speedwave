@@ -5,7 +5,10 @@ use crate::cli_action::{CliAction, SchemaKind, Scope, SettingInput};
 
 const AFTER_HELP: &str = "\
 Without a command:
-  speedwave [--project <p>]  Start Claude Code for the default project (or <p>)
+  speedwave [--project <p>]  Start the default pair (harness and model) for the default project (or <p>)
+  speedwave [--harness <h>] [--model <m>[@<c>]]
+                             Start another pair once; the default pair stays as it is
+                             (<c> picks a configuration, `speedwave default list` shows the pairs)
 
 The default project is the one marked as default in Speedwave Desktop; `--project <p>`
 overrides it. The working directory does not select the project.
@@ -47,7 +50,7 @@ fn diagnostic(error: &clap::Error) -> Option<String> {
 #[command(
     name = "speedwave",
     version = env!("SPEEDWAVE_VERSION"),
-    about = "Run Claude Code in a hardened container per project",
+    about = "Run a coding agent harness in a hardened container per project",
     after_help = AFTER_HELP,
     args_conflicts_with_subcommands = true
 )]
@@ -61,6 +64,20 @@ struct Cli {
         help = "Continue the conversation with this session id"
     )]
     resume: Option<String>,
+    #[arg(
+        long,
+        value_name = "HARNESS",
+        value_parser = NonEmptyStringValueParser::new(),
+        help = "Start this harness once; the default pair stays as it is"
+    )]
+    harness: Option<String>,
+    #[arg(
+        long,
+        value_name = "MODEL",
+        value_parser = NonEmptyStringValueParser::new(),
+        help = "Start this model once, MODEL or MODEL@CONFIGURATION; the default pair stays as it is"
+    )]
+    model: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -82,6 +99,8 @@ enum Command {
     Login(OptionalProject),
     #[command(about = "Delete Claude Code credentials for the project")]
     Logout(OptionalProject),
+    #[command(about = "Show, change and list the default harness and model of the project")]
+    Default(DefaultArgs),
     #[command(about = "Rebuild container images for the default project (or <p>)")]
     Update(OptionalProject),
     #[command(about = "Download the latest speedwave CLI binary")]
@@ -115,6 +134,35 @@ enum Command {
 struct OptionalProject {
     #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
     project: Option<String>,
+}
+
+#[derive(Args)]
+struct DefaultArgs {
+    #[arg(
+        long,
+        value_name = "PROJECT",
+        value_parser = NonEmptyStringValueParser::new(),
+        global = true
+    )]
+    project: Option<String>,
+    #[command(subcommand)]
+    command: Option<DefaultCommand>,
+}
+
+#[derive(Subcommand)]
+enum DefaultCommand {
+    #[command(
+        about = "Make a harness and a model the default of the project",
+        after_help = "MODEL is a model name, or MODEL@CONFIGURATION when several configurations offer it. `speedwave default list` prints what can be set."
+    )]
+    Set {
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        harness: String,
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        model: String,
+    },
+    #[command(about = "List the harness and model pairs the project can start")]
+    List,
 }
 
 #[derive(Args)]
@@ -276,6 +324,8 @@ impl From<Cli> for CliAction {
             None => CliAction::Run {
                 project: cli.project,
                 resume: cli.resume,
+                harness: cli.harness,
+                model: cli.model,
             },
             Some(command) => command.into(),
         }
@@ -289,6 +339,7 @@ impl From<Command> for CliAction {
             Command::Init { name } => CliAction::Init(name),
             Command::Login(arg) => CliAction::Login(arg.project),
             Command::Logout(arg) => CliAction::Logout(arg.project),
+            Command::Default(args) => args.into(),
             Command::Update(arg) => CliAction::Update(arg.project),
             Command::SelfUpdate => CliAction::SelfUpdate,
             Command::Plugin(plugin) => plugin.into(),
@@ -305,6 +356,21 @@ impl From<Command> for CliAction {
                 dry_run,
                 yes,
                 json,
+            },
+        }
+    }
+}
+
+impl From<DefaultArgs> for CliAction {
+    fn from(args: DefaultArgs) -> Self {
+        let project = args.project;
+        match args.command {
+            None => CliAction::DefaultShow(project),
+            Some(DefaultCommand::List) => CliAction::DefaultList(project),
+            Some(DefaultCommand::Set { harness, model }) => CliAction::DefaultSet {
+                project,
+                harness,
+                model,
             },
         }
     }
@@ -460,7 +526,21 @@ mod tests {
     }
 
     fn run(project: Option<String>, resume: Option<String>) -> CliAction {
-        CliAction::Run { project, resume }
+        CliAction::Run {
+            project,
+            resume,
+            harness: None,
+            model: None,
+        }
+    }
+
+    fn run_pair(harness: Option<&str>, model: Option<&str>) -> CliAction {
+        CliAction::Run {
+            project: None,
+            resume: None,
+            harness: harness.map(str::to_string),
+            model: model.map(str::to_string),
+        }
     }
 
     #[test]
@@ -496,6 +576,139 @@ mod tests {
             &["speedwave", "--resume"][..],
             &["speedwave", "--resume="],
             &["speedwave", "--resume", "not-a-uuid"],
+        ] {
+            assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn harness_and_model_flags_start_another_pair() {
+        assert_eq!(
+            parse(&["speedwave", "--harness", "codex", "--model", "gpt-5.5"]),
+            run_pair(Some("codex"), Some("gpt-5.5"))
+        );
+        assert_eq!(
+            parse(&["speedwave", "--model=opus@anthropic"]),
+            run_pair(None, Some("opus@anthropic"))
+        );
+        assert_eq!(
+            parse(&["speedwave", "--harness=claude-code"]),
+            run_pair(Some("claude-code"), None)
+        );
+    }
+
+    #[test]
+    fn harness_and_model_flags_combine_with_a_project_and_a_resume() {
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "--project",
+                "acme",
+                "--model",
+                "opus",
+                "--resume",
+                id
+            ]),
+            CliAction::Run {
+                project: some("acme"),
+                resume: some(id),
+                harness: None,
+                model: some("opus"),
+            }
+        );
+    }
+
+    #[test]
+    fn harness_and_model_flags_with_a_missing_or_empty_value_are_usage_errors() {
+        for parts in [
+            &["speedwave", "--harness"][..],
+            &["speedwave", "--harness="],
+            &["speedwave", "--model"],
+            &["speedwave", "--model="],
+        ] {
+            assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn harness_and_model_flags_are_not_flags_of_the_subcommands() {
+        for parts in [
+            &["speedwave", "login", "--model", "opus"][..],
+            &["speedwave", "--harness", "codex", "login"],
+            &["speedwave", "default", "--harness", "codex"],
+        ] {
+            assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn default_shows_sets_and_lists_the_pair_with_either_project_form() {
+        assert_eq!(
+            parse(&["speedwave", "default"]),
+            CliAction::DefaultShow(None)
+        );
+        assert_eq!(
+            parse(&["speedwave", "default", "--project", "acme"]),
+            CliAction::DefaultShow(some("acme"))
+        );
+        assert_eq!(
+            parse(&["speedwave", "default", "list"]),
+            CliAction::DefaultList(None)
+        );
+        assert_eq!(
+            parse(&["speedwave", "default", "list", "--project=acme"]),
+            CliAction::DefaultList(some("acme"))
+        );
+        assert_eq!(
+            parse(&["speedwave", "default", "--project", "acme", "list"]),
+            CliAction::DefaultList(some("acme"))
+        );
+        let set = |project: Option<&str>| CliAction::DefaultSet {
+            project: project.map(str::to_string),
+            harness: "claude-code".to_string(),
+            model: "opus@anthropic".to_string(),
+        };
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "default",
+                "set",
+                "claude-code",
+                "opus@anthropic"
+            ]),
+            set(None)
+        );
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "default",
+                "set",
+                "claude-code",
+                "opus@anthropic",
+                "--project",
+                "acme"
+            ]),
+            set(Some("acme"))
+        );
+    }
+
+    #[test]
+    fn default_with_missing_empty_or_extra_arguments_is_a_usage_error() {
+        for parts in [
+            &["speedwave", "default", "set"][..],
+            &["speedwave", "default", "set", "claude-code"],
+            &["speedwave", "default", "set", "", "opus"],
+            &["speedwave", "default", "set", "claude-code", ""],
+            &["speedwave", "default", "set", "a", "b", "c"],
+            &["speedwave", "default", "list", "junk"],
+            &["speedwave", "default", "junk"],
+            &[
+                "speedwave",
+                "default",
+                "--resume",
+                "550e8400-e29b-41d4-a716-446655440000",
+            ],
         ] {
             assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
         }
@@ -1222,7 +1435,9 @@ mod tests {
         let text = parse_error(&["speedwave", "--help"]).to_string();
 
         assert!(
-            text.contains("Start Claude Code for the default project (or <p>)"),
+            text.contains(
+                "Start the default pair (harness and model) for the default project (or <p>)"
+            ),
             "{text}"
         );
         assert!(
@@ -1233,9 +1448,26 @@ mod tests {
     }
 
     #[test]
+    fn help_describes_the_pair_flags_and_the_default_subcommands() {
+        let top = parse_error(&["speedwave", "--help"]).to_string();
+        let set = parse_error(&["speedwave", "default", "set", "--help"]).to_string();
+        let default = parse_error(&["speedwave", "default", "--help"]).to_string();
+
+        assert!(top.contains("--harness <HARNESS>"), "{top}");
+        assert!(top.contains("--model <MODEL>"), "{top}");
+        assert!(top.contains("speedwave default list"), "{top}");
+        assert!(set.contains("MODEL@CONFIGURATION"), "{set}");
+        assert!(default.contains("--project <PROJECT>"), "{default}");
+        assert!(
+            default.contains("set") && default.contains("list"),
+            "{default}"
+        );
+    }
+
+    #[test]
     fn help_lists_the_new_commands() {
         let text = parse_error(&["speedwave", "--help"]).to_string();
-        for command in ["settings", "secret", "integration", "apply"] {
+        for command in ["settings", "secret", "integration", "apply", "default"] {
             assert!(text.contains(command), "{command} missing from: {text}");
         }
     }
