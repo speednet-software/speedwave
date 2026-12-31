@@ -635,7 +635,7 @@ mod tests {
     fn a_trusted_codex_gets_the_chatgpt_route_that_forwards_the_client_headers() {
         let rendered = render_responses(&openai_configurations(), &[codex_description(true)]);
 
-        let route = route_of(&rendered, "chatgpt").expect("a chatgpt route");
+        let route = route_of(&rendered, "chatgpt").unwrap();
         assert_eq!(route["format"], "responses");
         assert_eq!(route["auth"], "passthrough");
         assert_eq!(route["base_url"], "https://chatgpt.com/backend-api/codex");
@@ -680,7 +680,7 @@ mod tests {
     fn the_openai_key_route_swaps_in_the_key_from_tokens() {
         let rendered = render_responses(&openai_configurations(), &[codex_description(true)]);
 
-        let route = route_of(&rendered, "openai").expect("an openai route");
+        let route = route_of(&rendered, "openai").unwrap();
         assert_eq!(route["format"], "responses");
         assert_eq!(route["auth"]["swap_env"], "SPW_KEY_OPENAI");
         assert_eq!(route["auth"]["scheme"], "bearer");

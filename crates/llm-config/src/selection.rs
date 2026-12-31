@@ -215,6 +215,7 @@ fn split_selector(text: &str) -> (&str, Option<&str>) {
 }
 
 #[cfg(test)]
+#[expect(clippy::expect_used, reason = "test code")]
 mod tests {
     use super::*;
     use crate::compatibility::HarnessDescription;

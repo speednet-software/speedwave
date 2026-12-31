@@ -61,7 +61,7 @@ pub fn available_pairs(project: &str) -> Result<Pairs, SelectionError> {
 }
 
 /// Like [`available_pairs`], for an explicit data directory.
-pub fn available_pairs_in(data_dir: &Path, project: &str) -> Result<Pairs, SelectionError> {
+pub(crate) fn available_pairs_in(data_dir: &Path, project: &str) -> Result<Pairs, SelectionError> {
     let settings = restricted_settings_in(data_dir, project)?;
     let experimental = settings::load_machine_in(data_dir)
         .map_err(|e| SelectionError::Settings(e.to_string()))?
@@ -80,7 +80,7 @@ pub fn resolve_selection(
 }
 
 /// Like [`resolve_selection`], for an explicit data directory.
-pub fn resolve_selection_in(
+pub(crate) fn resolve_selection_in(
     data_dir: &Path,
     project: &str,
     harness: &str,
@@ -99,7 +99,7 @@ pub fn default_pair(project: &str) -> Result<Option<DefaultPair>, SelectionError
 }
 
 /// Like [`default_pair`], for an explicit data directory.
-pub fn default_pair_in(
+pub(crate) fn default_pair_in(
     data_dir: &Path,
     project: &str,
 ) -> Result<Option<DefaultPair>, SelectionError> {
@@ -115,7 +115,7 @@ pub fn set_default_pair(project: &str, pair: &DefaultPair) -> Result<(), Selecti
 }
 
 /// Like [`set_default_pair`], for an explicit data directory.
-pub fn set_default_pair_in(
+pub(crate) fn set_default_pair_in(
     data_dir: &Path,
     project: &str,
     pair: &DefaultPair,
@@ -168,11 +168,7 @@ fn models_of(harness: &str, configuration: &Configuration) -> Vec<String> {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "test assertions may unwrap and expect freely"
-)]
+#[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
     use crate::config::{LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind};
