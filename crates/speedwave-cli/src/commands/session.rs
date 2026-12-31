@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::harness::Interactive;
-use speedwave_runtime::api::llm_selection;
+use speedwave_runtime::api::llm_selection::{self, ConversationPair};
 use speedwave_runtime::api::oauth_refresh::{self, RefreshOutcome};
 use speedwave_runtime::api::resources;
 use speedwave_runtime::api::runtime::{
@@ -155,7 +155,12 @@ pub(super) fn run(
     let cli = consts::derive_cli_binary_name_from(consts::data_dir());
     err!(
         "{}",
-        resume_hint(&cli, &project.name, session_id.as_deref())
+        resume_hint(
+            &cli,
+            &project.name,
+            session.conversation(),
+            session_id.as_deref()
+        )
     );
     started.release_detector_at_exit();
     std::process::exit(exit.code)
@@ -208,12 +213,30 @@ fn resume_argv(resume: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn resume_hint(cli: &str, project: &str, session_id: Option<&str>) -> String {
+fn resume_hint(
+    cli: &str,
+    project: &str,
+    ran: &ConversationPair,
+    session_id: Option<&str>,
+) -> String {
     match session_id {
-        Some(id) => format!("Resume this session with: {cli} --project {project} --resume {id}"),
+        Some(id) => format!(
+            "Resume this session with: {cli} --project {project} --harness {} --model {} --resume {id}",
+            ran.harness(),
+            shell_word(&ran.selector())
+        ),
         None => {
             format!("Run `{cli} --project {project}` and type /resume to continue a conversation")
         }
+    }
+}
+
+fn shell_word(word: &str) -> String {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "._/@:-".contains(c);
+    if word.chars().all(is_plain) {
+        word.to_string()
+    } else {
+        format!("'{word}'")
     }
 }
 
@@ -519,22 +542,41 @@ mod tests {
         assert!(handles.up_projects().is_empty());
     }
 
+    fn ran(model: Option<&str>, configuration: &str) -> ConversationPair {
+        serde_json::from_value(serde_json::json!({
+            "harness": "claude-code",
+            "model": model,
+            "configuration_id": configuration,
+        }))
+        .unwrap()
+    }
+
     #[test]
-    fn the_resume_hint_names_the_command_that_returns_to_the_session() {
-        assert_eq!(
-            resume_hint(
-                "speedwave-dev",
-                "acme",
-                Some("550e8400-e29b-41d4-a716-446655440000")
+    fn the_resume_hint_names_the_pair_the_session_ran_on() {
+        for (pair, model) in [
+            (ran(Some("vendor/x"), "openrouter"), "vendor/x@openrouter"),
+            (ran(None, "anthropic"), "default@anthropic"),
+            (
+                ran(Some("claude-opus-4-6[1m]"), "anthropic"),
+                "'claude-opus-4-6[1m]@anthropic'",
             ),
-            "Resume this session with: speedwave-dev --project acme --resume 550e8400-e29b-41d4-a716-446655440000"
-        );
+        ] {
+            assert_eq!(
+                resume_hint(
+                    "speedwave-dev",
+                    "acme",
+                    &pair,
+                    Some("550e8400-e29b-41d4-a716-446655440000")
+                ),
+                format!("Resume this session with: speedwave-dev --project acme --harness claude-code --model {model} --resume 550e8400-e29b-41d4-a716-446655440000")
+            );
+        }
     }
 
     #[test]
     fn the_resume_hint_without_a_session_id_points_to_the_resume_command_of_claude_code() {
         assert_eq!(
-            resume_hint("speedwave", "acme", None),
+            resume_hint("speedwave", "acme", &ran(None, "anthropic"), None),
             "Run `speedwave --project acme` and type /resume to continue a conversation"
         );
     }

@@ -1,7 +1,7 @@
 use crate::compatibility::{EnabledHarnesses, HarnessDescription};
-use crate::configuration::{Configuration, ConversationPair, DefaultPair};
+use crate::configuration::{selector_of, Configuration, ConversationPair, DefaultPair};
 use crate::kind::Kind;
-use crate::model::same_model;
+use crate::model::{same_model, DEFAULT_MODEL_ALIAS};
 use crate::validation::is_valid_model;
 use serde::Serialize;
 
@@ -150,11 +150,7 @@ impl std::error::Error for ResolveError {}
 
 impl Pair {
     fn selector(&self) -> String {
-        format!(
-            "{}@{}",
-            self.model.as_deref().unwrap_or_default(),
-            self.configuration_id
-        )
+        selector_of(self.model.as_deref(), &self.configuration_id)
     }
 }
 
@@ -329,20 +325,27 @@ impl Pairs {
     }
 
     /// The one pair a request names.
-    pub fn resolve(&self, harness: &str, text: &str) -> Result<&Pair, ResolveError> {
+    pub fn resolve(&self, harness: &str, text: &str) -> Result<Pair, ResolveError> {
         let of_harness = self.of_harness(harness)?;
         let (stem, suffix) = split_selector(text);
         let configuration =
             suffix.filter(|id| of_harness.iter().any(|pair| pair.configuration_id == *id));
         let model = if configuration.is_some() { stem } else { text };
-        let matching: Vec<&Pair> = of_harness
-            .iter()
-            .copied()
+        let matching: Vec<Pair> = self
+            .offered_by(harness)
+            .into_iter()
             .filter(|pair| configuration.is_none_or(|id| pair.configuration_id == id))
-            .filter(|pair| pair.model.as_deref() == Some(model))
+            .filter(|pair| {
+                self.model_named(pair)
+                    .is_some_and(|named| same_model(named, model))
+            })
+            .map(|pair| Pair {
+                model: pair.model.map(|_| model.to_string()),
+                ..pair
+            })
             .collect();
         match (matching.as_slice(), suffix) {
-            ([pair], _) => Ok(pair),
+            ([pair], _) => Ok(pair.clone()),
             ([], Some(unmatched)) if configuration.is_none() => {
                 Err(ResolveError::UnknownConfiguration {
                     harness: harness.to_string(),
@@ -355,9 +358,16 @@ impl Pairs {
             }),
             (several, _) => Err(ResolveError::Ambiguous {
                 model: model.to_string(),
-                candidates: several.iter().map(|pair| (*pair).clone()).collect(),
+                candidates: several.to_vec(),
             }),
         }
+    }
+
+    fn model_named<'a>(&self, pair: &'a Pair) -> Option<&'a str> {
+        let of_an_account = self.account_configurations.contains(&pair.configuration_id);
+        pair.model
+            .as_deref()
+            .or(of_an_account.then_some(DEFAULT_MODEL_ALIAS))
     }
 
     /// The pair a request for `harness` starts.
@@ -704,6 +714,42 @@ mod tests {
             found.first_of("codex").map(|pair| pair.selector()),
             Err(ResolveError::NoCompatibleConfiguration("codex".to_string()))
         );
+    }
+
+    #[test]
+    fn the_default_alias_resolves_to_the_account_default_of_its_configuration() {
+        let found = pairs(true);
+
+        for text in ["default", "default@anthropic"] {
+            let pair = found.resolve("claude-code", text).expect("one pair");
+
+            assert_eq!(pair.model, None, "{text}");
+            assert_eq!(pair.configuration_id, "anthropic", "{text}");
+        }
+        assert_eq!(
+            found
+                .resolve("claude-code", "default@openrouter")
+                .map(|pair| pair.selector()),
+            Err(ResolveError::UnknownModel {
+                harness: "claude-code".to_string(),
+                model: "default".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn another_spelling_of_a_listed_anthropic_model_resolves_and_is_kept() {
+        let all = harnesses();
+        let subscription = [Configuration::new("anthropic", Kind::AnthropicSubscription)];
+        let found = Pairs::of(&EnabledHarnesses::of(&all, false), &subscription, |_, _| {
+            vec!["claude-opus-5".to_string()]
+        });
+
+        let pair = found
+            .resolve("claude-code", "claude-opus-5[1m]@anthropic")
+            .expect("one pair");
+
+        assert_eq!(pair.model.as_deref(), Some("claude-opus-5[1m]"));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use crate::kind::Kind;
+use crate::model::DEFAULT_MODEL_ALIAS;
 use crate::validation::is_valid_model;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -122,6 +123,11 @@ impl ConversationPair {
         self.model().filter(|_| kind.is_anthropic())
     }
 
+    /// The text `--model` takes for the pair.
+    pub fn selector(&self) -> String {
+        selector_of(self.model(), &self.configuration_id)
+    }
+
     /// The pair on another model and window of its configuration.
     pub fn with_model(&self, model: Option<String>, context_tokens: Option<u32>) -> Self {
         Self {
@@ -146,6 +152,13 @@ impl ConversationPair {
             context_tokens: context_tokens.or(self.context_tokens.filter(|_| same)),
         }
     }
+}
+
+pub(crate) fn selector_of(model: Option<&str>, configuration_id: &str) -> String {
+    format!(
+        "{}@{configuration_id}",
+        model.unwrap_or(DEFAULT_MODEL_ALIAS)
+    )
 }
 
 #[cfg(test)]
@@ -191,6 +204,15 @@ mod tests {
             conversation_on(default),
             conversation(Some("vendor/x"), None)
         );
+    }
+
+    #[test]
+    fn the_selector_names_the_model_or_the_account_default_with_the_configuration() {
+        assert_eq!(
+            conversation(Some("vendor/x"), None).selector(),
+            "vendor/x@any"
+        );
+        assert_eq!(conversation(None, None).selector(), "default@any");
     }
 
     #[test]
