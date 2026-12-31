@@ -144,6 +144,7 @@ pub struct FrameReceiver {
     key: Option<AeadKey>,
     next_seq: u64,
     seen_ids: HashSet<FrameId>,
+    hello_seen: bool,
 }
 
 impl FrameReceiver {
@@ -155,6 +156,7 @@ impl FrameReceiver {
             key: None,
             next_seq: 0,
             seen_ids: HashSet::new(),
+            hello_seen: false,
         }
     }
 
@@ -184,6 +186,10 @@ impl FrameReceiver {
             FrameError::WrongDirection,
         )?;
         ensure(in_stage(wire.frame_type, stage), FrameError::WrongStage)?;
+        ensure(
+            stage == Stage::Session || self.hello_seen || may_open_handshake(wire.frame_type),
+            FrameError::WrongStage,
+        )?;
         let body =
             Body::parse(wire.frame_type, wire.body.get()).map_err(|_| FrameError::Malformed)?;
         ensure(
@@ -198,6 +204,7 @@ impl FrameReceiver {
             self.next_seq += 1;
         } else {
             self.seen_ids.insert(wire.id.clone());
+            self.hello_seen = self.hello_seen || is_hello(wire.frame_type);
         }
         Ok(Frame {
             version: wire.version,
@@ -432,6 +439,14 @@ fn ensure(condition: bool, error: FrameError) -> Result<(), FrameError> {
     }
 }
 
+fn is_hello(frame_type: FrameType) -> bool {
+    matches!(frame_type, FrameType::ClientHello | FrameType::ServerHello)
+}
+
+fn may_open_handshake(frame_type: FrameType) -> bool {
+    is_hello(frame_type) || frame_type.stage().is_none()
+}
+
 fn hello_max(body: &Body) -> Option<u32> {
     match body {
         Body::ClientHello(hello) => Some(hello.protocol_max),
@@ -575,6 +590,64 @@ mod tests {
             Err(FrameError::Malformed)
         );
         assert!(receiver.receive(text.as_bytes()).is_ok());
+    }
+
+    fn proof_frame(direction: Direction, frame_type: FrameType) -> String {
+        let proof = crate::body::ProofBody {
+            proof: speedwave_secure_channel::Digest::new([0; 32]),
+        };
+        let body = match frame_type {
+            FrameType::AuthProof => Body::AuthProof(proof),
+            FrameType::PairDone => Body::PairDone(proof),
+            _ => Body::AuthConfirm(proof),
+        };
+        FrameSender::new(direction)
+            .send(id("a"), None, &body)
+            .unwrap_or_else(|_| panic!("send"))
+    }
+
+    #[test]
+    fn a_handshake_frame_before_the_hello_of_its_direction_is_refused() {
+        for (direction, frame_type) in [
+            (Direction::ClientToServer, FrameType::AuthProof),
+            (Direction::ServerToClient, FrameType::PairDone),
+            (Direction::ServerToClient, FrameType::AuthConfirm),
+        ] {
+            let frame = proof_frame(direction, frame_type);
+            let mut receiver = FrameReceiver::new(direction);
+            assert_eq!(
+                receiver.receive(frame.as_bytes()),
+                Err(FrameError::WrongStage),
+                "{frame_type:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn error_and_bye_are_accepted_before_the_hello() {
+        for direction in [Direction::ClientToServer, Direction::ServerToClient] {
+            let frame = FrameSender::new(direction)
+                .send(id("a"), None, &bye())
+                .unwrap_or_else(|_| panic!("send"));
+            assert!(FrameReceiver::new(direction)
+                .receive(frame.as_bytes())
+                .is_ok());
+        }
+    }
+
+    #[test]
+    fn an_error_or_a_bye_is_not_a_hello() {
+        let direction = Direction::ClientToServer;
+        let bye_frame = FrameSender::new(Direction::ClientToServer)
+            .send(id("a"), None, &bye())
+            .unwrap_or_else(|_| panic!("send"));
+        let proof = proof_frame(direction, FrameType::AuthProof);
+        let mut receiver = FrameReceiver::new(direction);
+        assert!(receiver.receive(bye_frame.as_bytes()).is_ok());
+        assert_eq!(
+            receiver.receive(proof.as_bytes()),
+            Err(FrameError::WrongStage)
+        );
     }
 
     #[test]

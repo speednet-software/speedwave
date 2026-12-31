@@ -15,7 +15,7 @@ use speedwave_remote_protocol::{
     pair_transcript_hash, pairing_key, protocol_schema, server_auth_proof, session_keys, AeadKey,
     AnsweredOn, AuthOkBody, Block, Body, ByeBody, ByeReason, ClientHelloBody, DeviceChangedBody,
     DeviceKind, DeviceName, Digest, Direction, EcdhKeyPair, EffortLevel, EffortSetBody, EmptyBody,
-    EphemeralKeyPair, ErrorBody, ErrorCode, EventKind, FrameId, FrameSender, HelloMode,
+    EphemeralKeyPair, ErrorBody, ErrorCode, EventKind, FrameId, FrameSender, FrameType, HelloMode,
     HistoryBody, HistoryCursor, HistoryPageBody, InstallId, Level, Message, MessageId,
     MessageSendBody, ModelId, ModelSetBody, Nonce, PairMethod, PairRequestBody, PairTranscript,
     PairingId, PairingKey, ProjectInfo, ProjectName, ProjectsBody, ProofBody, PublicKey, QrKind,
@@ -958,10 +958,17 @@ fn valid_entry(d: &Derived, case: &Valid) -> Value {
         .send(id(case.id), case.re.map(id), &case.body)
         .unwrap();
     let frame_type = case.body.frame_type();
+    let after: &[&str] = match frame_type {
+        FrameType::PairRequest => &["client.hello"],
+        FrameType::AuthProof => &["client.hello auth"],
+        FrameType::PairDone | FrameType::AuthConfirm => &["server.hello"],
+        _ => &[],
+    };
     json!({
         "name": case.name,
         "direction": direction_name(case.direction),
         "stage": if case.sealed { "session" } else { "handshake" },
+        "after": after,
         "frame": frame,
         "inner": case.sealed.then(|| open_frame(key_bytes(d, case.direction), &frame)),
         "key": case.sealed.then(|| key_name(case.direction)),
@@ -1288,10 +1295,31 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             BadFrame,
         ),
         invalid(
-            "auth.confirm before auth.proof",
+            "auth.proof before client.hello",
             ToServer,
             None,
-            vec![auth_hello.clone(), auth_confirm],
+            vec![auth_proof],
+            BadFrame,
+        ),
+        invalid(
+            "pair.request before client.hello",
+            ToServer,
+            None,
+            vec![frame_of(valid, "pair.request")],
+            BadFrame,
+        ),
+        invalid(
+            "pair.done before server.hello",
+            ToClient,
+            None,
+            vec![frame_of(valid, "pair.done")],
+            BadFrame,
+        ),
+        invalid(
+            "auth.confirm before server.hello",
+            ToClient,
+            None,
+            vec![auth_confirm],
             BadFrame,
         ),
         invalid(

@@ -1,13 +1,23 @@
 [
   {
-    "direction": "client_to_server",
+    "direction": "server_to_client",
     "expected_error": "BAD_FRAME",
     "frames": [
-      "{\"v\":1,\"type\":\"client.hello\",\"id\":\"c1\",\"re\":null,\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"app_version\":\"1.0.0\",\"capabilities\":[],\"mode\":\"auth\",\"pairing_id\":null,\"client_nonce\":\"oaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v8A\",\"eph_pub\":\"BDwGscf8aZzNd2QfRvDASSz9dr94Tk7Rlo8Trh1kZWjLrpC0j3z0rP3k_AmxJMQkrrpm9gSu8YxyAb4GJyuQWJk\"}}",
       "{\"v\":1,\"type\":\"auth.confirm\",\"id\":\"s2\",\"re\":\"c2\",\"body\":{\"proof\":\"zepqJWfiGhZAjAeYYRBk48cVcr5tYpYSHs_V8sdoPk4\"}}"
     ],
     "key": null,
-    "name": "auth.confirm before auth.proof",
+    "name": "auth.confirm before server.hello",
+    "pad_to_bytes": null,
+    "stage": "handshake"
+  },
+  {
+    "direction": "client_to_server",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"auth.proof\",\"id\":\"c2\",\"re\":\"s1\",\"body\":{\"proof\":\"q7ERDgA2BLkwY-stW4p5TT0DkICjTrPHeBbG8Zhi0jw\"}}"
+    ],
+    "key": null,
+    "name": "auth.proof before client.hello",
     "pad_to_bytes": null,
     "stage": "handshake"
   },
@@ -327,6 +337,28 @@
     ],
     "key": null,
     "name": "padded base64url",
+    "pad_to_bytes": null,
+    "stage": "handshake"
+  },
+  {
+    "direction": "server_to_client",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"pair.done\",\"id\":\"s2\",\"re\":\"c2\",\"body\":{\"proof\":\"X_Jn3f7plyMG85bh3vcoTNtTI3Kklei3rzMuu4Y1Wrk\"}}"
+    ],
+    "key": null,
+    "name": "pair.done before server.hello",
+    "pad_to_bytes": null,
+    "stage": "handshake"
+  },
+  {
+    "direction": "client_to_server",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"pair.request\",\"id\":\"c2\",\"re\":null,\"body\":{\"method\":\"qr\",\"install_id\":\"6f9619ff-8b86-4d01-b42d-00c04fc964ff\",\"device_name\":\"Pixel 9\",\"device_kind\":\"phone\",\"device_pub\":\"BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q\",\"proof\":\"PivcbU1o0mNRs7_VitsjgLeQtZOf2MudviWn4DvrFgw\"}}"
+    ],
+    "key": null,
+    "name": "pair.request before client.hello",
     "pad_to_bytes": null,
     "stage": "handshake"
   },

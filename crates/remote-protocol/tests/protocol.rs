@@ -168,7 +168,13 @@ fn every_valid_frame_is_accepted_and_rebuilt_byte_for_byte() {
     for case in valid.as_array().unwrap() {
         let name = text(case, "name");
         let frame_text = text(case, "frame");
-        let frame = receiver(&crypto, case)
+        let mut receiver = receiver(&crypto, case);
+        for earlier in case["after"].as_array().unwrap() {
+            receiver
+                .receive(frame_of(&valid, earlier.as_str().unwrap()).as_bytes())
+                .unwrap_or_else(|e| panic!("{name}: earlier frame refused: {e}"));
+        }
+        let frame = receiver
             .receive(frame_text.as_bytes())
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         types_seen.insert(frame.frame_type());
@@ -195,6 +201,16 @@ fn every_valid_frame_is_accepted_and_rebuilt_byte_for_byte() {
         events_seen.len(),
         speedwave_remote_protocol::EventKind::ALL.len()
     );
+}
+
+fn frame_of<'a>(valid: &'a Value, name: &str) -> &'a str {
+    let case = valid
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| text(case, "name") == name)
+        .unwrap();
+    text(case, "frame")
 }
 
 fn array_of(text: &str, keys: &[&str]) -> String {
@@ -341,7 +357,10 @@ fn the_invalid_cases_cover_what_the_spec_requires() {
         "sealed frame before auth.ok",
         "plain frame after auth.ok",
         "repeated id before auth.ok",
-        "auth.confirm before auth.proof",
+        "auth.proof before client.hello",
+        "pair.request before client.hello",
+        "pair.done before server.hello",
+        "auth.confirm before server.hello",
         "bad tag",
         "wrong seq",
         "repeated frame",
@@ -729,22 +748,24 @@ fn the_sender_refuses_what_the_receiver_would_refuse() {
 fn after_set_version_another_v_is_refused_in_both_stages() {
     let c = fixture("crypto-v1.json");
     let valid = fixture("frames-valid.json");
-    let plain = text(
-        valid
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|case| text(case, "name") == "pair.done")
-            .unwrap(),
-        "frame",
-    );
     let mut handshake = FrameReceiver::new(Direction::ServerToClient);
+    handshake
+        .receive(frame_of(&valid, "server.hello").as_bytes())
+        .unwrap();
     handshake.set_version(2);
-    assert_eq!(code_of(handshake.receive(plain.as_bytes())), "BAD_FRAME");
+    assert_eq!(
+        handshake
+            .receive(frame_of(&valid, "pair.done").as_bytes())
+            .err(),
+        Some(FrameError::WrongVersion)
+    );
     let (mut sender, mut receiver) = authenticated(&c, Direction::ClientToServer);
     let frame = ping(&mut sender, "c3");
     receiver.set_version(2);
-    assert_eq!(code_of(receiver.receive(frame.as_bytes())), "BAD_FRAME");
+    assert_eq!(
+        receiver.receive(frame.as_bytes()).err(),
+        Some(FrameError::WrongVersion)
+    );
 }
 
 #[test]
