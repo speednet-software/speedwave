@@ -3,7 +3,7 @@
  * The exact tool count is pinned by `metadata.test.ts`, not restated here.
  */
 
-import { ToolDefinition, withDeclaredParams } from '@speedwave/mcp-shared';
+import { ToolDefinition, withDeclaredParams, type GetClient } from '@speedwave/mcp-shared';
 import { GitLabClient } from '../client.js';
 import { createProjectTools } from './project-tools.js';
 import { createUserTools } from './user-tools.js';
@@ -20,25 +20,24 @@ import { createLabelTools } from './label-tools.js';
 import { createReleaseTools } from './release-tools.js';
 
 /**
- * Builds every GitLab tool definition, each guarded by `withDeclaredParams` so an argument the
- * schema does not declare is rejected instead of silently dropped.
- * @param client - GitLab client instance
+ * Builds the full list of GitLab tool definitions.
+ * @param getClient - Returns the current GitLab client
  */
-export function createToolDefinitions(client: GitLabClient | null): ToolDefinition[] {
+export function createToolDefinitions(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [
-    ...createProjectTools(client),
-    ...createUserTools(client),
-    ...createMrTools(client),
-    ...createMrNotesTools(client),
-    ...createDiscussionTools(client),
-    ...createBranchTools(client),
-    ...createCommitTools(client),
-    ...createPipelineTools(client),
-    ...createRepositoryTools(client),
-    ...createArtifactTools(client),
-    ...createIssueTools(client),
-    ...createLabelTools(client),
-    ...createReleaseTools(client),
+    ...createProjectTools(getClient),
+    ...createUserTools(getClient),
+    ...createMrTools(getClient),
+    ...createMrNotesTools(getClient),
+    ...createDiscussionTools(getClient),
+    ...createBranchTools(getClient),
+    ...createCommitTools(getClient),
+    ...createPipelineTools(getClient),
+    ...createRepositoryTools(getClient),
+    ...createArtifactTools(getClient),
+    ...createIssueTools(getClient),
+    ...createLabelTools(getClient),
+    ...createReleaseTools(getClient),
   ].map(({ tool, handler }) => ({ tool, handler: withDeclaredParams(tool, handler) }));
 }
 

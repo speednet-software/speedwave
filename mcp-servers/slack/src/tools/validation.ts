@@ -1,10 +1,8 @@
-/**
- * Validation helpers re-exporting the shared Family-A wrapper.
- */
-
 import {
   withResultValidation,
   notConfiguredMessage,
+  clientIfConfigured,
+  type GetClient,
   teachingToolResult,
   type ToolResult,
   type ToolsCallResult,
@@ -15,22 +13,19 @@ import { InvalidParamError } from '../invalid-param.js';
 export type { ToolResult };
 
 /**
- * Gate: returns NOT_CONFIGURED when clients._tokensStatus is 'missing'.
- * @param clients - Slack client container
+ * Wrap a handler that needs the Slack client.
+ * @param getClient - Returns the current Slack client container
  */
-export function withClients(clients: SlackClients) {
+export function withClients(getClient: GetClient<SlackClients>) {
   return <T>(handler: (c: SlackClients, p: T) => Promise<ToolResult>) =>
     async (params: T): Promise<ToolResult> => {
-      if (clients._tokensStatus === 'missing') {
-        return {
-          success: false,
-          error: {
-            code: 'NOT_CONFIGURED',
-            message: notConfiguredMessage('Slack'),
-          },
-        };
-      }
-      return handler(clients, params);
+      const clients = await clientIfConfigured(getClient);
+      return clients
+        ? handler(clients, params)
+        : {
+            success: false,
+            error: { code: 'NOT_CONFIGURED', message: notConfiguredMessage('Slack') },
+          };
     };
 }
 

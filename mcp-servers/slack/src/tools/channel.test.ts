@@ -3,6 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 import { withSetupGuidance, RefreshLock } from '@speedwave/mcp-shared';
 import {
   handleSendChannel,
@@ -34,17 +35,6 @@ vi.mock('../user-directory.js', () => ({
 
 import * as client from '../client.js';
 import { enrichMessagesWithAuthors } from '../user-directory.js';
-import { WebClient } from '@slack/web-api';
-
-/** Helper: clients object representing "tokens missing" — replaces null. */
-function unconfiguredClients(): SlackClients {
-  return {
-    user: new WebClient('xoxp-not-configured'),
-    tokenState: { accessToken: '' },
-    lock: new RefreshLock(),
-    _tokensStatus: 'missing',
-  };
-}
 
 describe('channel-tools', () => {
   let mockClients: SlackClients;
@@ -55,7 +45,6 @@ describe('channel-tools', () => {
       user: {} as any,
       tokenState: { accessToken: 'xoxp-test' },
       lock: new RefreshLock(),
-      _tokensStatus: 'present',
     };
   });
 
@@ -487,7 +476,7 @@ describe('channel-tools', () => {
 
 describe('sendChannel tool definition', () => {
   it('declares thread_ts and reply_broadcast as optional parameters', () => {
-    const tools = createChannelTools(unconfiguredClients());
+    const tools = createChannelTools(unconfiguredClient);
     const schema = tools.find((t) => t.tool.name === 'sendChannel')!.tool.inputSchema;
 
     expect(schema.properties).toHaveProperty('thread_ts');
@@ -499,7 +488,7 @@ describe('sendChannel tool definition', () => {
   });
 
   it('documents replying in a thread in its input examples', () => {
-    const tools = createChannelTools(unconfiguredClients());
+    const tools = createChannelTools(unconfiguredClient);
     const tool = tools.find((t) => t.tool.name === 'sendChannel')!.tool;
 
     expect(tool.inputExamples!.some((e) => 'thread_ts' in (e.input as object))).toBe(true);
@@ -509,7 +498,7 @@ describe('sendChannel tool definition', () => {
 
 describe('createChannelTools (null clients — not configured)', () => {
   it('returns four tool definitions when clients are null', () => {
-    const tools = createChannelTools(unconfiguredClients());
+    const tools = createChannelTools(unconfiguredClient);
     expect(tools).toHaveLength(4);
     expect(tools.map((t) => t.tool.name)).toEqual([
       'sendChannel',
@@ -520,7 +509,7 @@ describe('createChannelTools (null clients — not configured)', () => {
   });
 
   it('getThreadMessages handler returns NOT_CONFIGURED error when clients are null', async () => {
-    const tools = createChannelTools(unconfiguredClients());
+    const tools = createChannelTools(unconfiguredClient);
     const threadHandler = tools.find((t) => t.tool.name === 'getThreadMessages')!.handler;
 
     const result = await threadHandler({ channel: '#general', thread_ts: '1.0' });
@@ -530,7 +519,7 @@ describe('createChannelTools (null clients — not configured)', () => {
   });
 
   it('sendChannel handler returns NOT_CONFIGURED error when clients are null', async () => {
-    const tools = createChannelTools(unconfiguredClients());
+    const tools = createChannelTools(unconfiguredClient);
     const sendHandler = tools.find((t) => t.tool.name === 'sendChannel')!.handler;
 
     const result = await sendHandler({ channel: '#general', message: 'hi' });
@@ -542,7 +531,7 @@ describe('createChannelTools (null clients — not configured)', () => {
   });
 
   it('getChannelMessages handler returns NOT_CONFIGURED error when clients are null', async () => {
-    const tools = createChannelTools(unconfiguredClients());
+    const tools = createChannelTools(unconfiguredClient);
     const readHandler = tools.find((t) => t.tool.name === 'getChannelMessages')!.handler;
 
     const result = await readHandler({ channel: '#general' });
@@ -553,7 +542,7 @@ describe('createChannelTools (null clients — not configured)', () => {
   });
 
   it('listChannelIds handler returns NOT_CONFIGURED error when clients are null', async () => {
-    const tools = createChannelTools(unconfiguredClients());
+    const tools = createChannelTools(unconfiguredClient);
     const listHandler = tools.find((t) => t.tool.name === 'listChannelIds')!.handler;
 
     const result = await listHandler({});
@@ -573,7 +562,6 @@ describe('createChannelTools (with clients — configured path)', () => {
       user: {} as any,
       tokenState: { accessToken: 'xoxp-test' },
       lock: new RefreshLock(),
-      _tokensStatus: 'present',
     };
   });
 
@@ -581,7 +569,7 @@ describe('createChannelTools (with clients — configured path)', () => {
     const mockResult = { ok: true, ts: '1234567890.123456', channel: 'C1234567890' };
     vi.mocked(client.sendChannel).mockResolvedValue(mockResult);
 
-    const tools = createChannelTools(mockClients);
+    const tools = createChannelTools(clientOf(mockClients));
     const sendHandler = tools.find((t) => t.tool.name === 'sendChannel')!.handler;
 
     const result = await sendHandler({ channel: '#general', message: 'Hello!' });
@@ -595,7 +583,7 @@ describe('createChannelTools (with clients — configured path)', () => {
     const mockMessages = [{ user: 'U123', text: 'Hi', ts: '12345.67890', type: 'message' }];
     vi.mocked(client.readChannel).mockResolvedValue({ messages: mockMessages, has_more: false });
 
-    const tools = createChannelTools(mockClients);
+    const tools = createChannelTools(clientOf(mockClients));
     const readHandler = tools.find((t) => t.tool.name === 'getChannelMessages')!.handler;
 
     const result = await readHandler({ channel: '#general' });
@@ -611,7 +599,7 @@ describe('createChannelTools (with clients — configured path)', () => {
     ];
     vi.mocked(client.getChannels).mockResolvedValue({ channels: mockChannels });
 
-    const tools = createChannelTools(mockClients);
+    const tools = createChannelTools(clientOf(mockClients));
     const listHandler = tools.find((t) => t.tool.name === 'listChannelIds')!.handler;
 
     const result = await listHandler({});

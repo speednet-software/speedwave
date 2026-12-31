@@ -4,7 +4,7 @@
  * Central registry for all SharePoint tools following the domain-tools pattern.
  */
 
-import { ToolDefinition, withDeclaredParams } from '@speedwave/mcp-shared';
+import { ToolDefinition, withDeclaredParams, type GetClient } from '@speedwave/mcp-shared';
 import { SharePointClient } from '../client.js';
 
 export { withValidation, validateGraphId, ToolResult } from './validation.js';
@@ -16,13 +16,13 @@ import { createListTools } from './list-tools.js';
 
 /**
  * Creates complete tool definitions array for SharePoint MCP server.
- * @param client - SharePoint client instance
+ * @param getClient - Returns the SharePoint client for one call
  */
-export function createToolDefinitions(client: SharePointClient | null): ToolDefinition[] {
+export function createToolDefinitions(getClient: GetClient<SharePointClient>): ToolDefinition[] {
   return [
-    ...createFileTools(client),
-    ...createUserTools(client),
-    ...createPageTools(client),
-    ...createListTools(client),
+    ...createFileTools(getClient),
+    ...createUserTools(getClient),
+    ...createPageTools(getClient),
+    ...createListTools(getClient),
   ].map(({ tool, handler }) => ({ tool, handler: withDeclaredParams(tool, handler) }));
 }

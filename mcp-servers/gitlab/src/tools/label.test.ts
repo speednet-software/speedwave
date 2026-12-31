@@ -5,8 +5,12 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage, withSetupGuidance } from '@speedwave/mcp-shared';
 import { createLabelTools } from './label-tools.js';
-import { expectNotFoundTeachingError, expectPermissionTeachingError } from './test-helpers.js';
-import type { GitLabClient } from '../client.js';
+import {
+  expectNotFoundTeachingError,
+  expectPermissionTeachingError,
+  clientOf,
+  unconfiguredClient,
+} from './test-helpers.js';
 
 type MockClient = {
   listLabels: Mock;
@@ -25,7 +29,7 @@ describe('label-tools', () => {
 
   describe('unconfigured client', () => {
     it('returns error for list_labels when client is null', async () => {
-      const tools = createLabelTools(null);
+      const tools = createLabelTools(unconfiguredClient);
       const listLabelsTool = tools.find((t) => t.tool.name === 'listLabels');
 
       const result = await listLabelsTool!.handler({ project_id: 1 });
@@ -42,7 +46,7 @@ describe('label-tools', () => {
     });
 
     it('returns error for create_label when client is null', async () => {
-      const tools = createLabelTools(null);
+      const tools = createLabelTools(unconfiguredClient);
       const createLabelTool = tools.find((t) => t.tool.name === 'createLabel');
 
       const result = await createLabelTool!.handler({
@@ -72,7 +76,7 @@ describe('label-tools', () => {
       ];
       mockClient.listLabels.mockResolvedValue(labels);
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const listLabelsTool = tools.find((t) => t.tool.name === 'listLabels');
       const result = await listLabelsTool!.handler({ project_id: 1 });
 
@@ -87,7 +91,7 @@ describe('label-tools', () => {
       const labels = [{ id: 1, name: 'bug', color: '#FF0000', description: 'Bug reports' }];
       mockClient.listLabels.mockResolvedValue(labels);
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const listLabelsTool = tools.find((t) => t.tool.name === 'listLabels');
       const result = await listLabelsTool!.handler({ project_id: 1, search: 'bug' });
 
@@ -106,7 +110,7 @@ describe('label-tools', () => {
       ];
       mockClient.listLabels.mockResolvedValue(labels);
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const listLabelsTool = tools.find((t) => t.tool.name === 'listLabels');
       const result = await listLabelsTool!.handler({ project_id: 1, limit: 10 });
 
@@ -124,7 +128,7 @@ describe('label-tools', () => {
       ];
       mockClient.listLabels.mockResolvedValue(labels);
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const listLabelsTool = tools.find((t) => t.tool.name === 'listLabels');
       const result = await listLabelsTool!.handler({ project_id: 1, search: 'bug', limit: 5 });
 
@@ -138,7 +142,7 @@ describe('label-tools', () => {
       const mockClient = createMockClient();
       mockClient.listLabels.mockResolvedValue([]);
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const listLabelsTool = tools.find((t) => t.tool.name === 'listLabels');
       const result = await listLabelsTool!.handler({ project_id: 1 });
 
@@ -152,7 +156,7 @@ describe('label-tools', () => {
       const labels = [{ id: 1, name: 'bug', color: '#FF0000', description: 'Bug reports' }];
       mockClient.listLabels.mockResolvedValue(labels);
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const listLabelsTool = tools.find((t) => t.tool.name === 'listLabels');
       const result = await listLabelsTool!.handler({ project_id: 'my-group/my-project' });
 
@@ -166,7 +170,7 @@ describe('label-tools', () => {
       const mockClient = createMockClient();
       mockClient.listLabels.mockRejectedValue(new Error('API error'));
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const listLabelsTool = tools.find((t) => t.tool.name === 'listLabels');
       const result = await listLabelsTool!.handler({ project_id: 1 });
 
@@ -180,7 +184,7 @@ describe('label-tools', () => {
       const mockClient = createMockClient();
       mockClient.listLabels.mockRejectedValue(new Error('401 Unauthorized'));
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const listLabelsTool = tools.find((t) => t.tool.name === 'listLabels');
       const result = await listLabelsTool!.handler({ project_id: 1 });
 
@@ -199,7 +203,7 @@ describe('label-tools', () => {
       const mockClient = createMockClient();
       mockClient.listLabels.mockRejectedValue(new Error('403 Forbidden'));
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const listLabelsTool = tools.find((t) => t.tool.name === 'listLabels');
       const result = await listLabelsTool!.handler({ project_id: 1 });
 
@@ -210,7 +214,7 @@ describe('label-tools', () => {
       const mockClient = createMockClient();
       mockClient.listLabels.mockRejectedValue(new Error('404 Project not found'));
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const listLabelsTool = tools.find((t) => t.tool.name === 'listLabels');
       const result = await listLabelsTool!.handler({ project_id: 999 });
 
@@ -221,7 +225,7 @@ describe('label-tools', () => {
       const mockClient = createMockClient();
       mockClient.listLabels.mockRejectedValue(new Error('Network timeout'));
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const listLabelsTool = tools.find((t) => t.tool.name === 'listLabels');
       const result = await listLabelsTool!.handler({ project_id: 1 });
 
@@ -248,7 +252,7 @@ describe('label-tools', () => {
       };
       mockClient.createLabel.mockResolvedValue(newLabel);
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const createLabelTool = tools.find((t) => t.tool.name === 'createLabel');
       const result = await createLabelTool!.handler({
         project_id: 1,
@@ -275,7 +279,7 @@ describe('label-tools', () => {
       };
       mockClient.createLabel.mockResolvedValue(newLabel);
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const createLabelTool = tools.find((t) => t.tool.name === 'createLabel');
       const result = await createLabelTool!.handler({
         project_id: 1,
@@ -304,7 +308,7 @@ describe('label-tools', () => {
       };
       mockClient.createLabel.mockResolvedValue(newLabel);
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const createLabelTool = tools.find((t) => t.tool.name === 'createLabel');
       const result = await createLabelTool!.handler({
         project_id: 'my-group/my-project',
@@ -333,7 +337,7 @@ describe('label-tools', () => {
       };
       mockClient.createLabel.mockResolvedValue(newLabel);
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const createLabelTool = tools.find((t) => t.tool.name === 'createLabel');
       const result = await createLabelTool!.handler({
         project_id: 1,
@@ -360,7 +364,7 @@ describe('label-tools', () => {
       };
       mockClient.createLabel.mockResolvedValue(newLabel);
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const createLabelTool = tools.find((t) => t.tool.name === 'createLabel');
       const result = await createLabelTool!.handler({
         project_id: 1,
@@ -388,7 +392,7 @@ describe('label-tools', () => {
       };
       mockClient.createLabel.mockResolvedValue(newLabel);
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const createLabelTool = tools.find((t) => t.tool.name === 'createLabel');
       const result = await createLabelTool!.handler({
         project_id: 1,
@@ -406,7 +410,7 @@ describe('label-tools', () => {
       const mockClient = createMockClient();
       mockClient.createLabel.mockRejectedValue(new Error('API error'));
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const createLabelTool = tools.find((t) => t.tool.name === 'createLabel');
       const result = await createLabelTool!.handler({
         project_id: 1,
@@ -424,7 +428,7 @@ describe('label-tools', () => {
       const mockClient = createMockClient();
       mockClient.createLabel.mockRejectedValue(new Error('Label already exists'));
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const createLabelTool = tools.find((t) => t.tool.name === 'createLabel');
       const result = await createLabelTool!.handler({
         project_id: 1,
@@ -442,7 +446,7 @@ describe('label-tools', () => {
       const mockClient = createMockClient();
       mockClient.createLabel.mockRejectedValue(new Error('Invalid color format'));
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const createLabelTool = tools.find((t) => t.tool.name === 'createLabel');
       const result = await createLabelTool!.handler({
         project_id: 1,
@@ -460,7 +464,7 @@ describe('label-tools', () => {
       const mockClient = createMockClient();
       mockClient.createLabel.mockRejectedValue(new Error('401 Unauthorized'));
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const createLabelTool = tools.find((t) => t.tool.name === 'createLabel');
       const result = await createLabelTool!.handler({
         project_id: 1,
@@ -483,7 +487,7 @@ describe('label-tools', () => {
       const mockClient = createMockClient();
       mockClient.createLabel.mockRejectedValue(new Error('403 Forbidden'));
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const createLabelTool = tools.find((t) => t.tool.name === 'createLabel');
       const result = await createLabelTool!.handler({
         project_id: 1,
@@ -498,7 +502,7 @@ describe('label-tools', () => {
       const mockClient = createMockClient();
       mockClient.createLabel.mockRejectedValue(new Error('404 Project not found'));
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const createLabelTool = tools.find((t) => t.tool.name === 'createLabel');
       const result = await createLabelTool!.handler({
         project_id: 999,
@@ -513,7 +517,7 @@ describe('label-tools', () => {
       const mockClient = createMockClient();
       mockClient.createLabel.mockRejectedValue(new Error('Network timeout'));
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const createLabelTool = tools.find((t) => t.tool.name === 'createLabel');
       const result = await createLabelTool!.handler({
         project_id: 1,
@@ -536,7 +540,7 @@ describe('label-tools', () => {
       const mockClient = createMockClient();
       mockClient.createLabel.mockRejectedValue(new Error('Label name cannot be empty'));
 
-      const tools = createLabelTools(mockClient as unknown as GitLabClient);
+      const tools = createLabelTools(clientOf(mockClient));
       const createLabelTool = tools.find((t) => t.tool.name === 'createLabel');
       const result = await createLabelTool!.handler({
         project_id: 1,

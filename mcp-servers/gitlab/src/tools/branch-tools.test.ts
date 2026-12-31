@@ -6,8 +6,7 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage } from '@speedwave/mcp-shared';
 import { createBranchTools } from './branch-tools.js';
-import { expectNotFoundTeachingError } from './test-helpers.js';
-import type { GitLabClient } from '../client.js';
+import { expectNotFoundTeachingError, clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   listBranches: Mock;
@@ -69,7 +68,7 @@ describe('createBranchTools', () => {
 
       mockClient.listBranches.mockResolvedValue(mockBranches);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listBranches')?.handler;
 
       expect(handler).toBeDefined();
@@ -103,7 +102,7 @@ describe('createBranchTools', () => {
 
       mockClient.listBranches.mockResolvedValue(mockBranches);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listBranches')?.handler;
 
       const result = await handler!({ project_id: 'project-1', search: 'feature' });
@@ -134,7 +133,7 @@ describe('createBranchTools', () => {
 
       mockClient.listBranches.mockResolvedValue(mockBranches);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listBranches')?.handler;
 
       const result = await handler!({ project_id: 'project-1', limit: 10 });
@@ -148,7 +147,7 @@ describe('createBranchTools', () => {
     it('should handle errors when listing branches', async () => {
       mockClient.listBranches.mockRejectedValue(new Error('API error'));
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listBranches')?.handler;
 
       const result = await handler!({ project_id: 'project-1' });
@@ -181,7 +180,7 @@ describe('createBranchTools', () => {
 
       mockClient.listBranches.mockResolvedValue(mockBranches);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listBranches')?.handler;
 
       const result = await handler!({ project_id: 123 });
@@ -214,7 +213,7 @@ describe('createBranchTools', () => {
 
       mockClient.getBranch.mockResolvedValue(mockBranch);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getBranch')?.handler;
 
       expect(handler).toBeDefined();
@@ -230,7 +229,7 @@ describe('createBranchTools', () => {
       const error = { response: { status: 404 } };
       mockClient.getBranch.mockRejectedValue(error);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getBranch')?.handler;
 
       const result = await handler!({ project_id: 'project-1', branch: 'nonexistent' });
@@ -258,7 +257,7 @@ describe('createBranchTools', () => {
 
       mockClient.getBranch.mockResolvedValue(mockBranch);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getBranch')?.handler;
 
       const result = await handler!({ project_id: 456, branch: 'develop' });
@@ -291,7 +290,7 @@ describe('createBranchTools', () => {
 
       mockClient.createBranch.mockResolvedValue(mockBranch);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createBranch')?.handler;
 
       expect(handler).toBeDefined();
@@ -331,7 +330,7 @@ describe('createBranchTools', () => {
 
       mockClient.createBranch.mockResolvedValue(mockBranch);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createBranch')?.handler;
 
       const result = await handler!({
@@ -353,7 +352,7 @@ describe('createBranchTools', () => {
     it('should handle errors when creating branch', async () => {
       mockClient.createBranch.mockRejectedValue(new Error('Branch already exists'));
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createBranch')?.handler;
 
       const result = await handler!({
@@ -388,7 +387,7 @@ describe('createBranchTools', () => {
 
       mockClient.createBranch.mockResolvedValue(mockBranch);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createBranch')?.handler;
 
       const result = await handler!({
@@ -408,7 +407,7 @@ describe('createBranchTools', () => {
     it('should delete branch successfully', async () => {
       mockClient.deleteBranch.mockResolvedValue(undefined);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteBranch')?.handler;
 
       expect(handler).toBeDefined();
@@ -424,7 +423,7 @@ describe('createBranchTools', () => {
     it('should handle errors when deleting branch', async () => {
       mockClient.deleteBranch.mockRejectedValue(new Error('Cannot delete protected branch'));
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteBranch')?.handler;
 
       const result = await handler!({ project_id: 'project-1', branch: 'main' });
@@ -439,7 +438,7 @@ describe('createBranchTools', () => {
       const error = { response: { status: 404 } };
       mockClient.deleteBranch.mockRejectedValue(error);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteBranch')?.handler;
 
       const result = await handler!({ project_id: 'project-1', branch: 'nonexistent' });
@@ -450,7 +449,7 @@ describe('createBranchTools', () => {
     it('should accept numeric project_id', async () => {
       mockClient.deleteBranch.mockResolvedValue(undefined);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteBranch')?.handler;
 
       const result = await handler!({ project_id: 999, branch: 'feature-branch' });
@@ -504,7 +503,7 @@ describe('createBranchTools', () => {
 
       mockClient.compareBranches.mockResolvedValue(mockComparison);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'compareBranches')?.handler;
 
       expect(handler).toBeDefined();
@@ -542,7 +541,7 @@ describe('createBranchTools', () => {
 
       mockClient.compareBranches.mockResolvedValue(mockComparison);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'compareBranches')?.handler;
 
       const result = await handler!({
@@ -571,7 +570,7 @@ describe('createBranchTools', () => {
 
       mockClient.compareBranches.mockResolvedValue(mockComparison);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'compareBranches')?.handler;
 
       const result = await handler!({ project_id: 'project-1', from: 'main', to: 'main' });
@@ -585,7 +584,7 @@ describe('createBranchTools', () => {
       const error = { response: { status: 404 } };
       mockClient.compareBranches.mockRejectedValue(error);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'compareBranches')?.handler;
 
       const result = await handler!({ project_id: 'project-1', from: 'main', to: 'nonexistent' });
@@ -603,7 +602,7 @@ describe('createBranchTools', () => {
 
       mockClient.compareBranches.mockResolvedValue(mockComparison);
 
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'compareBranches')?.handler;
 
       const result = await handler!({ project_id: 111, from: 'branch-a', to: 'branch-b' });
@@ -617,7 +616,7 @@ describe('createBranchTools', () => {
 
   describe('unconfigured client', () => {
     it('should return error for list_branches when client is null', async () => {
-      const tools = createBranchTools(null);
+      const tools = createBranchTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'listBranches')?.handler;
 
       expect(handler).toBeDefined();
@@ -635,7 +634,7 @@ describe('createBranchTools', () => {
     });
 
     it('should return error for get_branch when client is null', async () => {
-      const tools = createBranchTools(null);
+      const tools = createBranchTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'getBranch')?.handler;
 
       expect(handler).toBeDefined();
@@ -653,7 +652,7 @@ describe('createBranchTools', () => {
     });
 
     it('should return error for create_branch when client is null', async () => {
-      const tools = createBranchTools(null);
+      const tools = createBranchTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'createBranch')?.handler;
 
       expect(handler).toBeDefined();
@@ -671,7 +670,7 @@ describe('createBranchTools', () => {
     });
 
     it('should return error for delete_branch when client is null', async () => {
-      const tools = createBranchTools(null);
+      const tools = createBranchTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'deleteBranch')?.handler;
 
       expect(handler).toBeDefined();
@@ -689,7 +688,7 @@ describe('createBranchTools', () => {
     });
 
     it('should return error for compare_branches when client is null', async () => {
-      const tools = createBranchTools(null);
+      const tools = createBranchTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'compareBranches')?.handler;
 
       expect(handler).toBeDefined();
@@ -707,7 +706,7 @@ describe('createBranchTools', () => {
     });
 
     it('should return 5 tools when client is null', () => {
-      const tools = createBranchTools(null);
+      const tools = createBranchTools(unconfiguredClient);
 
       expect(tools).toHaveLength(5);
       expect(tools.map((t) => t.tool.name)).toEqual([
@@ -722,7 +721,7 @@ describe('createBranchTools', () => {
 
   describe('tool definitions', () => {
     it('should return 5 tools when client is configured', () => {
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
 
       expect(tools).toHaveLength(5);
       expect(tools.map((t) => t.tool.name)).toEqual([
@@ -735,7 +734,7 @@ describe('createBranchTools', () => {
     });
 
     it('should have correct tool definition for list_branches', () => {
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listBranches')?.tool;
 
       expect(tool).toBeDefined();
@@ -749,7 +748,7 @@ describe('createBranchTools', () => {
     });
 
     it('should have correct tool definition for get_branch', () => {
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getBranch')?.tool;
 
       expect(tool).toBeDefined();
@@ -762,7 +761,7 @@ describe('createBranchTools', () => {
     });
 
     it('should have correct tool definition for create_branch', () => {
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createBranch')?.tool;
 
       expect(tool).toBeDefined();
@@ -776,7 +775,7 @@ describe('createBranchTools', () => {
     });
 
     it('should have correct tool definition for delete_branch', () => {
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'deleteBranch')?.tool;
 
       expect(tool).toBeDefined();
@@ -789,7 +788,7 @@ describe('createBranchTools', () => {
     });
 
     it('should have correct tool definition for compare_branches', () => {
-      const tools = createBranchTools(mockClient as unknown as GitLabClient);
+      const tools = createBranchTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'compareBranches')?.tool;
 
       expect(tool).toBeDefined();

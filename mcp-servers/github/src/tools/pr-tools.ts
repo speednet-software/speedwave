@@ -10,6 +10,7 @@ import {
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitHubClient } from '../client.js';
 import { DIFF_OUTPUT_SCHEMA } from './schemas.js';
@@ -362,13 +363,13 @@ const getPrFilesTool: Tool = {
 
 /**
  * Builds the pull request tool definitions.
- * @param client - GitHub client instance (null when the service is not configured)
+ * @param getClient - Returns the current GitHub client
  */
-export function createPrTools(client: GitHubClient | null): ToolDefinition[] {
+export function createPrTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [
     {
       tool: listPullRequestsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, ...options } = params as {
           owner: string;
           repo: string;
@@ -383,7 +384,7 @@ export function createPrTools(client: GitHubClient | null): ToolDefinition[] {
     },
     {
       tool: getPullRequestTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, number } = params as { owner: string; repo: string; number: number };
         const result = await c.getPullRequest(owner, repo, number);
         return jsonResult(result);
@@ -391,7 +392,7 @@ export function createPrTools(client: GitHubClient | null): ToolDefinition[] {
     },
     {
       tool: createPullRequestTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, ...rest } = params as {
           owner: string;
           repo: string;
@@ -407,7 +408,7 @@ export function createPrTools(client: GitHubClient | null): ToolDefinition[] {
     },
     {
       tool: mergePullRequestTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, number, ...options } = params as {
           owner: string;
           repo: string;
@@ -421,7 +422,7 @@ export function createPrTools(client: GitHubClient | null): ToolDefinition[] {
     },
     {
       tool: updatePullRequestTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, number, ...rest } = params as {
           owner: string;
           repo: string;
@@ -437,7 +438,7 @@ export function createPrTools(client: GitHubClient | null): ToolDefinition[] {
     },
     {
       tool: getPrDiffTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, number } = params as { owner: string; repo: string; number: number };
         const diff = await c.getPrDiff(owner, repo, number);
         return jsonResult({ diff });
@@ -445,7 +446,7 @@ export function createPrTools(client: GitHubClient | null): ToolDefinition[] {
     },
     {
       tool: getPrFilesTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, number, ...options } = params as {
           owner: string;
           repo: string;

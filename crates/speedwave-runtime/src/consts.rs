@@ -988,7 +988,6 @@ pub(crate) const BUILT_IN_SERVICE_IDS: &[&str] = &[
 
 pub(crate) const RESERVED_ENV_KEYS: &[&str] = &[
     "PORT",
-    "SPW_CREDENTIALS_DIGEST",
     "SPW_PLUGIN_DIGESTS",
     "SPEEDWAVE_VERSION",
     "SPEEDWAVE_BUNDLED_PLUGINS",
@@ -1321,7 +1320,7 @@ mod tests {
 
     #[test]
     fn test_reserved_env_keys_complete_and_uppercase() {
-        assert_eq!(RESERVED_ENV_KEYS.len(), 21);
+        assert_eq!(RESERVED_ENV_KEYS.len(), 20);
         for &k in RESERVED_ENV_KEYS {
             assert_eq!(
                 k,
@@ -1331,7 +1330,6 @@ mod tests {
         }
         for required in [
             "PORT",
-            "SPW_CREDENTIALS_DIGEST",
             "SPW_PLUGIN_DIGESTS",
             "SPEEDWAVE_VERSION",
             "LD_PRELOAD",

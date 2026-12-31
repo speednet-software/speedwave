@@ -10,6 +10,7 @@ import {
   WRITE_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitLabClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -219,13 +220,13 @@ const compareBranchesTool: Tool = {
 
 /**
  * Tool handler function
- * @param client - GitLab client instance
+ * @param getClient - Returns the current GitLab client
  */
-export function createBranchTools(client: GitLabClient | null): ToolDefinition[] {
+export function createBranchTools(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [
     {
       tool: listBranchesTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, ...options } = params as {
           project_id: string | number;
           search?: string;
@@ -237,7 +238,7 @@ export function createBranchTools(client: GitLabClient | null): ToolDefinition[]
     },
     {
       tool: getBranchTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, branch } = params as { project_id: string | number; branch: string };
         const result = await c.getBranch(project_id, branch);
         return jsonResult(result);
@@ -245,7 +246,7 @@ export function createBranchTools(client: GitLabClient | null): ToolDefinition[]
     },
     {
       tool: createBranchTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, branch, ref } = params as {
           project_id: string | number;
           branch: string;
@@ -257,7 +258,7 @@ export function createBranchTools(client: GitLabClient | null): ToolDefinition[]
     },
     {
       tool: deleteBranchTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, branch } = params as { project_id: string | number; branch: string };
         await c.deleteBranch(project_id, branch);
         return jsonResult({ success: true, message: `Branch ${branch} deleted` });
@@ -265,7 +266,7 @@ export function createBranchTools(client: GitLabClient | null): ToolDefinition[]
     },
     {
       tool: compareBranchesTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, from, to } = params as {
           project_id: string | number;
           from: string;

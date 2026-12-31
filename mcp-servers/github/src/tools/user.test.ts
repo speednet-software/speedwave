@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage, META_KEYS } from '@speedwave/mcp-shared';
 import { createUserTools } from './user-tools.js';
 import type { GitHubClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   getCurrentUser: Mock;
@@ -34,13 +35,13 @@ describe('User Tools', () => {
 
   describe('unconfigured client', () => {
     it('returns 1 tool when client is null', () => {
-      const tools = createUserTools(null);
+      const tools = createUserTools(unconfiguredClient);
       expect(tools).toHaveLength(1);
       expect(tools.map((t) => t.tool.name)).toEqual(['getCurrentUser']);
     });
 
     it('returns error for getCurrentUser when client is null', async () => {
-      const tools = createUserTools(null);
+      const tools = createUserTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'getCurrentUser')?.handler;
       expect(handler).toBeDefined();
       expect(await handler!({})).toEqual(NOT_CONFIGURED);
@@ -49,7 +50,7 @@ describe('User Tools', () => {
 
   describe('tool definitions', () => {
     it('is eager-loaded and requires no params', () => {
-      const tools = createUserTools(mockClient as unknown as GitHubClient);
+      const tools = createUserTools(clientOf(mockClient));
       expect(tools).toHaveLength(1);
       const tool = tools[0].tool;
       expect(tool.name).toBe('getCurrentUser');
@@ -68,7 +69,7 @@ describe('User Tools', () => {
       };
       mockClient.getCurrentUser.mockResolvedValue(user);
 
-      const tools = createUserTools(mockClient as unknown as GitHubClient);
+      const tools = createUserTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getCurrentUser')?.handler;
       const result = await handler!({});
 
@@ -82,7 +83,7 @@ describe('User Tools', () => {
       const user = { login: 'octocat', html_url: 'https://github.com/octocat' };
       mockClient.getCurrentUser.mockResolvedValue(user);
 
-      const tools = createUserTools(mockClient as unknown as GitHubClient);
+      const tools = createUserTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getCurrentUser')?.handler;
       const result = await handler!({});
 
@@ -94,7 +95,7 @@ describe('User Tools', () => {
     it('returns error when authentication fails', async () => {
       mockClient.getCurrentUser.mockRejectedValue(new Error('Bad credentials'));
 
-      const tools = createUserTools(mockClient as unknown as GitHubClient);
+      const tools = createUserTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getCurrentUser')?.handler;
       const result = await handler!({});
 

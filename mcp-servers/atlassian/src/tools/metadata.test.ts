@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { WORKSPACE_WRITE_ANNOTATIONS } from '@speedwave/mcp-shared';
 import { createToolDefinitions } from './index.js';
+import { unconfiguredClient } from './test-helpers.js';
 
 const READ_ONLY_TOOL_NAMES = [
   'searchIssues',
@@ -51,7 +52,7 @@ const CHANGING_TOOL_NAMES = [
 ];
 
 describe('Atlassian read-only access annotations', () => {
-  const tools = createToolDefinitions(null).map((td) => td.tool);
+  const tools = createToolDefinitions(unconfiguredClient).map((td) => td.tool);
   const names = (predicate: (hint: unknown) => boolean) =>
     tools.filter((t) => predicate(t.annotations?.readOnlyHint)).map((t) => t.name);
 

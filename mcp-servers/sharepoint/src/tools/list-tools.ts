@@ -6,13 +6,13 @@
 import {
   Tool,
   ToolDefinition,
-  notConfiguredMessage,
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   META_KEYS,
   teachingToolResult,
+  type GetClient,
 } from '@speedwave/mcp-shared';
-import { withValidation, validateGraphId, ToolResult } from './validation.js';
+import { withValidation, withClient, validateGraphId, ToolResult } from './validation.js';
 import { SharePointClient, GraphApiError } from '../client.js';
 import { ListsClient } from '../graph/lists-client.js';
 import { ColumnsClient } from '../graph/columns-client.js';
@@ -822,32 +822,19 @@ async function handleDeletePage(
 
 /**
  * Build the list / item / column / deletion tool definitions.
- * @param client - Configured SharePoint client, or null when not configured.
+ * @param getClient - Returns the SharePoint client for one call
  */
-export function createListTools(client: SharePointClient | null): ToolDefinition[] {
-  const withClient =
-    <T>(handler: (c: SharePointClient, p: T) => Promise<ToolResult>) =>
-    async (params: T): Promise<ToolResult> => {
-      if (!client) {
-        return {
-          success: false,
-          error: {
-            code: 'NOT_CONFIGURED',
-            message: notConfiguredMessage('SharePoint'),
-          },
-        };
-      }
-      return handler(client, params);
-    };
+export function createListTools(getClient: GetClient<SharePointClient>): ToolDefinition[] {
+  const gate = withClient(getClient);
 
   return [
     {
       tool: listListsTool,
-      handler: withValidation<Record<string, never>>(withClient((c) => handleListLists(c))),
+      handler: withValidation<Record<string, never>>(gate((c) => handleListLists(c))),
     },
     {
       tool: getListTool,
-      handler: withValidation<{ listId: string }>(withClient(handleGetList)),
+      handler: withValidation<{ listId: string }>(gate(handleGetList)),
     },
     {
       tool: createListTool,
@@ -856,7 +843,7 @@ export function createListTools(client: SharePointClient | null): ToolDefinition
         description?: string;
         template?: string;
         columns?: ColumnDefinition[];
-      }>(withClient(handleCreateList)),
+      }>(gate(handleCreateList)),
     },
     {
       tool: updateListTool,
@@ -864,11 +851,11 @@ export function createListTools(client: SharePointClient | null): ToolDefinition
         listId: string;
         displayName?: string;
         description?: string;
-      }>(withClient(handleUpdateList)),
+      }>(gate(handleUpdateList)),
     },
     {
       tool: deleteListTool,
-      handler: withValidation<{ listId: string }>(withClient(handleDeleteList)),
+      handler: withValidation<{ listId: string }>(gate(handleDeleteList)),
     },
     {
       tool: addListColumnTool,
@@ -881,30 +868,28 @@ export function createListTools(client: SharePointClient | null): ToolDefinition
         choices?: string[];
         lookupListId?: string;
         lookupColumnName?: string;
-      }>(withClient(handleAddListColumn)),
+      }>(gate(handleAddListColumn)),
     },
     {
       tool: removeListColumnTool,
-      handler: withValidation<{ listId: string; columnId: string }>(
-        withClient(handleRemoveListColumn)
-      ),
+      handler: withValidation<{ listId: string; columnId: string }>(gate(handleRemoveListColumn)),
     },
     {
       tool: listItemsTool,
       handler: withValidation<{ listId: string; filter?: string; top?: number }>(
-        withClient(handleListItems)
+        gate(handleListItems)
       ),
     },
     {
       tool: getItemTool,
-      handler: withValidation<{ listId: string; itemId: string }>(withClient(handleGetItem)),
+      handler: withValidation<{ listId: string; itemId: string }>(gate(handleGetItem)),
     },
     {
       tool: createItemTool,
       handler: withValidation<{
         listId: string;
         fields: Record<string, unknown>;
-      }>(withClient(handleCreateItem)),
+      }>(gate(handleCreateItem)),
     },
     {
       tool: updateItemTool,
@@ -912,15 +897,15 @@ export function createListTools(client: SharePointClient | null): ToolDefinition
         listId: string;
         itemId: string;
         fields: Record<string, unknown>;
-      }>(withClient(handleUpdateItem)),
+      }>(gate(handleUpdateItem)),
     },
     {
       tool: deleteItemTool,
-      handler: withValidation<{ listId: string; itemId: string }>(withClient(handleDeleteItem)),
+      handler: withValidation<{ listId: string; itemId: string }>(gate(handleDeleteItem)),
     },
     {
       tool: deletePageTool,
-      handler: withValidation<{ pageId: string }>(withClient(handleDeletePage)),
+      handler: withValidation<{ pageId: string }>(gate(handleDeletePage)),
     },
   ];
 }

@@ -6,15 +6,14 @@ import {
   Tool,
   ToolDefinition,
   jsonResult,
-  errorResult,
-  notConfiguredMessage,
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { RedmineClient } from '../client.js';
-import { withRedmineErrors } from './error-handling.js';
+import { withRedmineErrors, withClient } from './error-handling.js';
 
 const listJournalsTool: Tool = {
   name: 'listJournals',
@@ -170,32 +169,23 @@ const deleteJournalTool: Tool = {
 
 /**
  * Tool handler function
- * @param client - Redmine client instance
+ * @param getClient - Returns the current Redmine client
  */
-export function createJournalTools(client: RedmineClient | null): ToolDefinition[] {
-  const unconfigured = async () => errorResult(notConfiguredMessage('Redmine'));
-  if (!client) {
-    return [
-      { tool: listJournalsTool, handler: unconfigured },
-      { tool: updateJournalTool, handler: unconfigured },
-      { tool: deleteJournalTool, handler: unconfigured },
-    ];
-  }
-
+export function createJournalTools(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [
     {
       tool: listJournalsTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { issue_id } = params as { issue_id: number };
         return withRedmineErrors({ issue_id }, async () => {
           const result = await client.listJournals(issue_id);
           return jsonResult(result);
         });
-      },
+      }),
     },
     {
       tool: updateJournalTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { issue_id, journal_id, notes } = params as {
           issue_id: number;
           journal_id: number;
@@ -205,17 +195,17 @@ export function createJournalTools(client: RedmineClient | null): ToolDefinition
           await client.updateJournal(issue_id, journal_id, notes);
           return jsonResult({ ok: true });
         });
-      },
+      }),
     },
     {
       tool: deleteJournalTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { issue_id, journal_id } = params as { issue_id: number; journal_id: number };
         return withRedmineErrors({ issue_id, journal_id }, async () => {
           await client.deleteJournal(issue_id, journal_id);
           return jsonResult({ ok: true });
         });
-      },
+      }),
     },
   ];
 }

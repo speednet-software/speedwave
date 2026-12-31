@@ -4,18 +4,8 @@
  */
 
 import { Gitlab } from '@gitbeaker/rest';
-import {
-  loadTokenFile,
-  ts,
-  describeError,
-  withSetupGuidance,
-  ConnectionStatusTracker,
-  backgroundConnectionTest,
-  tokensDir,
-  clampPageSize,
-} from '@speedwave/mcp-shared';
-import type { ConnectionTestResult, HealthStatus } from '@speedwave/mcp-shared';
-import fs from 'fs/promises';
+import { ts, describeError, withSetupGuidance, clampPageSize } from '@speedwave/mcp-shared';
+import type { CredentialFields, Credentials } from '@speedwave/mcp-shared';
 import { basename } from 'node:path';
 import { TOOL_NAMES } from './tool-names.js';
 import type { IdentityScope } from './identity-scopes.js';
@@ -64,6 +54,13 @@ export type PublishDraftNotesInput = {
   internal?: boolean;
   reviewer_state?: 'reviewed' | 'requested_changes';
 };
+
+export const GITLAB_CREDENTIALS: CredentialFields = {
+  required: ['token'],
+  optional: ['host_url'],
+};
+
+const DEFAULT_GITLAB_HOST = 'https://gitlab.com';
 
 /** Max jobs fetched in one page for a pipeline's job list (`listArtifacts`, `showPipeline`). */
 const JOB_LIST_PAGE_CAP = 100;
@@ -180,13 +177,20 @@ export interface GitLabCommit {
 }
 
 /**
+ * Builds the GitLab client from the credential files.
+ * @param credentials - Values read for {@link GITLAB_CREDENTIALS}
+ */
+export function createGitLabClient(credentials: Credentials): GitLabClient {
+  const host = credentials.host_url || process.env.GITLAB_URL || DEFAULT_GITLAB_HOST;
+  return new GitLabClient({ token: credentials.token, host });
+}
+
+/**
  * GitLab API client for projects, merge requests, pipelines, commits, branches, and issues.
  * Wraps `@gitbeaker/rest` with consistent error handling and type-safe response mapping.
  */
 export class GitLabClient {
   private gitlab: InstanceType<typeof Gitlab>;
-  /** Connection status tracker. Updated by background test scheduled in init. */
-  public readonly statusTracker = new ConnectionStatusTracker();
 
   /**
    * Creates a GitLab API client, initializing the underlying Gitbeaker client with credentials.
@@ -197,11 +201,6 @@ export class GitLabClient {
       token: config.token,
       host: config.host,
     });
-  }
-
-  /** Shared health snapshot. Read by the index.ts healthCheck callback. */
-  getHealthStatus(): HealthStatus {
-    return this.statusTracker.getHealth();
   }
 
   /**
@@ -333,34 +332,6 @@ export class GitLabClient {
     }
 
     return message || 'GitLab API error';
-  }
-
-  /** Tests GitLab API connectivity by fetching the current authenticated user. */
-  async testConnection(): Promise<ConnectionTestResult> {
-    try {
-      await this.gitlab.Users.showCurrentUser();
-      return { success: true };
-    } catch (error) {
-      const errorMessage = GitLabClient.formatError(error);
-      console.error(`${ts()} GitLab connection test failed:`, errorMessage);
-
-      const err = error as {
-        response?: { status?: number };
-        cause?: { response?: { status?: number } };
-        message?: string;
-      };
-      const status = err.response?.status || err.cause?.response?.status;
-      const message = err.message || '';
-
-      let errorType: ConnectionTestResult['errorType'] = 'unknown';
-      if (status === 401 || message.includes('401')) errorType = 'auth';
-      else if (status === 403 || message.includes('403')) errorType = 'permission';
-      else if (status === 404 || message.includes('404')) errorType = 'not_found';
-      else if (message.includes('getaddrinfo') || message.includes('ECONNREFUSED'))
-        errorType = 'network';
-
-      return { success: false, error: errorMessage, errorType };
-    }
   }
 
   /**
@@ -1751,61 +1722,5 @@ export class GitLabClient {
       name: options.name || options.tag_name,
       description: options.description,
     });
-  }
-}
-
-/**
- * Initializes GitLab client from /tokens/token and /tokens/host_url (or GITLAB_URL, then https://gitlab.com).
- * @returns Configured GitLabClient instance, or null if token not found/invalid
- */
-export async function initializeGitLabClient(): Promise<GitLabClient | null> {
-  try {
-    console.log(`${ts()} 📖 Loading GitLab token from: ${tokensDir()}/token`);
-    const token = await loadTokenFile('token');
-
-    if (!token) {
-      console.warn(`${ts()} ${withSetupGuidance('GitLab token is empty or not found.')}`);
-      return null;
-    }
-
-    let host = 'https://gitlab.com';
-
-    try {
-      const hostUrl = await fs.readFile(`${tokensDir()}/host_url`, 'utf-8');
-      const trimmed = hostUrl.trim();
-      if (trimmed) {
-        host = trimmed;
-        console.log(`${ts()} ✅ GitLab host from /tokens/host_url: ${host}`);
-      }
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code !== 'ENOENT') {
-        console.warn(`${ts()} ⚠️ Failed to read /tokens/host_url: ${err}`);
-      }
-      if (process.env.GITLAB_URL) {
-        host = process.env.GITLAB_URL;
-        console.log(`${ts()} ✅ GitLab host from GITLAB_URL env: ${host}`);
-      } else {
-        console.log(`${ts()} ⚠️  No host_url file or GITLAB_URL env, using default: ${host}`);
-      }
-    }
-
-    const client = new GitLabClient({ token, host });
-    backgroundConnectionTest(
-      client.statusTracker,
-      async () => {
-        const result = await client.testConnection();
-        if (!result.success) {
-          throw new Error(result.error ?? 'connection test failed');
-        }
-      },
-      'GitLab'
-    );
-
-    console.log(`${ts()} ✅ GitLab client initialized (host: ${host}), connection test scheduled`);
-    return client;
-  } catch (error) {
-    console.warn(`${ts()} Failed to initialize GitLab client: ${error}`);
-    return null;
   }
 }

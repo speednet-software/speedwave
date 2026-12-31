@@ -6,7 +6,7 @@ Isolated GitLab MCP server with per-service token isolation for Speedwave.
 
 - **Port**: 3000 (internal Docker network, via `PORT` env)
 - **Transport**: Streamable HTTP (MCP spec, via `@speedwave/mcp-shared`)
-- **Token Source**: `/tokens/token` (read-only mount)
+- **Token Source**: `/tokens/token` (read-only mount), read on every tool call, so a changed token applies to the next call without a restart
 - **Auth**: `MCP_GITLAB_AUTH_TOKEN` (Bearer token enforced on every request)
 - **Host URL**: `/tokens/host_url` (read-only mount) if present, else the `GITLAB_URL` env var, else `https://gitlab.com`
 - **Client Library**: `@gitbeaker/rest` (`^43.8.0`)
@@ -63,7 +63,7 @@ gitlab/
 ├── vitest.config.ts        # coverage thresholds (lines 100 / functions 100 / branches 90 / statements 100)
 └── src/
     ├── index.ts            # MCP server bootstrap (auth, tool registration, health check)
-    ├── client.ts           # GitLabClient class: @gitbeaker/rest wrapper + initializeGitLabClient()
+    ├── client.ts           # GitLabClient class: @gitbeaker/rest wrapper + createGitLabClient()
     ├── diff-position.ts    # pure builder of the GitLab diff position from a file diff and an anchor
     ├── tool-names.ts        # SSOT for tool names referenced by client teaching messages and other tools' _meta
     ├── identity-scopes.ts   # SSOT for the assigned_to_me/created_by_me/all scope filter

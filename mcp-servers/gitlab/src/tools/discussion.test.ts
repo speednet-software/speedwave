@@ -9,8 +9,9 @@ import {
   expectEmittedKeysDeclared,
   expectNotFoundTeachingError,
   expectPermissionTeachingError,
+  clientOf,
+  unconfiguredClient,
 } from './test-helpers.js';
-import type { GitLabClient } from '../client.js';
 
 const CLIENT_METHODS = [
   'listMrDiscussions',
@@ -55,7 +56,7 @@ const ORPHAN_ANCHORS = [
 ] as const;
 
 const run = async (client: MockClient, name: string, params: Record<string, unknown>) => {
-  const tools = createDiscussionTools(client as unknown as GitLabClient);
+  const tools = createDiscussionTools(clientOf(client));
   return tools.find((t) => t.tool.name === name)!.handler(params);
 };
 
@@ -104,7 +105,7 @@ describe('discussion-tools', () => {
 
       mockClient.listMrDiscussions.mockResolvedValue(mockDiscussions);
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listMrDiscussions')?.handler;
 
       const result = await handler!({ project_id: 1, mr_iid: 10 });
@@ -137,7 +138,7 @@ describe('discussion-tools', () => {
 
       mockClient.listMrDiscussions.mockResolvedValue(mockDiscussions);
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listMrDiscussions')?.handler;
 
       const result = await handler!({ project_id: 1, mr_iid: 10, limit: 50 });
@@ -172,7 +173,7 @@ describe('discussion-tools', () => {
 
       mockClient.listMrDiscussions.mockResolvedValue(mockDiscussions);
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listMrDiscussions')?.handler;
 
       const result = await handler!({ project_id: 'group/project', mr_iid: 10 });
@@ -191,7 +192,7 @@ describe('discussion-tools', () => {
     it('returns empty array when no discussions found', async () => {
       mockClient.listMrDiscussions.mockResolvedValue([]);
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listMrDiscussions')?.handler;
 
       const result = await handler!({ project_id: 1, mr_iid: 10 });
@@ -244,7 +245,7 @@ describe('discussion-tools', () => {
 
       mockClient.listMrDiscussions.mockResolvedValue(mockDiscussions);
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listMrDiscussions')?.handler;
 
       const result = await handler!({ project_id: 1, mr_iid: 10 });
@@ -280,7 +281,7 @@ describe('discussion-tools', () => {
 
       mockClient.listMrDiscussions.mockResolvedValue(mockDiscussions);
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listMrDiscussions')?.handler;
 
       const result = await handler!({ project_id: 1, mr_iid: 10 });
@@ -292,7 +293,7 @@ describe('discussion-tools', () => {
     it('handles API errors gracefully', async () => {
       mockClient.listMrDiscussions.mockRejectedValue(new Error('Merge request not found'));
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listMrDiscussions')?.handler;
 
       const result = await handler!({ project_id: 1, mr_iid: 9999 });
@@ -303,7 +304,7 @@ describe('discussion-tools', () => {
     it('handles network errors', async () => {
       mockClient.listMrDiscussions.mockRejectedValue(new Error('Network error'));
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listMrDiscussions')?.handler;
 
       const result = await handler!({ project_id: 1, mr_iid: 10 });
@@ -322,7 +323,7 @@ describe('discussion-tools', () => {
     it('handles permission errors', async () => {
       mockClient.listMrDiscussions.mockRejectedValue(new Error('403 Forbidden'));
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listMrDiscussions')?.handler;
 
       const result = await handler!({ project_id: 1, mr_iid: 10 });
@@ -333,7 +334,7 @@ describe('discussion-tools', () => {
     it('accepts a numeric-string mr_iid', async () => {
       mockClient.listMrDiscussions.mockResolvedValue([]);
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listMrDiscussions')?.handler;
 
       await handler!({ project_id: 1, mr_iid: '10' });
@@ -342,7 +343,7 @@ describe('discussion-tools', () => {
     });
 
     it('returns a teaching error for a non-numeric mr_iid without calling the client', async () => {
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listMrDiscussions')?.handler;
 
       const result = await handler!({ project_id: 1, mr_iid: 'invalid' });
@@ -371,7 +372,7 @@ describe('discussion-tools', () => {
 
       mockClient.createMrDiscussion.mockResolvedValue(mockDiscussion);
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createMrDiscussion')?.handler;
 
       const result = await handler!({
@@ -408,7 +409,7 @@ describe('discussion-tools', () => {
 
       mockClient.createMrDiscussion.mockResolvedValue(mockDiscussion);
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createMrDiscussion')?.handler;
 
       const result = await handler!({
@@ -452,7 +453,7 @@ describe('discussion-tools', () => {
 
       mockClient.createMrDiscussion.mockResolvedValue(mockDiscussion);
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createMrDiscussion')?.handler;
 
       const result = await handler!({
@@ -489,7 +490,7 @@ describe('discussion-tools', () => {
 
       mockClient.createMrDiscussion.mockResolvedValue(mockDiscussion);
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createMrDiscussion')?.handler;
 
       const result = await handler!({
@@ -512,7 +513,7 @@ describe('discussion-tools', () => {
     it('handles merge request not found error', async () => {
       mockClient.createMrDiscussion.mockRejectedValue(new Error('404 Not Found'));
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createMrDiscussion')?.handler;
 
       const result = await handler!({
@@ -527,7 +528,7 @@ describe('discussion-tools', () => {
     it('handles permission errors', async () => {
       mockClient.createMrDiscussion.mockRejectedValue(new Error('403 Forbidden'));
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createMrDiscussion')?.handler;
 
       const result = await handler!({
@@ -542,7 +543,7 @@ describe('discussion-tools', () => {
     it('accepts a "#"-prefixed mr_iid', async () => {
       mockClient.createMrDiscussion.mockResolvedValue({ id: 'disc1', notes: [] });
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createMrDiscussion')?.handler;
 
       await handler!({ project_id: 1, mr_iid: '#10', body: 'Comment' });
@@ -551,7 +552,7 @@ describe('discussion-tools', () => {
     });
 
     it('states in its description that the discussion is posted as the authenticated user', () => {
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createMrDiscussion')?.tool;
 
       expect(tool?.description).toContain('authenticated GitLab user');
@@ -562,7 +563,7 @@ describe('discussion-tools', () => {
         new Error('Validation failed: body cannot be empty')
       );
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createMrDiscussion')?.handler;
 
       const result = await handler!({
@@ -580,7 +581,7 @@ describe('discussion-tools', () => {
     it('handles network errors', async () => {
       mockClient.createMrDiscussion.mockRejectedValue(new Error('ECONNREFUSED'));
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createMrDiscussion')?.handler;
 
       const result = await handler!({
@@ -603,7 +604,7 @@ describe('discussion-tools', () => {
     it('handles authentication errors', async () => {
       mockClient.createMrDiscussion.mockRejectedValue(new Error('401 Unauthorized'));
 
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createMrDiscussion')?.handler;
 
       const result = await handler!({
@@ -624,7 +625,7 @@ describe('discussion-tools', () => {
     });
 
     it('returns a teaching error and skips the client call for an invalid mr_iid', async () => {
-      const tools = createDiscussionTools(mockClient as unknown as GitLabClient);
+      const tools = createDiscussionTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createMrDiscussion')?.handler;
 
       const result = await handler!({ project_id: 1, mr_iid: 'abc', body: 'Comment' });
@@ -638,7 +639,7 @@ describe('discussion-tools', () => {
     it('passes path, line, end_line and side to the client', async () => {
       mockClient.createMrDiscussion.mockResolvedValue({ id: 'd1', notes: [] });
 
-      const tool = createDiscussionTools(mockClient as unknown as GitLabClient).find(
+      const tool = createDiscussionTools(clientOf(mockClient)).find(
         (t) => t.tool.name === 'createMrDiscussion'
       )!.tool;
 
@@ -729,7 +730,7 @@ describe('discussion-tools', () => {
 
     it.each([true, false])('resolves a discussion with resolved %s', async (resolved) => {
       mockClient.resolveMrDiscussion.mockResolvedValue({ id: 'abc', notes: [] });
-      const tool = createDiscussionTools(null).find(
+      const tool = createDiscussionTools(unconfiguredClient).find(
         (t) => t.tool.name === 'resolveMrDiscussion'
       )!.tool;
 
@@ -829,7 +830,7 @@ describe('discussion-tools', () => {
     });
 
     it('takes only the note text and points to delete plus create for a move', () => {
-      const tool = createDiscussionTools(mockClient as unknown as GitLabClient).find(
+      const tool = createDiscussionTools(clientOf(mockClient)).find(
         (t) => t.tool.name === 'updateMrDraftNote'
       )!.tool;
 
@@ -859,7 +860,7 @@ describe('discussion-tools', () => {
 
     it('lists draft notes with a count', async () => {
       mockClient.listMrDraftNotes.mockResolvedValue([{ id: 88 }, { id: 89 }]);
-      const tool = createDiscussionTools(null).find(
+      const tool = createDiscussionTools(unconfiguredClient).find(
         (t) => t.tool.name === 'listMrDraftNotes'
       )!.tool;
 
@@ -979,7 +980,9 @@ describe('discussion-tools', () => {
   });
 
   describe('tool classification', () => {
-    const toolsByName = new Map(createDiscussionTools(null).map((d) => [d.tool.name, d.tool]));
+    const toolsByName = new Map(
+      createDiscussionTools(unconfiguredClient).map((d) => [d.tool.name, d.tool])
+    );
 
     it.each(WRITE_TOOLS)('%s changes GitLab state and acts as the current user', (name) => {
       const tool = toolsByName.get(name)!;
@@ -1027,7 +1030,7 @@ describe('discussion-tools', () => {
 
   describe('unconfigured client', () => {
     it('returns error for all tools when client is null', async () => {
-      const tools = createDiscussionTools(null);
+      const tools = createDiscussionTools(unconfiguredClient);
 
       expect(tools).toHaveLength(12);
 
@@ -1046,7 +1049,7 @@ describe('discussion-tools', () => {
     });
 
     it('returns error for list_mr_discussions when client is null', async () => {
-      const tools = createDiscussionTools(null);
+      const tools = createDiscussionTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'listMrDiscussions')?.handler;
 
       const result = await handler!({ project_id: 1, mr_iid: 10 });
@@ -1063,7 +1066,7 @@ describe('discussion-tools', () => {
     });
 
     it('returns error for create_mr_discussion when client is null', async () => {
-      const tools = createDiscussionTools(null);
+      const tools = createDiscussionTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'createMrDiscussion')?.handler;
 
       const result = await handler!({

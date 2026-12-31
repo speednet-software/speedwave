@@ -1,6 +1,7 @@
 /** Tests for SharePoint page tools (PR4 / ADR-060). Web part writes target `/sites/{site-id}/pages/{page-id}/microsoft.graph.sitePage/canvasLayout/...`; MVP scope is `#microsoft.graph.textWebPart` only (other types need per-type GUID-discriminated payloads, out of scope for PR4).
  * Covers: metadata/schema invariants, site-policy by omission (no tool accepts `site_id` — always derived via `client.getSiteId()`), happy path for all 8 handlers, and error paths (range, INVALID_ID, NOT_CONFIGURED). */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 import { ToolsCallResult } from '@speedwave/mcp-shared';
 import { SharePointClient } from '../client.js';
 import { createPageTools, PAGE_TOOL_SCHEMAS, type SitePage } from './page-tools.js';
@@ -143,7 +144,7 @@ describe('page-tools handlers — happy paths', () => {
         { id: 'p2', name: 'p2.aspx', title: 'Page 2', webUrl: 'https://s/p2.aspx' },
       ],
     });
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const listPages = tools.find((t) => t.tool.name === 'listPages')!;
     const out = parseContent(await listPages.handler({})) as {
       pages: Array<{ id: string }>;
@@ -163,7 +164,7 @@ describe('page-tools handlers — happy paths', () => {
       canvasLayout: { horizontalSections: [] },
     };
     graph.mockResolvedValueOnce(fakePage);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const getPage = tools.find((t) => t.tool.name === 'getPage')!;
     const out = parseContent(await getPage.handler({ pageId: 'p1' })) as {
       page: SitePage;
@@ -174,7 +175,7 @@ describe('page-tools handlers — happy paths', () => {
 
   it('createPage POSTs with odata.type and returns id/webUrl', async () => {
     graph.mockResolvedValueOnce({ id: 'new-1', webUrl: 'https://s/new-1.aspx' });
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const createPage = tools.find((t) => t.tool.name === 'createPage')!;
     const out = parseContent(await createPage.handler({ title: 'Hi', name: 'hi.aspx' })) as {
       pageId: string;
@@ -197,7 +198,7 @@ describe('page-tools handlers — happy paths', () => {
     const layout = {
       horizontalSections: [{ id: 'sec1', columns: [{ id: 'col1', webparts: [] }] }],
     };
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const updatePage = tools.find((t) => t.tool.name === 'updatePage')!;
     const out = parseContent(await updatePage.handler({ pageId: 'p1', canvasLayout: layout }));
     expect(out).toEqual({});
@@ -209,7 +210,7 @@ describe('page-tools handlers — happy paths', () => {
 
   it('updatePage PATCHes metadata-only updates without canvasLayout', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const updatePage = tools.find((t) => t.tool.name === 'updatePage')!;
     const out = parseContent(
       await updatePage.handler({
@@ -236,7 +237,7 @@ describe('page-tools handlers — happy paths', () => {
 
   it('updatePage wraps titleArea with the Graph @odata.type discriminator', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const updatePage = tools.find((t) => t.tool.name === 'updatePage')!;
     await updatePage.handler({
       pageId: 'p1',
@@ -261,7 +262,7 @@ describe('page-tools handlers — happy paths', () => {
 
   it('updatePage accepts both metadata and canvasLayout in one call', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const updatePage = tools.find((t) => t.tool.name === 'updatePage')!;
     const layout = {
       horizontalSections: [{ id: 'sec1', columns: [{ id: 'col1', webparts: [] }] }],
@@ -273,7 +274,7 @@ describe('page-tools handlers — happy paths', () => {
 
   it('updatePage promotes a page to news via promotionKind', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const updatePage = tools.find((t) => t.tool.name === 'updatePage')!;
     await updatePage.handler({ pageId: 'p1', promotionKind: 'newsPost' });
     const [, , body] = graph.mock.calls[0];
@@ -281,7 +282,7 @@ describe('page-tools handlers — happy paths', () => {
   });
 
   it('updatePage rejects calls that only carry pageId', async () => {
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const updatePage = tools.find((t) => t.tool.name === 'updatePage')!;
     const result = await updatePage.handler({ pageId: 'p1' });
     expect(result.isError).toBe(true);
@@ -304,7 +305,7 @@ describe('page-tools handlers — happy paths', () => {
         },
       })
       .mockResolvedValueOnce({ id: 'wp-created-1' });
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const addWebPart = tools.find((t) => t.tool.name === 'addWebPart')!;
     const out = parseContent(
       await addWebPart.handler({
@@ -334,7 +335,7 @@ describe('page-tools handlers — happy paths', () => {
         },
       })
       .mockResolvedValueOnce({ id: 'wp-image' });
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const addWebPart = tools.find((t) => t.tool.name === 'addWebPart')!;
     const out = parseContent(
       await addWebPart.handler({
@@ -351,7 +352,7 @@ describe('page-tools handlers — happy paths', () => {
   });
 
   it('addWebPart rejects when both innerHtml and webPartType are supplied', async () => {
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const addWebPart = tools.find((t) => t.tool.name === 'addWebPart')!;
     const result = await addWebPart.handler({
       pageId: 'p1',
@@ -367,7 +368,7 @@ describe('page-tools handlers — happy paths', () => {
   });
 
   it('addWebPart rejects when neither innerHtml nor webPartType are supplied', async () => {
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const addWebPart = tools.find((t) => t.tool.name === 'addWebPart')!;
     const result = await addWebPart.handler({
       pageId: 'p1',
@@ -381,7 +382,7 @@ describe('page-tools handlers — happy paths', () => {
   });
 
   it('addWebPart rejects unknown webPartType', async () => {
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const addWebPart = tools.find((t) => t.tool.name === 'addWebPart')!;
     const result = await addWebPart.handler({
       pageId: 'p1',
@@ -399,7 +400,7 @@ describe('page-tools handlers — happy paths', () => {
       id: 'p1',
       canvasLayout: { horizontalSections: [] },
     });
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const addWebPart = tools.find((t) => t.tool.name === 'addWebPart')!;
     const result = await addWebPart.handler({
       pageId: 'p1',
@@ -420,7 +421,7 @@ describe('page-tools handlers — happy paths', () => {
         horizontalSections: [{ id: 'sec1', columns: [{ id: 'c1' }] }],
       },
     });
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const addWebPart = tools.find((t) => t.tool.name === 'addWebPart')!;
     const result = await addWebPart.handler({
       pageId: 'p1',
@@ -434,7 +435,7 @@ describe('page-tools handlers — happy paths', () => {
   });
 
   it('addWebPart rejects huge sectionIndex with INVALID_INDEX (OOM guard)', async () => {
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const addWebPart = tools.find((t) => t.tool.name === 'addWebPart')!;
     const result = await addWebPart.handler({
       pageId: 'p1',
@@ -449,7 +450,7 @@ describe('page-tools handlers — happy paths', () => {
   });
 
   it('addWebPart rejects huge columnIndex with INVALID_INDEX (OOM guard)', async () => {
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const addWebPart = tools.find((t) => t.tool.name === 'addWebPart')!;
     const result = await addWebPart.handler({
       pageId: 'p1',
@@ -463,7 +464,7 @@ describe('page-tools handlers — happy paths', () => {
   });
 
   it('addWebPart rejects negative or non-integer indices', async () => {
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const addWebPart = tools.find((t) => t.tool.name === 'addWebPart')!;
     for (const bad of [-1, 0.5, NaN]) {
       const result = await addWebPart.handler({
@@ -478,7 +479,7 @@ describe('page-tools handlers — happy paths', () => {
 
   it('updateWebPart PATCHes the textWebPart at the dedicated Graph endpoint', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const updateWebPart = tools.find((t) => t.tool.name === 'updateWebPart')!;
     const out = parseContent(
       await updateWebPart.handler({
@@ -497,7 +498,7 @@ describe('page-tools handlers — happy paths', () => {
 
   it('removeWebPart DELETEs at the documented `/webParts/{id}` endpoint', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const removeWebPart = tools.find((t) => t.tool.name === 'removeWebPart')!;
     await removeWebPart.handler({ pageId: 'p1', webPartId: 'wp-1' });
     expect(graph.mock.calls).toHaveLength(1);
@@ -518,7 +519,7 @@ describe('page-tools handlers — happy paths', () => {
   ] as const)(
     '%s INVALID_ID message names the sourceTool that supplies a valid id',
     async (toolName, params, sourceTool) => {
-      const tools = createPageTools(client);
+      const tools = createPageTools(clientOf(client));
       const result = await tools.find((t) => t.tool.name === toolName)!.handler(params);
       expect(result.isError).toBe(true);
       const parsed = parseContent(result) as { code: string; message: string };
@@ -530,7 +531,7 @@ describe('page-tools handlers — happy paths', () => {
 
   it('publishPage POSTs to the publish endpoint', async () => {
     graph.mockResolvedValueOnce(undefined);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const publishPage = tools.find((t) => t.tool.name === 'publishPage')!;
     const out = parseContent(await publishPage.handler({ pageId: 'p1' }));
     expect(out).toEqual({});
@@ -566,7 +567,7 @@ describe('page-tools handlers — happy paths', () => {
     const c = createMockClient(localGraph as unknown as Parameters<typeof createMockClient>[0], {
       getDriveItemForSharePointPath: getDriveItem,
     });
-    const tools = createPageTools(c);
+    const tools = createPageTools(clientOf(c));
     const tool = tools.find((t) => t.tool.name === 'addImageWebPart')!;
     const out = parseContent(
       await tool.handler({
@@ -605,7 +606,7 @@ describe('page-tools handlers — happy paths', () => {
     const c = createMockClient(undefined, {
       getDriveItemForSharePointPath: getDriveItem,
     });
-    const tools = createPageTools(c);
+    const tools = createPageTools(clientOf(c));
     const tool = tools.find((t) => t.tool.name === 'addImageWebPart')!;
     const result = await tool.handler({
       pageId: 'p1',
@@ -622,7 +623,7 @@ describe('page-tools handlers — happy paths', () => {
     const c = createMockClient(undefined, {
       getDriveItemForSharePointPath: getDriveItem,
     });
-    const tools = createPageTools(c);
+    const tools = createPageTools(clientOf(c));
     const tool = tools.find((t) => t.tool.name === 'addImageWebPart')!;
     const result = await tool.handler({
       pageId: 'p1',
@@ -651,7 +652,7 @@ describe('page-tools handlers — happy paths', () => {
     const c = createMockClient(localGraph as unknown as Parameters<typeof createMockClient>[0], {
       getDriveItemForSharePointPath: vi.fn().mockResolvedValue(driveItem),
     });
-    const tools = createPageTools(c);
+    const tools = createPageTools(clientOf(c));
     const tool = tools.find((t) => t.tool.name === 'addImageWebPart')!;
     const result = await tool.handler({
       pageId: 'p1',
@@ -668,7 +669,7 @@ describe('page-tools handlers — happy paths', () => {
   it('addImageWebPart rejects out-of-range section/column indexes before any Graph call', async () => {
     const getDriveItem = vi.fn();
     const c = createMockClient(undefined, { getDriveItemForSharePointPath: getDriveItem });
-    const tools = createPageTools(c);
+    const tools = createPageTools(clientOf(c));
     const tool = tools.find((t) => t.tool.name === 'addImageWebPart')!;
 
     for (const params of [
@@ -697,7 +698,7 @@ describe('page-tools handlers — happy paths', () => {
     const c = createMockClient(localGraph as unknown as Parameters<typeof createMockClient>[0], {
       getDriveItemForSharePointPath: vi.fn().mockResolvedValue(driveItem),
     });
-    const tools = createPageTools(c);
+    const tools = createPageTools(clientOf(c));
     const tool = tools.find((t) => t.tool.name === 'addImageWebPart')!;
     const result = await tool.handler({
       pageId: 'missing',
@@ -714,7 +715,7 @@ describe('page-tools handlers — happy paths', () => {
     const c = createMockClient(undefined, {
       getDriveItemForSharePointPath: getDriveItem,
     });
-    const tools = createPageTools(c);
+    const tools = createPageTools(clientOf(c));
     const tool = tools.find((t) => t.tool.name === 'addImageWebPart')!;
     const result = await tool.handler({
       pageId: 'p1',
@@ -741,7 +742,7 @@ describe('page-tools handlers — error paths', () => {
       })
       .mockRejectedValueOnce(new Error('Graph 500'));
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const addWebPart = tools.find((t) => t.tool.name === 'addWebPart')!;
     const result = await addWebPart.handler({
       pageId: 'p1',
@@ -757,7 +758,7 @@ describe('page-tools handlers — error paths', () => {
   it('updateWebPart surfaces Graph errors with UPDATE_WEBPART_FAILED', async () => {
     const graph = vi.fn().mockRejectedValueOnce(new Error('Graph 404'));
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const updateWebPart = tools.find((t) => t.tool.name === 'updateWebPart')!;
     const result = await updateWebPart.handler({
       pageId: 'p1',
@@ -772,7 +773,7 @@ describe('page-tools handlers — error paths', () => {
   it('removeWebPart surfaces Graph errors with REMOVE_WEBPART_FAILED', async () => {
     const graph = vi.fn().mockRejectedValueOnce(new Error('Graph 404'));
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const removeWebPart = tools.find((t) => t.tool.name === 'removeWebPart')!;
     const result = await removeWebPart.handler({ pageId: 'p1', webPartId: 'wp-x' });
     expect(result.isError).toBe(true);
@@ -783,7 +784,7 @@ describe('page-tools handlers — error paths', () => {
   it('listPages surfaces Graph errors with LIST_PAGES_FAILED', async () => {
     const graph = vi.fn().mockRejectedValueOnce(new Error('Graph 500'));
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const listPages = tools.find((t) => t.tool.name === 'listPages')!;
     const result = await listPages.handler({});
     expect(result.isError).toBe(true);
@@ -803,7 +804,7 @@ describe('page-tools handlers — error paths', () => {
   ] as const)('%s surfaces Graph errors with %s', async (toolName, params, code) => {
     const graph = vi.fn().mockRejectedValueOnce(new Error('Graph 500'));
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const result = await tools.find((t) => t.tool.name === toolName)!.handler(params);
     expect(result.isError).toBe(true);
     expect((parseContent(result) as { code: string }).code).toBe(code);
@@ -812,7 +813,7 @@ describe('page-tools handlers — error paths', () => {
   it('createPage with canvasLayout passes it through (covers the `if` branch)', async () => {
     const graph = vi.fn().mockResolvedValueOnce({ id: 'p-new' });
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     await tools
       .find((t) => t.tool.name === 'createPage')!
       .handler({
@@ -827,7 +828,7 @@ describe('page-tools handlers — error paths', () => {
   it('addWebPart returns NOT_FOUND when getPage resolves to undefined', async () => {
     const graph = vi.fn().mockResolvedValueOnce(undefined);
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const result = await tools
       .find((t) => t.tool.name === 'addWebPart')!
       .handler({
@@ -841,7 +842,7 @@ describe('page-tools handlers — error paths', () => {
   });
 
   it('addWebPart rejects non-string innerHtml with INVALID_INPUT', async () => {
-    const tools = createPageTools(createMockClient());
+    const tools = createPageTools(clientOf(createMockClient()));
     const result = await tools
       .find((t) => t.tool.name === 'addWebPart')!
       .handler({
@@ -855,7 +856,7 @@ describe('page-tools handlers — error paths', () => {
   });
 
   it('updateWebPart rejects non-string innerHtml with INVALID_INPUT', async () => {
-    const tools = createPageTools(createMockClient());
+    const tools = createPageTools(clientOf(createMockClient()));
     const result = await tools
       .find((t) => t.tool.name === 'updateWebPart')!
       .handler({
@@ -879,7 +880,7 @@ describe('page-tools handlers — error paths', () => {
   ] as const)('%s rejects malformed ids with INVALID_ID', async (toolName, params) => {
     const graph = vi.fn();
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const result = await tools.find((t) => t.tool.name === toolName)!.handler(params);
     expect(result.isError).toBe(true);
     expect((parseContent(result) as { code: string }).code).toBe('INVALID_ID');
@@ -894,7 +895,7 @@ describe('page-tools handlers — error paths', () => {
       },
     });
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const result = await tools
       .find((t) => t.tool.name === 'addWebPart')!
       .handler({
@@ -915,7 +916,7 @@ describe('page-tools handlers — error paths', () => {
       },
     });
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const result = await tools
       .find((t) => t.tool.name === 'addWebPart')!
       .handler({
@@ -931,7 +932,7 @@ describe('page-tools handlers — error paths', () => {
   it('rejects path-traversal pageId with INVALID_ID before any Graph call', async () => {
     const graph = vi.fn();
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const getPage = tools.find((t) => t.tool.name === 'getPage')!;
     const result = await getPage.handler({
       pageId: 'P1/../../drives/X/items',
@@ -945,7 +946,7 @@ describe('page-tools handlers — error paths', () => {
   it('rejects query-injection pageId with INVALID_ID', async () => {
     const graph = vi.fn();
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const updatePage = tools.find((t) => t.tool.name === 'updatePage')!;
     const result = await updatePage.handler({
       pageId: '1?$select=secret',
@@ -958,7 +959,7 @@ describe('page-tools handlers — error paths', () => {
   it('rejects path-traversal webPartId with INVALID_ID', async () => {
     const graph = vi.fn();
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const removeWebPart = tools.find((t) => t.tool.name === 'removeWebPart')!;
     const result = await removeWebPart.handler({
       pageId: 'p1',
@@ -971,7 +972,7 @@ describe('page-tools handlers — error paths', () => {
   });
 
   it('null client → NOT_CONFIGURED for every tool', async () => {
-    const tools = createPageTools(null);
+    const tools = createPageTools(unconfiguredClient);
     for (const t of tools) {
       const result = await t.handler({
         pageId: 'p',
@@ -1016,7 +1017,7 @@ describe('page-tools handlers — error paths', () => {
       .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce({ id: 'wp-toc' });
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const toc = tools.find((t) => t.tool.name === 'generateTableOfContents')!;
     const out = parseContent(
       await toc.handler({
@@ -1076,7 +1077,7 @@ describe('page-tools handlers — error paths', () => {
       })
       .mockResolvedValueOnce({ id: 'wp-toc' });
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const toc = tools.find((t) => t.tool.name === 'generateTableOfContents')!;
     const out = parseContent(
       await toc.handler({ pageId: 'p1', sectionIndex: 0, columnIndex: 0 })
@@ -1094,7 +1095,7 @@ describe('page-tools handlers — error paths', () => {
       },
     });
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const toc = tools.find((t) => t.tool.name === 'generateTableOfContents')!;
     const result = await toc.handler({ pageId: 'p1', sectionIndex: 0, columnIndex: 0 });
     expect(result.isError).toBe(true);
@@ -1104,7 +1105,7 @@ describe('page-tools handlers — error paths', () => {
   it('generateTableOfContents validates minLevel/maxLevel bounds', async () => {
     const graph = vi.fn();
     const client = createMockClient(graph as unknown as Parameters<typeof createMockClient>[0]);
-    const tools = createPageTools(client);
+    const tools = createPageTools(clientOf(client));
     const toc = tools.find((t) => t.tool.name === 'generateTableOfContents')!;
     const result = await toc.handler({
       pageId: 'p1',

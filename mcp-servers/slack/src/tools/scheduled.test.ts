@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 import { RefreshLock, type ToolsCallResult } from '@speedwave/mcp-shared';
 import type { WebClient } from '@slack/web-api';
 import { createToolDefinitions } from './index.js';
@@ -32,7 +33,6 @@ function presentClients(api: ReturnType<typeof slackApi>): SlackClients {
     user: { token: 'xoxe.test', ...api } as unknown as WebClient,
     tokenState: { accessToken: 'xoxe.test' },
     lock: new RefreshLock(),
-    _tokensStatus: 'present',
   };
 }
 
@@ -55,7 +55,7 @@ describe('scheduled message tools', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(NOW);
     api = slackApi();
-    const definitions = createToolDefinitions(presentClients(api));
+    const definitions = createToolDefinitions(clientOf(presentClients(api)));
     call = (name, params) => definitions.find((d) => d.tool.name === name)!.handler(params);
   });
 
@@ -250,10 +250,7 @@ describe('scheduled message tools', () => {
     });
 
     it('returns NOT_CONFIGURED without calling Slack when the token is missing', async () => {
-      const definitions = createToolDefinitions({
-        ...presentClients(api),
-        _tokensStatus: 'missing',
-      });
+      const definitions = createToolDefinitions(unconfiguredClient);
 
       const result = await definitions
         .find((d) => d.tool.name === 'scheduleMessage')!
@@ -442,7 +439,9 @@ describe('scheduled message tools', () => {
 
   describe('outputSchema', () => {
     const schemaKeys = (name: string) => {
-      const tool = createToolDefinitions(presentClients(api)).find((d) => d.tool.name === name)!;
+      const tool = createToolDefinitions(clientOf(presentClients(api))).find(
+        (d) => d.tool.name === name
+      )!;
       return Object.keys(tool.tool.outputSchema?.properties as object).sort();
     };
 
@@ -472,7 +471,7 @@ describe('scheduled message tools', () => {
         channels: [{ id: 'C0123ABC456', name: 'team', is_member: true }],
       });
       const body = listBodyOf(await call('listScheduledMessages', {}));
-      const tool = createToolDefinitions(presentClients(api)).find(
+      const tool = createToolDefinitions(clientOf(presentClients(api))).find(
         (d) => d.tool.name === 'listScheduledMessages'
       )!.tool;
       const properties = tool.outputSchema?.properties as {
