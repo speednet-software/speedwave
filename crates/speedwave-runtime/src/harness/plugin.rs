@@ -63,6 +63,7 @@ impl HarnessPlugin {
     pub(crate) fn description(&self) -> HarnessDescription {
         HarnessDescription {
             slug: self.manifest.slug.clone(),
+            name: self.manifest.name.clone(),
             accepted_access: self.manifest.model_access.clone(),
             accepted_wire_formats: self.manifest.wire_formats.clone(),
             preinstalled_trusted: self.grants_subscription_route(),
@@ -93,7 +94,14 @@ pub fn claude_code_version() -> &'static str {
 
 /// The neutral description of every registered harness plugin.
 pub fn registered_descriptions() -> Vec<HarnessDescription> {
-    vec![CLAUDE_CODE.description()]
+    registered_plugins()
+        .into_iter()
+        .map(HarnessPlugin::description)
+        .collect()
+}
+
+pub(crate) fn registered_plugins() -> Vec<&'static HarnessPlugin> {
+    vec![claude_code()]
 }
 
 /// The Claude Code plugin that ships with Speedwave.

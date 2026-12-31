@@ -2,7 +2,7 @@ use crate::defaults::ANTHROPIC_MODELS;
 use crate::feature_flags::Feature;
 use crate::settings::{self, LlmSettings, ProjectSettings};
 use speedwave_llm_config::{
-    Configuration, DefaultPair, EnabledHarnesses, Pair, Pairs, ResolveError,
+    Configuration, DefaultPair, EnabledHarnesses, HarnessChoice, Pair, Pairs, ResolveError,
 };
 use std::path::Path;
 
@@ -20,6 +20,16 @@ pub struct LaunchSelection {
     pub model: Option<String>,
     /// Id of the configuration the harness runs on.
     pub configuration_id: String,
+}
+
+impl LaunchSelection {
+    fn to_default(&self) -> DefaultPair {
+        DefaultPair {
+            harness: self.harness.clone(),
+            model: self.model.clone(),
+            configuration_id: self.configuration_id.clone(),
+        }
+    }
 }
 
 impl From<&Pair> for LaunchSelection {
@@ -63,11 +73,7 @@ pub fn available_pairs(project: &str) -> Result<Pairs, SelectionError> {
 /// Like [`available_pairs`], for an explicit data directory.
 pub(crate) fn available_pairs_in(data_dir: &Path, project: &str) -> Result<Pairs, SelectionError> {
     let settings = restricted_settings_in(data_dir, project)?;
-    let experimental = settings::load_machine_in(data_dir)
-        .map_err(|e| SelectionError::Settings(e.to_string()))?
-        .settings
-        .feature_enabled(Feature::ExperimentalHarnesses);
-    Ok(pairs_for(&settings, experimental))
+    Ok(pairs_for(&settings, experimental_enabled_in(data_dir)?))
 }
 
 /// The one launch selection a harness and a model (or `model@configuration`) name.
@@ -132,6 +138,54 @@ pub(crate) fn set_default_pair_in(
     Ok(())
 }
 
+/// The harnesses the pickers list, each with its models or the reason it cannot start.
+pub fn harness_choices(project: &str) -> Result<Vec<HarnessChoice>, SelectionError> {
+    harness_choices_in(crate::consts::data_dir(), project)
+}
+
+pub(crate) fn harness_choices_in(
+    data_dir: &Path,
+    project: &str,
+) -> Result<Vec<HarnessChoice>, SelectionError> {
+    let settings = restricted_settings_in(data_dir, project)?;
+    Ok(choices_for(&settings, experimental_enabled_in(data_dir)?))
+}
+
+/// The launch selection of a pair the project can start.
+pub fn launch_selection(
+    project: &str,
+    harness: &str,
+    model: Option<&str>,
+    configuration_id: &str,
+) -> Result<LaunchSelection, SelectionError> {
+    launch_selection_in(
+        crate::consts::data_dir(),
+        project,
+        harness,
+        model,
+        configuration_id,
+    )
+}
+
+pub(crate) fn launch_selection_in(
+    data_dir: &Path,
+    project: &str,
+    harness: &str,
+    model: Option<&str>,
+    configuration_id: &str,
+) -> Result<LaunchSelection, SelectionError> {
+    let selection = LaunchSelection {
+        harness: harness.to_string(),
+        model: model.map(str::to_string),
+        configuration_id: configuration_id.to_string(),
+    };
+    if available_pairs_in(data_dir, project)?.contains(&selection.to_default()) {
+        Ok(selection)
+    } else {
+        Err(SelectionError::NotAvailable)
+    }
+}
+
 fn restricted_settings_in(
     data_dir: &Path,
     project: &str,
@@ -145,13 +199,26 @@ fn restricted_settings_in(
     Ok(settings)
 }
 
+fn experimental_enabled_in(data_dir: &Path) -> Result<bool, SelectionError> {
+    Ok(settings::load_machine_in(data_dir)
+        .map_err(|e| SelectionError::Settings(e.to_string()))?
+        .settings
+        .feature_enabled(Feature::ExperimentalHarnesses))
+}
+
 fn pairs_for(settings: &ProjectSettings, experimental: bool) -> Pairs {
     let descriptions = crate::harness::registered_descriptions();
     let enabled = EnabledHarnesses::of(&descriptions, experimental);
     Pairs::of(&enabled, &configurations_of(settings), models_of)
 }
 
-fn configurations_of(settings: &ProjectSettings) -> Vec<Configuration> {
+fn choices_for(settings: &ProjectSettings, experimental: bool) -> Vec<HarnessChoice> {
+    let descriptions = crate::harness::registered_descriptions();
+    let enabled = EnabledHarnesses::of(&descriptions, experimental);
+    Pairs::of(&enabled, &configurations_of(settings), models_of).choices(&enabled)
+}
+
+pub(crate) fn configurations_of(settings: &ProjectSettings) -> Vec<Configuration> {
     match (&settings.llm, settings.llm_view()) {
         (Some(section), _) => section.configurations().to_vec(),
         (None, Some(view)) => LlmSettings::from_config(&view).configurations().to_vec(),
@@ -321,6 +388,89 @@ mod tests {
 
         assert_eq!(default.harness, "claude-code");
         assert_eq!(default.configuration_id, "anthropic");
+    }
+
+    #[test]
+    fn the_picker_lists_claude_code_with_each_model_and_the_name_of_its_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+
+        let choices = harness_choices_in(dir.path(), "acme").unwrap();
+
+        assert_eq!(choices.len(), 1);
+        let claude_code = &choices[0];
+        assert_eq!(claude_code.slug, "claude-code");
+        assert_eq!(claude_code.name, "Claude Code");
+        assert!(claude_code.unavailable.is_none());
+        let routed = claude_code
+            .models
+            .iter()
+            .find(|m| m.model.as_deref() == Some("vendor/x"))
+            .unwrap();
+        assert_eq!(routed.configuration_id, "openrouter");
+        assert_eq!(routed.configuration_name, "OpenRouter");
+        let first = ANTHROPIC_MODELS[0].id;
+        assert!(claude_code.models.iter().any(|m| {
+            m.model.as_deref() == Some(first) && m.configuration_name == "Claude subscription"
+        }));
+    }
+
+    #[test]
+    fn a_project_without_configurations_gets_claude_code_as_unavailable_with_the_kinds_it_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        registered_project(dir.path());
+
+        let choices = harness_choices_in(dir.path(), "acme").unwrap();
+
+        let unavailable = choices[0].unavailable.as_ref().unwrap();
+        assert!(choices[0].models.is_empty());
+        assert!(unavailable.reason.starts_with("needs Claude subscription"));
+    }
+
+    #[test]
+    fn a_pair_the_picker_lists_becomes_a_launch_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+
+        let selection =
+            launch_selection_in(dir.path(), "acme", "claude-code", Some("vendor/x"), "openrouter")
+                .unwrap();
+
+        assert_eq!(selection.harness, "claude-code");
+        assert_eq!(selection.model.as_deref(), Some("vendor/x"));
+        assert_eq!(selection.configuration_id, "openrouter");
+    }
+
+    #[test]
+    fn a_pair_the_picker_does_not_list_is_no_launch_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+
+        let wrong_configuration =
+            launch_selection_in(dir.path(), "acme", "claude-code", Some("vendor/x"), "anthropic");
+        let other_harness =
+            launch_selection_in(dir.path(), "acme", "codex", Some("vendor/x"), "openrouter");
+
+        assert!(matches!(wrong_configuration, Err(SelectionError::NotAvailable)));
+        assert!(matches!(other_harness, Err(SelectionError::NotAvailable)));
+    }
+
+    #[test]
+    fn under_the_gateway_policy_the_picker_offers_only_anthropic_configurations() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        let mut stored = settings::load_in(dir.path(), "acme").unwrap().settings;
+        let policy: Limits =
+            serde_json::from_str(r#"{"llm_egress":{"anthropic_base_url":"https://gw.example/a"}}"#)
+                .unwrap();
+
+        crate::llm_policy::restrict_settings(&mut stored, &policy);
+        let choices = choices_for(&stored, true);
+
+        assert!(choices[0]
+            .models
+            .iter()
+            .all(|m| m.configuration_id == "anthropic"));
     }
 
     #[test]

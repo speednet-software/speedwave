@@ -1,0 +1,988 @@
+use crate::feature_flags::Feature;
+use crate::settings::{self, Limits, LlmSettings};
+use serde::Serialize;
+use speedwave_llm_config::{
+    validate, Configuration, DefaultPair, EnabledHarnesses, HarnessDescription, Kind, KindGroup,
+    ValidationError,
+};
+use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
+use std::path::Path;
+
+const MANAGED_BY_POLICY: &str = "LLM providers are managed by your organization.";
+const ALREADY_CONFIGURED: &str = "already configured";
+const LOCAL_PROVIDER_ID: &str = "local";
+
+/// A harness as a configuration lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HarnessRef {
+    /// Slug of the harness plugin.
+    pub slug: String,
+    /// The name the person sees.
+    pub name: String,
+}
+
+/// What the person needs to do next with a configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigurationStatus {
+    /// A subscription has credentials in the project.
+    SignedIn,
+    /// A subscription has no credentials in the project.
+    NotSignedIn,
+    /// A key is stored.
+    KeyOk,
+    /// A key is needed and none is stored.
+    KeyMissing,
+    /// An address is set. Whether the server answers is the result of a connection test.
+    ServerConfigured,
+    /// An address is needed and none is set.
+    ServerMissing,
+}
+
+/// A configuration as the screen lists it. It carries presence flags, never a key or a header.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ConfigurationView {
+    /// Unique slug of the configuration.
+    pub id: String,
+    /// What the configuration connects to.
+    pub kind: Kind,
+    /// Where the kind sits in the menu.
+    pub group: KindGroup,
+    /// The name the person sees.
+    pub name: String,
+    /// Address of a server the person runs.
+    pub base_url: Option<String>,
+    /// The model the configuration routes.
+    pub model: Option<String>,
+    /// Context window of the model, when known.
+    pub context_tokens: Option<u32>,
+    /// A key is stored.
+    pub has_api_key: bool,
+    /// Custom headers are stored.
+    pub has_custom_headers: bool,
+    /// What the person needs to do next.
+    pub status: ConfigurationStatus,
+    /// The enabled harnesses the configuration works with. Empty means none.
+    pub works_with: Vec<HarnessRef>,
+    /// A harness plugin that can sign in to the configuration is installed.
+    pub can_sign_in: bool,
+}
+
+/// The configurations of a project the person may see.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ConfigurationList {
+    /// The configurations, in the order they were added.
+    pub configurations: Vec<ConfigurationView>,
+    /// An organization policy hides configurations.
+    pub managed_by_policy: bool,
+}
+
+/// A kind of configuration in the "add configuration" menu.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct KindOption {
+    /// The kind.
+    pub kind: Kind,
+    /// The name a new configuration of the kind starts with.
+    pub name: String,
+    /// Where the kind sits in the menu.
+    pub group: KindGroup,
+    /// The enabled harnesses the kind works with.
+    pub works_with: Vec<HarnessRef>,
+    /// The kind can be added now.
+    pub enabled: bool,
+    /// Why the kind cannot be added now.
+    pub disabled_reason: Option<String>,
+}
+
+/// What happens to a stored key or header.
+pub enum CredentialChange {
+    /// The stored value stays.
+    Keep,
+    /// The stored value is deleted.
+    Remove,
+    /// The stored value is replaced.
+    Replace(String),
+}
+
+/// What a new configuration is made of. The key and the headers are secrets: the type has no `Debug`.
+pub struct NewConfiguration {
+    /// What the configuration connects to.
+    pub kind: Kind,
+    /// The name the person sees, the default name of the kind when none.
+    pub name: Option<String>,
+    /// Address of a server the person runs.
+    pub base_url: Option<String>,
+    /// The model the configuration routes.
+    pub model: Option<String>,
+    /// Context window of the model, when known.
+    pub context_tokens: Option<u32>,
+    /// The key to store.
+    pub api_key: Option<String>,
+    /// The custom headers to store.
+    pub custom_headers: Option<String>,
+}
+
+/// What changes in a configuration. The key and the headers are secrets: the type has no `Debug`.
+pub struct ConfigurationEdit {
+    /// A new name.
+    pub name: Option<String>,
+    /// A new address.
+    pub base_url: Option<String>,
+    /// A new model. The context window is forgotten with it.
+    pub model: Option<String>,
+    /// A new context window.
+    pub context_tokens: Option<u32>,
+    /// What happens to the key.
+    pub api_key: CredentialChange,
+    /// What happens to the custom headers.
+    pub custom_headers: CredentialChange,
+}
+
+/// Why a configuration cannot be listed, added, changed or removed.
+#[derive(Debug)]
+pub enum ConfigurationError {
+    /// An organization policy hides the kind.
+    ManagedByPolicy,
+    /// No enabled harness accepts the kind.
+    KindNotOffered(Kind),
+    /// The project has no such configuration the person may see.
+    Unknown(String),
+    /// A value or the whole section breaks a rule.
+    Invalid(String),
+    /// No installed harness plugin signs in to or out of the configuration.
+    NoHarnessPlugin(Kind),
+    /// The settings or the secret store cannot be read or written.
+    Storage(String),
+}
+
+impl std::fmt::Display for ConfigurationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ManagedByPolicy => f.write_str(MANAGED_BY_POLICY),
+            Self::KindNotOffered(kind) => {
+                write!(f, "no enabled harness works with {}", kind.default_name())
+            }
+            Self::Unknown(id) => write!(f, "the project has no configuration '{id}'"),
+            Self::Invalid(message) | Self::Storage(message) => f.write_str(message),
+            Self::NoHarnessPlugin(kind) => write!(
+                f,
+                "signing in to or out of {} needs the harness plugin that provides it, and none is installed",
+                kind.default_name()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ConfigurationError {}
+
+/// The configurations of the project, after the organization policy.
+pub fn list_configurations(project: &str) -> Result<ConfigurationList, ConfigurationError> {
+    Scope::load(crate::consts::data_dir(), project)?.list()
+}
+
+/// One configuration of the project.
+pub fn configuration(project: &str, id: &str) -> Result<ConfigurationView, ConfigurationError> {
+    Scope::load(crate::consts::data_dir(), project)?.find(id)
+}
+
+/// The kinds the "add configuration" menu offers.
+pub fn offered_kinds(project: &str) -> Result<Vec<KindOption>, ConfigurationError> {
+    Scope::load(crate::consts::data_dir(), project)?.kinds()
+}
+
+/// Adds a configuration and stores its key and headers. The first configuration of a project becomes its default pair.
+pub fn add_configuration(
+    project: &str,
+    new: NewConfiguration,
+) -> Result<ConfigurationView, ConfigurationError> {
+    Scope::load(crate::consts::data_dir(), project)?.add(new)
+}
+
+/// Changes a configuration and its stored key and headers.
+pub fn edit_configuration(
+    project: &str,
+    id: &str,
+    edit: ConfigurationEdit,
+) -> Result<ConfigurationView, ConfigurationError> {
+    Scope::load(crate::consts::data_dir(), project)?.edit(id, edit)
+}
+
+/// Removes a configuration with its key and headers.
+pub fn remove_configuration(project: &str, id: &str) -> Result<(), ConfigurationError> {
+    Scope::load(crate::consts::data_dir(), project)?.remove(id)
+}
+
+/// Removes the credentials a subscription configuration holds in the project.
+pub fn sign_out_of_configuration(project: &str, id: &str) -> Result<(), ConfigurationError> {
+    Scope::load(crate::consts::data_dir(), project)?.sign_out(id)
+}
+
+struct Scope<'a> {
+    data_dir: &'a Path,
+    project: &'a str,
+    limits: Limits,
+    experimental: bool,
+    descriptions: Vec<HarnessDescription>,
+}
+
+#[derive(Clone, Copy)]
+enum Credential {
+    Key,
+    Headers,
+}
+
+impl Credential {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Key => "key",
+            Self::Headers => "custom headers",
+        }
+    }
+}
+
+impl<'a> Scope<'a> {
+    fn load(data_dir: &'a Path, project: &'a str) -> Result<Self, ConfigurationError> {
+        let experimental = settings::load_machine_in(data_dir)
+            .map_err(storage)?
+            .settings
+            .feature_enabled(Feature::ExperimentalHarnesses);
+        let limits = settings::limits_in(data_dir).map_err(storage)?;
+        Ok(Self::new(data_dir, project, limits, experimental))
+    }
+
+    fn new(data_dir: &'a Path, project: &'a str, limits: Limits, experimental: bool) -> Self {
+        Self {
+            data_dir,
+            project,
+            limits,
+            experimental,
+            descriptions: crate::harness::registered_descriptions(),
+        }
+    }
+
+    fn enabled(&self) -> EnabledHarnesses<'_> {
+        EnabledHarnesses::of(&self.descriptions, self.experimental)
+    }
+
+    fn restricted(&self) -> bool {
+        self.limits.restricts_llm_to_anthropic()
+    }
+
+    fn list(&self) -> Result<ConfigurationList, ConfigurationError> {
+        let enabled = self.enabled();
+        Ok(ConfigurationList {
+            configurations: self
+                .visible()?
+                .iter()
+                .map(|configuration| self.view(configuration, &enabled))
+                .collect(),
+            managed_by_policy: self.restricted(),
+        })
+    }
+
+    fn find(&self, id: &str) -> Result<ConfigurationView, ConfigurationError> {
+        let configuration = self.visible_one(id)?;
+        Ok(self.view(&configuration, &self.enabled()))
+    }
+
+    fn kinds(&self) -> Result<Vec<KindOption>, ConfigurationError> {
+        let enabled = self.enabled();
+        let visible = self.visible()?;
+        Ok(enabled
+            .kinds()
+            .into_iter()
+            .filter(|kind| !self.restricted() || kind.is_anthropic())
+            .map(|kind| {
+                let taken = visible.iter().any(|c| c.kind == kind);
+                KindOption {
+                    kind,
+                    name: kind.default_name().to_string(),
+                    group: kind.group(),
+                    works_with: refs_of(&enabled.working_with(kind)),
+                    enabled: !taken,
+                    disabled_reason: taken.then(|| ALREADY_CONFIGURED.to_string()),
+                }
+            })
+            .collect())
+    }
+
+    fn add(&self, new: NewConfiguration) -> Result<ConfigurationView, ConfigurationError> {
+        if self.restricted() && !new.kind.is_anthropic() {
+            return Err(ConfigurationError::ManagedByPolicy);
+        }
+        if !self.enabled().kinds().contains(&new.kind) {
+            return Err(ConfigurationError::KindNotOffered(new.kind));
+        }
+        let id = Configuration::unused_id(new.kind, &self.stored()?);
+        let mut configuration = built(id, &new)?;
+        self.apply_credentials(
+            &mut configuration,
+            [
+                (Credential::Key, change_of(new.api_key)),
+                (Credential::Headers, change_of(new.custom_headers)),
+            ],
+        )?;
+        let enabled = self.enabled();
+        let default = first_pair(&enabled, &configuration);
+        let added = configuration.clone();
+        let stored = self.edit_section(move |section| {
+            section
+                .add(configuration)
+                .map_err(ConfigurationError::Invalid)?;
+            if section.default_pair().is_none() {
+                if let Some(pair) = default {
+                    section.set_default_pair(pair);
+                }
+            }
+            Ok(())
+        });
+        if stored.is_err() {
+            self.delete_secrets(&added);
+        }
+        stored?;
+        Ok(self.view(&added, &enabled))
+    }
+
+    fn edit(
+        &self,
+        id: &str,
+        edit: ConfigurationEdit,
+    ) -> Result<ConfigurationView, ConfigurationError> {
+        let mut configuration = self.visible_one(id)?;
+        apply_fields(
+            &mut configuration,
+            edit.name,
+            edit.base_url,
+            edit.model,
+            edit.context_tokens,
+        )?;
+        self.apply_credentials(
+            &mut configuration,
+            [
+                (Credential::Key, edit.api_key),
+                (Credential::Headers, edit.custom_headers),
+            ],
+        )?;
+        let changed = configuration.clone();
+        self.edit_section(move |section| {
+            section
+                .replace(configuration)
+                .map_err(ConfigurationError::Invalid)
+        })?;
+        Ok(self.view(&changed, &self.enabled()))
+    }
+
+    fn remove(&self, id: &str) -> Result<(), ConfigurationError> {
+        let configuration = self.visible_one(id)?;
+        let wanted = id.to_string();
+        self.edit_section(move |section| {
+            section
+                .remove(&wanted)
+                .map(|_| ())
+                .ok_or(ConfigurationError::Unknown(wanted))
+        })?;
+        self.delete_secrets(&configuration);
+        Ok(())
+    }
+
+    fn sign_out(&self, id: &str) -> Result<(), ConfigurationError> {
+        let configuration = self.visible_one(id)?;
+        let plugin = owner_plugin(configuration.kind)
+            .ok_or(ConfigurationError::NoHarnessPlugin(configuration.kind))?;
+        crate::claude_home::remove_credentials_in(self.data_dir, self.project, plugin.manifest())
+            .map(|_| ())
+            .map_err(storage)
+    }
+
+    fn stored(&self) -> Result<Vec<Configuration>, ConfigurationError> {
+        let loaded = settings::load_in(self.data_dir, self.project)
+            .map_err(storage)?
+            .settings;
+        Ok(crate::llm_selection::configurations_of(&loaded))
+    }
+
+    fn visible(&self) -> Result<Vec<Configuration>, ConfigurationError> {
+        let mut all = self.stored()?;
+        if self.restricted() {
+            all.retain(|c| c.kind.is_anthropic());
+        }
+        Ok(all)
+    }
+
+    fn visible_one(&self, id: &str) -> Result<Configuration, ConfigurationError> {
+        self.visible()?
+            .into_iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| ConfigurationError::Unknown(id.to_string()))
+    }
+
+    fn view(
+        &self,
+        configuration: &Configuration,
+        enabled: &EnabledHarnesses<'_>,
+    ) -> ConfigurationView {
+        ConfigurationView {
+            id: configuration.id.clone(),
+            kind: configuration.kind,
+            group: configuration.kind.group(),
+            name: configuration.name.clone(),
+            base_url: configuration.base_url.clone(),
+            model: configuration.model.clone(),
+            context_tokens: configuration.context_tokens,
+            has_api_key: configuration.has_api_key,
+            has_custom_headers: configuration.has_custom_headers,
+            status: self.status(configuration),
+            works_with: refs_of(&enabled.working_with(configuration.kind)),
+            can_sign_in: owner_plugin(configuration.kind).is_some(),
+        }
+    }
+
+    fn status(&self, configuration: &Configuration) -> ConfigurationStatus {
+        match configuration.kind.group() {
+            KindGroup::Subscription => {
+                let signed_in = owner_plugin(configuration.kind).is_some_and(|plugin| {
+                    crate::claude_home::has_login_proof_in(
+                        self.data_dir,
+                        self.project,
+                        plugin.manifest(),
+                    )
+                });
+                if signed_in {
+                    ConfigurationStatus::SignedIn
+                } else {
+                    ConfigurationStatus::NotSignedIn
+                }
+            }
+            KindGroup::ApiKey if configuration.has_api_key => ConfigurationStatus::KeyOk,
+            KindGroup::ApiKey => ConfigurationStatus::KeyMissing,
+            KindGroup::OwnServer if configuration.base_url.is_some() => {
+                ConfigurationStatus::ServerConfigured
+            }
+            KindGroup::OwnServer => ConfigurationStatus::ServerMissing,
+        }
+    }
+
+    fn edit_section<T>(
+        &self,
+        change: impl FnOnce(&mut LlmSettings) -> Result<T, ConfigurationError>,
+    ) -> Result<T, ConfigurationError> {
+        let mut outcome = None;
+        settings::update_in(self.data_dir, self.project, |stored| {
+            let before = stored.llm.clone();
+            let result = change(stored.llm_section_mut());
+            if result.is_err() {
+                stored.llm = before;
+            }
+            outcome = Some(result);
+        })
+        .map_err(storage)?;
+        outcome.unwrap_or_else(|| {
+            Err(ConfigurationError::Storage(
+                "the change was not applied".into(),
+            ))
+        })
+    }
+
+    fn apply_credentials(
+        &self,
+        configuration: &mut Configuration,
+        changes: [(Credential, CredentialChange); 2],
+    ) -> Result<(), ConfigurationError> {
+        for (credential, change) in changes {
+            let present = match change {
+                CredentialChange::Keep => continue,
+                CredentialChange::Remove => {
+                    self.write_secret(configuration, credential, None)?;
+                    false
+                }
+                CredentialChange::Replace(value) => {
+                    let clean = clean_secret(&value)?;
+                    self.write_secret(configuration, credential, Some(&clean))?;
+                    true
+                }
+            };
+            match credential {
+                Credential::Key => configuration.has_api_key = present,
+                Credential::Headers => configuration.has_custom_headers = present,
+            }
+        }
+        Ok(())
+    }
+
+    fn write_secret(
+        &self,
+        configuration: &Configuration,
+        credential: Credential,
+        value: Option<&str>,
+    ) -> Result<(), ConfigurationError> {
+        let names = secret_names(self.project, configuration, credential)?;
+        if names.is_empty() {
+            return Err(ConfigurationError::Invalid(format!(
+                "{} takes no {}",
+                configuration.kind.default_name(),
+                credential.label()
+            )));
+        }
+        let store = SecretStore::open(self.data_dir).map_err(storage)?;
+        for name in &names {
+            match value {
+                Some(value) => store.write(name, value).map_err(storage)?,
+                None => store.delete(name).map_err(storage)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn delete_secrets(&self, configuration: &Configuration) {
+        for credential in [Credential::Key, Credential::Headers] {
+            if let Ok(names) = secret_names(self.project, configuration, credential) {
+                if let Ok(store) = SecretStore::open(self.data_dir) {
+                    for name in &names {
+                        let _ = store.delete(name);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn built(id: String, new: &NewConfiguration) -> Result<Configuration, ConfigurationError> {
+    let mut configuration = Configuration::new(id, new.kind);
+    apply_fields(
+        &mut configuration,
+        new.name.clone(),
+        new.base_url.clone(),
+        new.model.clone(),
+        new.context_tokens,
+    )?;
+    if new.kind == Kind::OpenRouter && configuration.model.is_none() {
+        configuration.model = Some(crate::consts::OPENROUTER_DEFAULT_MODEL.to_string());
+    }
+    if new.kind == Kind::LocalServer
+        && (configuration.base_url.is_none() || configuration.model.is_none())
+    {
+        return Err(ConfigurationError::Invalid(
+            "a local server needs an address and a model".into(),
+        ));
+    }
+    validate(std::slice::from_ref(&configuration)).map_err(invalid)?;
+    Ok(configuration)
+}
+
+fn apply_fields(
+    configuration: &mut Configuration,
+    name: Option<String>,
+    base_url: Option<String>,
+    model: Option<String>,
+    context_tokens: Option<u32>,
+) -> Result<(), ConfigurationError> {
+    let kind = configuration.kind;
+    if let Some(name) = name {
+        configuration.name = name.trim().to_string();
+    }
+    if let Some(url) = base_url {
+        if kind != Kind::LocalServer {
+            return Err(ConfigurationError::Invalid(format!(
+                "{} has no address to change",
+                kind.default_name()
+            )));
+        }
+        crate::compose::validate_base_url(&url)
+            .map_err(|e| ConfigurationError::Invalid(e.to_string()))?;
+        configuration.base_url = Some(crate::compose::canonicalize_local_base_url(&url));
+    }
+    if let Some(model) = model {
+        if kind.is_anthropic() {
+            return Err(ConfigurationError::Invalid(
+                "an Anthropic configuration stores no model".into(),
+            ));
+        }
+        configuration.model = Some(model.trim().to_string()).filter(|m| !m.is_empty());
+        configuration.context_tokens = None;
+    }
+    if context_tokens.is_some() {
+        configuration.context_tokens = context_tokens;
+    }
+    Ok(())
+}
+
+fn first_pair(
+    enabled: &EnabledHarnesses<'_>,
+    configuration: &Configuration,
+) -> Option<DefaultPair> {
+    enabled
+        .working_with(configuration.kind)
+        .first()
+        .map(|harness| DefaultPair {
+            harness: harness.slug.clone(),
+            model: configuration.model.clone(),
+            configuration_id: configuration.id.clone(),
+        })
+}
+
+fn refs_of(harnesses: &[&HarnessDescription]) -> Vec<HarnessRef> {
+    harnesses
+        .iter()
+        .map(|h| HarnessRef {
+            slug: h.slug.clone(),
+            name: h.name.clone(),
+        })
+        .collect()
+}
+
+fn owner_plugin(kind: Kind) -> Option<&'static crate::harness::HarnessPlugin> {
+    let owner = kind.subscription_owner()?;
+    crate::harness::registered_plugins()
+        .into_iter()
+        .find(|plugin| plugin.manifest().slug == owner)
+}
+
+fn secret_names(
+    project: &str,
+    configuration: &Configuration,
+    credential: Credential,
+) -> Result<Vec<SecretName>, ConfigurationError> {
+    let id = &configuration.id;
+    let names = match (configuration.kind, credential) {
+        (Kind::AnthropicApiKey, Credential::Key) => vec![SecretName::anthropic_api_key(project)],
+        (Kind::OpenRouter | Kind::OpenAiApiKey, Credential::Key) => {
+            vec![SecretName::llm_provider_key(project, id)]
+        }
+        (Kind::LocalServer, Credential::Key) => vec![
+            SecretName::local_llm_api_key(project),
+            SecretName::llm_provider_key(project, LOCAL_PROVIDER_ID),
+        ],
+        (Kind::LocalServer, Credential::Headers) => {
+            vec![SecretName::local_llm_custom_headers(project)]
+        }
+        _ => Vec::new(),
+    };
+    names
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(storage)
+}
+
+fn clean_secret(raw: &str) -> Result<String, ConfigurationError> {
+    let value = raw.trim();
+    let value = value.strip_prefix("Bearer ").unwrap_or(value).trim();
+    if value.is_empty() {
+        return Err(ConfigurationError::Invalid(
+            "a key or header must not be empty".into(),
+        ));
+    }
+    if value.chars().any(|c| c.is_control() && c != '\n') {
+        return Err(ConfigurationError::Invalid(
+            "a key or header must not contain control characters".into(),
+        ));
+    }
+    Ok(value.to_string())
+}
+
+fn change_of(value: Option<String>) -> CredentialChange {
+    value.map_or(CredentialChange::Keep, CredentialChange::Replace)
+}
+
+fn invalid(error: ValidationError) -> ConfigurationError {
+    ConfigurationError::Invalid(error.to_string())
+}
+
+fn storage(error: impl std::fmt::Display) -> ConfigurationError {
+    ConfigurationError::Storage(error.to_string())
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
+mod tests {
+    use super::*;
+
+    const SENTINEL_KEY: &str = "sk-SENTINEL-key-997";
+    const SENTINEL_HEADERS: &str = "X-Org: SENTINEL-headers-997";
+
+    fn project(dir: &Path) {
+        settings::register_project_in(dir, "acme", "/tmp/acme").unwrap();
+    }
+
+    fn scope(dir: &Path) -> Scope<'_> {
+        Scope::new(dir, "acme", Limits::default(), false)
+    }
+
+    fn gateway() -> Limits {
+        serde_json::from_str(r#"{"llm_egress":{"anthropic_base_url":"https://gw.example/a"}}"#)
+            .unwrap()
+    }
+
+    fn keyless(kind: Kind) -> NewConfiguration {
+        NewConfiguration {
+            kind,
+            name: None,
+            base_url: None,
+            model: None,
+            context_tokens: None,
+            api_key: None,
+            custom_headers: None,
+        }
+    }
+
+    fn local() -> NewConfiguration {
+        NewConfiguration {
+            base_url: Some("http://host.docker.internal:9000".into()),
+            model: Some("llama".into()),
+            api_key: Some(SENTINEL_KEY.into()),
+            custom_headers: Some(SENTINEL_HEADERS.into()),
+            ..keyless(Kind::LocalServer)
+        }
+    }
+
+    fn open_router() -> NewConfiguration {
+        NewConfiguration {
+            api_key: Some(SENTINEL_KEY.into()),
+            ..keyless(Kind::OpenRouter)
+        }
+    }
+
+    fn edit_nothing() -> ConfigurationEdit {
+        ConfigurationEdit {
+            name: None,
+            base_url: None,
+            model: None,
+            context_tokens: None,
+            api_key: CredentialChange::Keep,
+            custom_headers: CredentialChange::Keep,
+        }
+    }
+
+    fn stored(dir: &Path, name: anyhow::Result<SecretName>) -> bool {
+        secret_exists_in(dir, &name.unwrap())
+    }
+
+    #[test]
+    fn a_local_server_is_added_with_its_key_headers_and_a_default_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+
+        let view = scope(dir.path()).add(local()).unwrap();
+
+        assert_eq!(view.id, "local");
+        assert!(view.has_api_key && view.has_custom_headers);
+        assert_eq!(view.status, ConfigurationStatus::ServerConfigured);
+        let works_with: Vec<_> = view.works_with.iter().map(|h| h.slug.as_str()).collect();
+        assert_eq!(works_with, ["claude-code"]);
+        assert!(stored(dir.path(), SecretName::local_llm_api_key("acme")));
+        assert!(stored(
+            dir.path(),
+            SecretName::local_llm_custom_headers("acme")
+        ));
+        let pair = crate::llm_selection::default_pair_in(dir.path(), "acme").unwrap();
+        assert_eq!(pair.unwrap().configuration_id, "local");
+    }
+
+    #[test]
+    fn openrouter_without_a_model_gets_the_default_model() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+
+        let view = scope(dir.path()).add(open_router()).unwrap();
+
+        assert_eq!(
+            view.model.as_deref(),
+            Some(crate::consts::OPENROUTER_DEFAULT_MODEL)
+        );
+        assert_eq!(view.status, ConfigurationStatus::KeyOk);
+        assert!(stored(
+            dir.path(),
+            SecretName::llm_provider_key("acme", "openrouter")
+        ));
+    }
+
+    #[test]
+    fn a_second_configuration_of_one_kind_is_refused_and_the_menu_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        scope(dir.path()).add(open_router()).unwrap();
+
+        let refused = scope(dir.path()).add(open_router());
+        let menu = scope(dir.path()).kinds().unwrap();
+
+        assert!(matches!(refused, Err(ConfigurationError::Invalid(_))));
+        let option = menu.iter().find(|o| o.kind == Kind::OpenRouter).unwrap();
+        assert!(!option.enabled);
+        assert_eq!(option.disabled_reason.as_deref(), Some(ALREADY_CONFIGURED));
+    }
+
+    #[test]
+    fn a_kind_no_enabled_harness_accepts_is_not_offered_and_not_added() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+
+        let menu = scope(dir.path()).kinds().unwrap();
+        let refused = scope(dir.path()).add(keyless(Kind::ChatgptSubscription));
+
+        assert!(menu.iter().all(|o| o.kind != Kind::ChatgptSubscription));
+        assert!(matches!(
+            refused,
+            Err(ConfigurationError::KindNotOffered(_))
+        ));
+    }
+
+    #[test]
+    fn a_policy_hides_other_kinds_in_every_list_and_refuses_changing_them() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        scope(dir.path()).add(open_router()).unwrap();
+        let managed = Scope::new(dir.path(), "acme", gateway(), false);
+
+        let menu = managed.kinds().unwrap();
+        let list = managed.list().unwrap();
+        let refused = managed.add(local());
+
+        assert!(menu.iter().all(|o| o.kind.is_anthropic()));
+        assert!(list.managed_by_policy);
+        assert!(list.configurations.is_empty());
+        assert!(matches!(refused, Err(ConfigurationError::ManagedByPolicy)));
+        assert!(matches!(
+            managed.edit("openrouter", edit_nothing()),
+            Err(ConfigurationError::Unknown(_))
+        ));
+        assert!(matches!(
+            managed.remove("openrouter"),
+            Err(ConfigurationError::Unknown(_))
+        ));
+        assert!(matches!(
+            managed.find("openrouter"),
+            Err(ConfigurationError::Unknown(_))
+        ));
+    }
+
+    #[test]
+    fn an_edit_renames_replaces_and_removes_stored_values() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        scope(dir.path()).add(local()).unwrap();
+
+        let view = scope(dir.path())
+            .edit(
+                "local",
+                ConfigurationEdit {
+                    name: Some("Lab server".into()),
+                    model: Some("qwen".into()),
+                    api_key: CredentialChange::Remove,
+                    custom_headers: CredentialChange::Replace("X-Other: 1".into()),
+                    ..edit_nothing()
+                },
+            )
+            .unwrap();
+
+        assert_eq!(view.name, "Lab server");
+        assert_eq!(view.model.as_deref(), Some("qwen"));
+        assert!(!view.has_api_key && view.has_custom_headers);
+        assert!(!stored(dir.path(), SecretName::local_llm_api_key("acme")));
+        assert_eq!(scope(dir.path()).find("local").unwrap(), view);
+    }
+
+    #[test]
+    fn a_subscription_takes_no_key() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        let mut new = keyless(Kind::AnthropicSubscription);
+        new.api_key = Some(SENTINEL_KEY.into());
+
+        let refused = scope(dir.path()).add(new);
+
+        assert!(matches!(refused, Err(ConfigurationError::Invalid(_))));
+        assert!(scope(dir.path()).list().unwrap().configurations.is_empty());
+    }
+
+    #[test]
+    fn removing_a_configuration_deletes_its_secrets_and_its_default() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        scope(dir.path()).add(open_router()).unwrap();
+
+        scope(dir.path()).remove("openrouter").unwrap();
+
+        assert!(scope(dir.path()).list().unwrap().configurations.is_empty());
+        assert!(!stored(
+            dir.path(),
+            SecretName::llm_provider_key("acme", "openrouter")
+        ));
+        let pair = crate::llm_selection::default_pair_in(dir.path(), "acme").unwrap();
+        assert!(pair.is_none());
+    }
+
+    #[test]
+    fn a_subscription_is_signed_out_by_removing_its_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        let added = scope(dir.path())
+            .add(keyless(Kind::AnthropicSubscription))
+            .unwrap();
+        assert_eq!(added.status, ConfigurationStatus::NotSignedIn);
+        assert!(added.can_sign_in);
+        let proof = &crate::harness::claude_code()
+            .manifest()
+            .credentials
+            .login_proof;
+        let file = crate::claude_home::claude_home_dir(dir.path(), "acme").join(proof);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}").unwrap();
+        let signed_in = scope(dir.path()).find("anthropic").unwrap().status;
+
+        scope(dir.path()).sign_out("anthropic").unwrap();
+
+        assert_eq!(signed_in, ConfigurationStatus::SignedIn);
+        assert_eq!(
+            scope(dir.path()).find("anthropic").unwrap().status,
+            ConfigurationStatus::NotSignedIn
+        );
+    }
+
+    #[test]
+    fn signing_out_of_a_key_configuration_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        scope(dir.path()).add(open_router()).unwrap();
+
+        let refused = scope(dir.path()).sign_out("openrouter");
+
+        assert!(matches!(
+            refused,
+            Err(ConfigurationError::NoHarnessPlugin(_))
+        ));
+    }
+
+    #[test]
+    fn no_result_carries_a_key_or_a_header_value() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        let added = scope(dir.path()).add(local()).unwrap();
+        scope(dir.path()).add(open_router()).unwrap();
+        let choices = crate::llm_selection::harness_choices_in(dir.path(), "acme").unwrap();
+
+        let shown = [
+            serde_json::to_string(&added).unwrap(),
+            serde_json::to_string(&scope(dir.path()).list().unwrap()).unwrap(),
+            serde_json::to_string(&scope(dir.path()).kinds().unwrap()).unwrap(),
+            serde_json::to_string(&scope(dir.path()).find("openrouter").unwrap()).unwrap(),
+            serde_json::to_string(&choices).unwrap(),
+        ];
+
+        assert!(shown.iter().all(|text| !text.contains("SENTINEL")));
+    }
+
+    #[test]
+    fn a_key_with_a_control_character_is_refused_before_anything_is_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        let mut new = open_router();
+        new.api_key = Some("sk-a\u{7}b".into());
+
+        let refused = scope(dir.path()).add(new);
+
+        assert!(matches!(refused, Err(ConfigurationError::Invalid(_))));
+        assert!(!stored(
+            dir.path(),
+            SecretName::llm_provider_key("acme", "openrouter")
+        ));
+    }
+}

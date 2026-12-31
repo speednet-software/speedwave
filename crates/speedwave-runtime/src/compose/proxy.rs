@@ -586,6 +586,7 @@ mod tests {
     fn codex_description(trusted: bool) -> HarnessDescription {
         HarnessDescription {
             slug: "codex".into(),
+            name: "Codex".into(),
             accepted_access: vec![
                 speedwave_llm_config::AccessClass::ProducerSubscription,
                 speedwave_llm_config::AccessClass::ApiKey,

@@ -1,6 +1,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::harness::HarnessManifest;
+
 /// Returns `<data_dir>/claude-home/<project>/`. The caller is responsible for
 /// validating `project` as a safe directory component beforehand.
 pub fn claude_home_dir(data_dir: &Path, project: &str) -> PathBuf {
@@ -17,22 +19,32 @@ pub fn claude_config_dir(data_dir: &Path, project: &str) -> PathBuf {
 /// True when `.claude/.credentials.json` exists — evidence a sign-in happened, never a
 /// verdict: Claude Code keeps the file after clearing rejected or expired tokens.
 pub fn has_anthropic_oauth_credentials(data_dir: &Path, project: &str) -> bool {
+    has_login_proof_in(data_dir, project, crate::harness::claude_code().manifest())
+}
+
+pub(crate) fn has_login_proof_in(
+    data_dir: &Path,
+    project: &str,
+    manifest: &HarnessManifest,
+) -> bool {
     claude_home_dir(data_dir, project)
-        .join(
-            &crate::harness::claude_code()
-                .manifest()
-                .credentials
-                .login_proof,
-        )
+        .join(&manifest.credentials.login_proof)
         .exists()
 }
 
 /// Removes Claude Code's credential files (`.claude/.credentials.json` and `.claude.json`) from
 /// the project's claude-home dir. Returns the count removed; missing files are not an error.
 pub fn remove_claude_credentials(data_dir: &Path, project: &str) -> io::Result<usize> {
+    remove_credentials_in(data_dir, project, crate::harness::claude_code().manifest())
+}
+
+pub(crate) fn remove_credentials_in(
+    data_dir: &Path,
+    project: &str,
+    manifest: &HarnessManifest,
+) -> io::Result<usize> {
     let home = claude_home_dir(data_dir, project);
-    let targets: Vec<PathBuf> = crate::harness::claude_code()
-        .manifest()
+    let targets: Vec<PathBuf> = manifest
         .credentials
         .logout_files
         .iter()

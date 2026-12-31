@@ -30,6 +30,7 @@ mod host_mcp_process;
 mod host_memory;
 mod http_client;
 mod llm_egress;
+mod llm_configurations;
 mod llm_policy;
 mod llm_selection;
 mod log_file;
@@ -288,11 +289,21 @@ pub mod api {
             restrict_llm, restrict_settings,
         };
     }
+    /// Items of `llm_configurations` that other crates use.
+    pub mod llm_configurations {
+        pub use crate::llm_configurations::{
+            add_configuration, configuration, edit_configuration, list_configurations,
+            offered_kinds, remove_configuration, sign_out_of_configuration, ConfigurationEdit,
+            ConfigurationError, ConfigurationList, ConfigurationStatus, ConfigurationView,
+            CredentialChange, HarnessRef, KindOption, NewConfiguration,
+        };
+    }
+
     /// Items of `llm_selection` that other crates use.
     pub mod llm_selection {
         pub use crate::llm_selection::{
-            available_pairs, default_pair, resolve_selection, set_default_pair, LaunchSelection,
-            SelectionError,
+            available_pairs, default_pair, harness_choices, launch_selection, resolve_selection,
+            set_default_pair, LaunchSelection, SelectionError,
         };
     }
     /// Items of `log_file` that other crates use.
