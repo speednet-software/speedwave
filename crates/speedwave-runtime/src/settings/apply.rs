@@ -393,7 +393,7 @@ fn render_checked(
             .collect::<Vec<_>>();
     let expected_paths = SecurityExpectedPaths::compute(&inputs.dir)
         .map_err(ApplyError::Prepare)?
-        .with_telemetry_locked(inputs.resolved.telemetry.any_locked);
+        .with_config(&inputs.resolved);
     let violations = SecurityCheck::run_with_data_dir(
         &rendered.yaml,
         project,

@@ -3,6 +3,7 @@ use super::secret_slots::{
     enabled_builtin_workers, enabled_plugin_workers, CLAUDE_SERVICE, HUB_SERVICE, PROXY_SERVICE,
 };
 use super::{llm, oauth_compat, proxy, workers, HostBridgesInfo, IMAGE_PLACEHOLDERS};
+use crate::claude_managed::{proxy_address, ProxyAddress};
 use crate::config::{ResolvedClaudeConfig, ResolvedIntegrationsConfig};
 use crate::plugin::{self, PluginManifest};
 use crate::resources::ContainerResources;
@@ -171,6 +172,12 @@ fn input_values(
     shared(fp::LLM_PROVIDER, sorted_pairs(&inputs.llm_env).into_bytes());
     shared(fp::CLAUDE_ENV, sorted_pairs(&resolved.env).into_bytes());
     shared(fp::TELEMETRY, vec![u8::from(resolved.telemetry.any_locked)]);
+    shared(
+        fp::ORGANIZATION_SETTINGS,
+        vec![u8::from(
+            proxy_address(resolved) == ProxyAddress::ManagedSettings,
+        )],
+    );
     shared(
         fp::RESOURCES,
         resources(&inputs.claude_resources).into_bytes(),

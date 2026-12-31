@@ -15,7 +15,25 @@ The **Privacy (advanced)** group controls whether conversation and code content 
 
 ## Organization enforcement (MDM)
 
-> **Claude Team / Enterprise admins:** a telemetry policy set in the Claude console (Admin Settings > Claude Code > Managed settings) does **not** reach Claude Code inside Speedwave. Claude Code runs behind Speedwave's local proxy (`ANTHROPIC_BASE_URL` is non-default), and Anthropic's server-managed settings are bypassed for any non-default base URL. Enforce telemetry through Speedwave's own `managed-config.json` below instead.
+### Claude Team and Enterprise: settings from the claude.ai console
+
+Settings an owner sets in the claude.ai console (**Organization settings > Claude Code > Managed settings**), telemetry included, reach Claude Code inside Speedwave in a project that meets all of these conditions:
+
+- The project uses the Anthropic sign-in with a Team or Enterprise account. A project with an API key, a local model or OpenRouter does not qualify.
+- The organization's Speedwave `managed-config.json` sets no telemetry field.
+- The project has no PII policy and no PII detector turned on.
+
+In any other project Speedwave's own policy wins: Claude Code does not fetch the console settings, and telemetry is enforced only through `managed-config.json` below. A change that moves a project across these conditions, such as turning on a PII policy, takes effect after the restart that **Apply** starts.
+
+Some console settings stop a session from starting or working. Speedwave shows Claude Code's own message unchanged:
+
+- A setting that disables bypass-permissions mode. Speedwave starts Claude Code with `--dangerously-skip-permissions`.
+- A list of allowed models that does not contain the chosen model.
+- A failed fetch of the console settings at start.
+
+If the console sets `ANTHROPIC_BASE_URL` or `HTTPS_PROXY`, the conversation can go around Speedwave's proxy. The console can also turn on sending the content of the conversation to the telemetry collector. Speedwave does not block either of these yet.
+
+### Settings from `managed-config.json`
 
 An administrator can force any subset of the telemetry settings by deploying a `managed-config.json` to a machine-wide, admin-only location:
 

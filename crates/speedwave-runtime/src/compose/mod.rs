@@ -1,3 +1,4 @@
+use crate::claude_managed::{managed_env, managed_settings_path, proxy_address, ProxyAddress};
 use crate::config::{ResolvedClaudeConfig, ResolvedIntegrationsConfig};
 use crate::consts;
 use crate::defaults;
@@ -53,6 +54,8 @@ pub use llm::{
     anthropic_login_unset_keys, canonicalize_local_base_url, default_base_url,
     ensure_provider_selected, read_local_llm_token_opt_in, strip_trailing_v1, validate_base_url,
 };
+
+pub(crate) use llm::{llm_route, LlmRoute};
 
 pub(crate) use networks::{
     compose_egress_less_networks_in, egress_less_network_name, egress_less_network_names,
@@ -356,8 +359,8 @@ fn render_text(
 
     yaml = inject_claude_env(&yaml, &resolved_config.env)?;
 
-    if resolved_config.telemetry.any_locked {
-        let src = crate::claude_managed::managed_settings_path(data_dir, project_name);
+    if managed_env(resolved_config).is_some() {
+        let src = managed_settings_path(data_dir, project_name);
         let mount = format!(
             "{}:/etc/claude-code/{}:ro",
             to_engine_path(&src)?,
@@ -369,6 +372,9 @@ fn render_text(
     }
 
     yaml = inject_claude_env(&yaml, &collected.llm_env)?;
+    if proxy_address(resolved_config) == ProxyAddress::ManagedSettings {
+        yaml = without_claude_env(&yaml, consts::ANTHROPIC_BASE_URL_ENV)?;
+    }
 
     yaml = apply_git_transport_in(&yaml, project_name, &collected.proxy.git_forges)?;
     yaml = pii_ner::apply_ner_url_env(&yaml, collected.proxy.config.ner_url.as_deref())?;
@@ -747,8 +753,12 @@ fn apply_auth_config(yaml: &str, api_key_present: bool) -> anyhow::Result<String
     if !api_key_present {
         return Ok(yaml.to_string());
     }
+    without_claude_env(yaml, llm::ATTRIBUTION_HEADER_ENV)
+}
+
+fn without_claude_env(yaml: &str, name: &str) -> anyhow::Result<String> {
     let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
-    workers::remove_env_from(&mut doc, "claude", llm::ATTRIBUTION_HEADER_ENV);
+    workers::remove_env_from(&mut doc, "claude", name);
     Ok(serde_yaml_ng::to_string(&doc)?)
 }
 

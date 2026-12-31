@@ -82,6 +82,7 @@ pub const SPEEDWAVE_EXEC_WRAPPER: &str = "/usr/local/bin/speedwave-exec";
 /// Claude Code env switch that turns off background prefetches, telemetry and update checks.
 pub const CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV: &str =
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
+pub(crate) const ANTHROPIC_BASE_URL_ENV: &str = "ANTHROPIC_BASE_URL";
 /// Proxy URL with no listener (closed local port): short-lived Claude Code invocations get it as
 /// `https_proxy`/`HTTPS_PROXY` so a startup OAuth refresh cannot leave the container (ADR-052).
 pub const CLAUDE_OFFLINE_HTTPS_PROXY: &str = "http://127.0.0.1:1";

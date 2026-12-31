@@ -314,8 +314,8 @@ pub fn rollback_containers(
         .dir
         .clone();
     let (resolved, _integrations) = config::resolve_project_config(project)?;
-    let expected_paths = compose::SecurityExpectedPaths::compute(&project_dir)?
-        .with_telemetry_locked(resolved.telemetry.any_locked);
+    let expected_paths =
+        compose::SecurityExpectedPaths::compute(&project_dir)?.with_config(&resolved);
     let snapshot_violations = SecurityCheck::run(
         &snapshot.compose_yml,
         project,
@@ -392,6 +392,9 @@ fn render_fresh_compose_for_rollback(
 )]
 mod tests {
     use super::*;
+    use crate::claude_managed::test_support::{
+        anthropic_login_without_policies, with_locked_telemetry,
+    };
 
     fn save_snapshot_in(data_dir: &std::path::Path, project: &str) -> anyhow::Result<()> {
         let compose_path = compose::compose_output_path_in(data_dir, project)?;
@@ -638,10 +641,11 @@ mod tests {
 
     #[test]
     fn test_rollback_stale_snapshot_without_mount_fails_when_policy_locks_telemetry() {
-        let stale_snapshot_yaml = "services:\n  claude:\n    volumes: []\n";
+        let stale_snapshot_yaml =
+            "services:\n  claude:\n    environment: [ANTHROPIC_BASE_URL=http://proxy:4000]\n";
         let tmp = tempfile::tempdir().unwrap();
-        let expected_paths =
-            compose::SecurityExpectedPaths::from_raw("/test").with_telemetry_locked(true);
+        let locked = with_locked_telemetry(anthropic_login_without_policies());
+        let expected_paths = compose::SecurityExpectedPaths::from_raw("/test").with_config(&locked);
         let violations = compose::SecurityCheck::run_with_data_dir(
             stale_snapshot_yaml,
             "test",

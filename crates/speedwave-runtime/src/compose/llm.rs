@@ -63,7 +63,7 @@ fn ensure_llm_selected(llm: &LlmConfig) -> anyhow::Result<()> {
     }
 }
 
-enum LlmRoute {
+pub(crate) enum LlmRoute {
     NoProvider,
     Proxy,
     Direct,
@@ -71,7 +71,7 @@ enum LlmRoute {
 
 const NO_PROVIDER_MODEL: &str = "none/none";
 
-fn llm_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
+pub(crate) fn llm_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
     if llm.is_unconfigured() {
         Ok(LlmRoute::NoProvider)
     } else {
@@ -129,7 +129,7 @@ pub(super) fn claude_llm_plain_env(
 fn no_provider_llm_env() -> ClaudeLlmEnv {
     let mut plain = std::collections::HashMap::from([
         (
-            "ANTHROPIC_BASE_URL".to_string(),
+            consts::ANTHROPIC_BASE_URL_ENV.to_string(),
             super::PROXY_BASE_URL.to_string(),
         ),
         (
@@ -167,7 +167,7 @@ fn proxy_llm_env(llm: &LlmConfig) -> anyhow::Result<ClaudeLlmEnv> {
         LlmProviderKind::AnthropicOauth | LlmProviderKind::AnthropicApiKey => {
             extra_env.extend(crate::defaults::anthropic_default_models_env());
             extra_env.insert(
-                "ANTHROPIC_BASE_URL".to_string(),
+                consts::ANTHROPIC_BASE_URL_ENV.to_string(),
                 super::PROXY_BASE_URL.to_string(),
             );
         }
@@ -182,7 +182,7 @@ fn proxy_llm_env(llm: &LlmConfig) -> anyhow::Result<ClaudeLlmEnv> {
             }
             let routed_model = crate::model_id::wire_model_id(entry.kind, &entry.id, &model);
             extra_env.insert(
-                "ANTHROPIC_BASE_URL".to_string(),
+                consts::ANTHROPIC_BASE_URL_ENV.to_string(),
                 super::PROXY_BASE_URL.to_string(),
             );
             auth_token = Some(NO_KEY_REQUIRED_TOKEN.to_string());
@@ -274,7 +274,7 @@ fn legacy_plain_env(llm: &LlmConfig) -> anyhow::Result<std::collections::HashMap
     })?;
 
     let mut env = std::collections::HashMap::from([
-        ("ANTHROPIC_BASE_URL".to_string(), base_url),
+        (consts::ANTHROPIC_BASE_URL_ENV.to_string(), base_url),
         ("ANTHROPIC_MODEL".to_string(), model.to_string()),
         (
             "ANTHROPIC_CUSTOM_MODEL_OPTION".to_string(),

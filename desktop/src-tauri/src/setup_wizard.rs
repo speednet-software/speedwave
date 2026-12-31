@@ -269,17 +269,13 @@ pub(crate) fn project_needs_anthropic_auth(
 }
 
 fn auth_status_exec_argv() -> Vec<String> {
-    vec![
+    let mut argv = vec![
         consts::SPEEDWAVE_EXEC_WRAPPER.to_string(),
         format!("{}=1", consts::CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV),
-        format!("https_proxy={}", consts::CLAUDE_OFFLINE_HTTPS_PROXY),
-        format!("HTTPS_PROXY={}", consts::CLAUDE_OFFLINE_HTTPS_PROXY),
-        "no_proxy=".to_string(),
-        "NO_PROXY=".to_string(),
-        consts::CLAUDE_BINARY.to_string(),
-        "auth".to_string(),
-        "status".to_string(),
-    ]
+    ];
+    argv.extend(speedwave_runtime::api::session::offline_https_env_argv());
+    argv.extend([consts::CLAUDE_BINARY, "auth", "status"].map(str::to_string));
+    argv
 }
 
 fn probe_claude_sign_in(rt: &runtime::LockedRuntime, project: &str) -> anyhow::Result<bool> {

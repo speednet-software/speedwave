@@ -1,5 +1,5 @@
 //! Drift detector: every `SecurityExpectedPaths::compute` call site must chain
-//! `.with_telemetry_locked(...)` or the MDM mount requirement silently degrades.
+//! `.with_config(...)` or the managed-settings requirement silently degrades.
 
 #![expect(clippy::expect_used, reason = "test code")]
 
@@ -30,7 +30,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn every_compute_call_site_chains_with_telemetry_locked() {
+fn every_compute_call_site_chains_with_config() {
     let root = repo_root();
     let mut files = Vec::new();
     for scan in SCAN_ROOTS {
@@ -57,7 +57,7 @@ fn every_compute_call_site_chains_with_telemetry_locked() {
                 continue;
             }
             let tail_end = (abs + 300).min(src.len());
-            if !src[abs..tail_end].contains(".with_telemetry_locked(") {
+            if !src[abs..tail_end].contains(".with_config(") {
                 let line_no = src[..abs].lines().count();
                 violations.push(format!("{}:{line_no}", file.display()));
             }
@@ -65,7 +65,7 @@ fn every_compute_call_site_chains_with_telemetry_locked() {
     }
     assert!(
         violations.is_empty(),
-        "SecurityExpectedPaths::compute without .with_telemetry_locked (add the chain, \
+        "SecurityExpectedPaths::compute without .with_config (add the chain, \
          or a preceding `// SSOT-allow: <reason>` line):\n{}",
         violations.join("\n")
     );

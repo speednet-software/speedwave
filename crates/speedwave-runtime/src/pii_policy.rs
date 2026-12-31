@@ -241,8 +241,16 @@ pub fn resolve_pii_ner(user: Option<&crate::config::PiiPolicyUserConfig>) -> boo
 
 /// Whether the hub filters this project's tool results for PII.
 pub fn pii_protection_active(user: Option<&crate::config::PiiPolicyUserConfig>) -> bool {
-    resolve_pii_ner(user)
-        || resolve_pii_policy(user, false)
+    resolved_protection_active(resolve_pii_ner(user), &resolve_pii_policy(user, false))
+}
+
+pub(crate) fn resolved_protection_active(
+    ner_enabled: bool,
+    policy: &Result<ResolvedPiiPolicy, String>,
+) -> bool {
+    ner_enabled
+        || policy
+            .as_ref()
             .map_or(true, |p| !p.rules.is_empty() || !p.keywords.is_empty())
 }
 

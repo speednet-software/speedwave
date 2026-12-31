@@ -1,27 +1,81 @@
-use crate::config::ResolvedTelemetry;
+use crate::compose::{llm_route, LlmRoute, PROXY_BASE_URL};
+use crate::config::{LlmProviderKind, ResolvedClaudeConfig};
+use crate::consts::ANTHROPIC_BASE_URL_ENV;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-fn claude_managed_dir(data_dir: &Path, project: &str) -> PathBuf {
-    data_dir
-        .join(crate::consts::CLAUDE_MANAGED_SUBDIR)
-        .join(project)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProxyAddress {
+    Environment,
+    ManagedSettings,
+    NotUsed,
+}
+
+pub(crate) fn proxy_address(resolved: &ResolvedClaudeConfig) -> ProxyAddress {
+    match llm_route(&resolved.llm) {
+        Ok(LlmRoute::Direct) => ProxyAddress::NotUsed,
+        Ok(LlmRoute::Proxy) if accepts_organization_settings(resolved) => {
+            ProxyAddress::ManagedSettings
+        }
+        Ok(LlmRoute::Proxy | LlmRoute::NoProvider) | Err(_) => ProxyAddress::Environment,
+    }
+}
+
+pub(crate) fn managed_env(resolved: &ResolvedClaudeConfig) -> Option<HashMap<String, String>> {
+    if resolved.telemetry.any_locked {
+        Some(crate::telemetry_env::locked_env_map(&resolved.telemetry))
+    } else {
+        (proxy_address(resolved) == ProxyAddress::ManagedSettings).then(|| {
+            HashMap::from([(
+                ANTHROPIC_BASE_URL_ENV.to_string(),
+                PROXY_BASE_URL.to_string(),
+            )])
+        })
+    }
+}
+
+pub(crate) fn write_managed_settings(
+    data_dir: &Path,
+    project: &str,
+    env: &HashMap<String, String>,
+) -> anyhow::Result<()> {
+    create_owner_only_dir_chain(&claude_managed_dir(data_dir, project))?;
+    let content = serde_json::to_string_pretty(&serde_json::json!({ "env": env }))?;
+    speedwave_fs::write_restricted_file_atomic_if_changed(
+        &managed_settings_path(data_dir, project),
+        &content,
+    )?;
+    Ok(())
+}
+
+pub(crate) fn file_sets_proxy_address(data_dir: &Path, project: &str) -> bool {
+    std::fs::read(managed_settings_path(data_dir, project))
+        .ok()
+        .and_then(|content| serde_json::from_slice::<serde_json::Value>(&content).ok())
+        .is_some_and(|settings| settings["env"][ANTHROPIC_BASE_URL_ENV] == PROXY_BASE_URL)
 }
 
 pub(crate) fn managed_settings_path(data_dir: &Path, project: &str) -> PathBuf {
     claude_managed_dir(data_dir, project).join(crate::consts::MANAGED_SETTINGS_FILE)
 }
 
-pub(crate) fn write_managed_settings(
-    data_dir: &Path,
-    project: &str,
-    telemetry: &ResolvedTelemetry,
-) -> anyhow::Result<()> {
-    let dir = claude_managed_dir(data_dir, project);
-    create_owner_only_dir_chain(&dir)?;
-    let env = crate::telemetry_env::locked_env_map(telemetry);
-    let doc = serde_json::json!({ "env": env });
-    let content = serde_json::to_string_pretty(&doc)?;
-    speedwave_fs::write_restricted_file_atomic(&managed_settings_path(data_dir, project), &content)
+fn accepts_organization_settings(resolved: &ResolvedClaudeConfig) -> bool {
+    let anthropic_login = resolved
+        .llm
+        .active_provider()
+        .is_some_and(|provider| provider.kind == LlmProviderKind::AnthropicOauth);
+    anthropic_login
+        && !resolved.telemetry.any_locked
+        && !crate::pii_policy::resolved_protection_active(
+            resolved.pii_ner_enabled,
+            &resolved.pii_policy,
+        )
+}
+
+fn claude_managed_dir(data_dir: &Path, project: &str) -> PathBuf {
+    data_dir
+        .join(crate::consts::CLAUDE_MANAGED_SUBDIR)
+        .join(project)
 }
 
 fn create_owner_only_dir_chain(dir: &Path) -> anyhow::Result<()> {
@@ -51,13 +105,385 @@ fn create_owner_only_dir_chain(dir: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
-    clippy::expect_used,
+    reason = "test code: panics on failure are acceptable assertions"
+)]
+pub(crate) mod test_support {
+    use crate::config::{LlmConfig, PiiPolicyUserConfig, ResolvedClaudeConfig, ResolvedTelemetry};
+
+    pub(crate) fn anthropic_login_without_policies() -> ResolvedClaudeConfig {
+        let mut llm = LlmConfig::default();
+        crate::config::migrate_llm(&mut llm, crate::config::AnthropicEvidence::Oauth);
+        ResolvedClaudeConfig {
+            llm,
+            pii_policy: Ok(crate::pii_policy::resolve_pii_policy(None, false).unwrap()),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn with_pii_policy(resolved: ResolvedClaudeConfig) -> ResolvedClaudeConfig {
+        let user = PiiPolicyUserConfig {
+            policies: vec!["gdpr-art32".to_string()],
+            ..Default::default()
+        };
+        ResolvedClaudeConfig {
+            pii_policy: Ok(crate::pii_policy::resolve_pii_policy(Some(&user), false).unwrap()),
+            ..resolved
+        }
+    }
+
+    pub(crate) fn with_locked_telemetry(resolved: ResolvedClaudeConfig) -> ResolvedClaudeConfig {
+        ResolvedClaudeConfig {
+            telemetry: ResolvedTelemetry {
+                enabled: true,
+                endpoint: Some("https://c.example.com:4318".into()),
+                locked_keys: ["OTEL_EXPORTER_OTLP_ENDPOINT".to_string()].into(),
+                any_locked: true,
+                ..Default::default()
+            },
+            ..resolved
+        }
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
     reason = "test code: panics on failure are acceptable assertions"
 )]
 mod tests {
+    use super::test_support::{
+        anthropic_login_without_policies, with_locked_telemetry, with_pii_policy,
+    };
     use super::*;
-    use crate::config::{OtlpProtocol, ResolvedTelemetry};
+    use crate::bundle::BundleManifest;
+    use crate::compose::{
+        render_in, HostBridgesInfo, RenderInputs, Rendered, SecurityCheck, SecurityExpectedPaths,
+    };
+    use crate::config::{LlmActive, LlmConfig, LlmProviderEntry, ResolvedIntegrationsConfig};
+    use crate::host_mcp_process::lock::{self, LockFile, LockService};
     use std::path::Path;
+
+    const PROJECT: &str = "proj";
+
+    struct Stack {
+        data_dir: tempfile::TempDir,
+        project_dir: tempfile::TempDir,
+    }
+
+    impl Stack {
+        fn new() -> Self {
+            Self {
+                data_dir: tempfile::tempdir().unwrap(),
+                project_dir: tempfile::tempdir().unwrap(),
+            }
+        }
+
+        fn record_pii_detector(&self) {
+            let lock = LockFile::new(LockService::PiiNer, std::process::id(), 50111, "t".into());
+            let path = self.data_dir.path().join(crate::consts::PII_NER_LOCK_FILE);
+            lock::write(&path, &lock).unwrap();
+        }
+
+        fn render(&self, resolved: &ResolvedClaudeConfig) -> Rendered {
+            let bundle_manifest = BundleManifest {
+                image_hashes: crate::build::IMAGES
+                    .iter()
+                    .map(|image| (image.name.to_string(), "hash".to_string()))
+                    .collect(),
+                ..BundleManifest::for_tests("bundle")
+            };
+            render_in(
+                self.data_dir.path(),
+                PROJECT,
+                self.project_dir.path().to_str().unwrap(),
+                resolved,
+                &ResolvedIntegrationsConfig::default(),
+                None,
+                RenderInputs {
+                    bridges: &HostBridgesInfo::default(),
+                    bundle_manifest: &bundle_manifest,
+                },
+            )
+            .unwrap()
+        }
+
+        fn security_violations(
+            &self,
+            resolved: &ResolvedClaudeConfig,
+            rendered: &Rendered,
+        ) -> Vec<String> {
+            let project_dir = self.project_dir.path().to_str().unwrap();
+            let expected = SecurityExpectedPaths::compute(project_dir)
+                .unwrap()
+                .with_config(resolved);
+            SecurityCheck::run_with_data_dir(
+                &rendered.yaml,
+                PROJECT,
+                &[],
+                &expected,
+                self.data_dir.path(),
+            )
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+        }
+
+        fn managed_file(&self) -> Option<serde_json::Value> {
+            let content =
+                std::fs::read_to_string(managed_settings_path(self.data_dir.path(), PROJECT));
+            content
+                .ok()
+                .map(|text| serde_json::from_str(&text).unwrap())
+        }
+    }
+
+    fn with_provider(kind: LlmProviderKind) -> ResolvedClaudeConfig {
+        ResolvedClaudeConfig {
+            llm: LlmConfig {
+                schema_version: Some(crate::config::LLM_SCHEMA_VERSION),
+                providers: vec![LlmProviderEntry {
+                    id: "chosen".into(),
+                    kind,
+                    base_url: None,
+                    model: Some("some/model".into()),
+                    has_api_key: false,
+                    context_tokens: None,
+                    has_custom_headers: false,
+                }],
+                active: Some(LlmActive {
+                    provider_id: "chosen".into(),
+                    model: Some("some/model".into()),
+                }),
+                ..Default::default()
+            },
+            ..anthropic_login_without_policies()
+        }
+    }
+
+    fn claude_entries(rendered: &Rendered, field: &str, marker: &str) -> Vec<String> {
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&rendered.yaml).unwrap();
+        doc["services"]["claude"][field]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry.as_str())
+            .filter(|entry| entry.contains(marker))
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn base_urls(rendered: &Rendered) -> Vec<String> {
+        claude_entries(rendered, "environment", "ANTHROPIC_BASE_URL=")
+    }
+
+    fn managed_mounts(rendered: &Rendered) -> Vec<String> {
+        claude_entries(
+            rendered,
+            "volumes",
+            ":/etc/claude-code/managed-settings.json",
+        )
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn an_anthropic_login_without_policies_renders_the_address_into_the_managed_file_only() {
+        let stack = Stack::new();
+        let login = anthropic_login_without_policies();
+        let rendered = stack.render(&login);
+
+        assert!(base_urls(&rendered).is_empty());
+        assert_eq!(
+            stack.managed_file(),
+            Some(serde_json::json!({ "env": { "ANTHROPIC_BASE_URL": "http://proxy:4000" } }))
+        );
+        let mounts = managed_mounts(&rendered);
+        assert_eq!(mounts.len(), 1);
+        assert!(mounts[0].ends_with(":/etc/claude-code/managed-settings.json:ro"));
+        assert_eq!(stack.security_violations(&login, &rendered), [""; 0]);
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn a_pii_protected_login_renders_the_address_into_the_environment_only() {
+        let detector_only = ResolvedClaudeConfig {
+            pii_ner_enabled: true,
+            ..anthropic_login_without_policies()
+        };
+        for resolved in [
+            with_pii_policy(anthropic_login_without_policies()),
+            detector_only,
+        ] {
+            let stack = Stack::new();
+            stack.record_pii_detector();
+            let rendered = stack.render(&resolved);
+
+            assert_eq!(
+                base_urls(&rendered),
+                ["ANTHROPIC_BASE_URL=http://proxy:4000"]
+            );
+            assert!(managed_mounts(&rendered).is_empty());
+            assert_eq!(stack.managed_file(), None);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn locked_telemetry_keeps_the_address_out_of_the_managed_file() {
+        let stack = Stack::new();
+        let rendered = stack.render(&with_locked_telemetry(anthropic_login_without_policies()));
+
+        assert_eq!(
+            base_urls(&rendered),
+            ["ANTHROPIC_BASE_URL=http://proxy:4000"]
+        );
+        assert_eq!(managed_mounts(&rendered).len(), 1);
+        assert_eq!(
+            stack.managed_file(),
+            Some(serde_json::json!({
+                "env": { "OTEL_EXPORTER_OTLP_ENDPOINT": "https://c.example.com:4318" }
+            }))
+        );
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn a_project_without_an_anthropic_login_through_the_proxy_gets_no_managed_file() {
+        let proxied = "ANTHROPIC_BASE_URL=http://proxy:4000";
+        let no_provider = ResolvedClaudeConfig {
+            llm: LlmConfig::default(),
+            ..anthropic_login_without_policies()
+        };
+        let mut direct = anthropic_login_without_policies();
+        direct.llm.proxy_enabled = Some(false);
+        for (resolved, expected) in [
+            (
+                with_provider(LlmProviderKind::AnthropicApiKey),
+                vec![proxied],
+            ),
+            (with_provider(LlmProviderKind::Local), vec![proxied]),
+            (with_provider(LlmProviderKind::OpenRouter), vec![proxied]),
+            (no_provider, vec![proxied]),
+            (direct, vec![]),
+        ] {
+            let stack = Stack::new();
+            let rendered = stack.render(&resolved);
+
+            assert_eq!(base_urls(&rendered), expected);
+            assert!(managed_mounts(&rendered).is_empty());
+            assert_eq!(stack.managed_file(), None);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn an_address_from_the_user_environment_reaches_no_proxied_session() {
+        let proxied = "ANTHROPIC_BASE_URL=http://proxy:4000";
+        for (resolved, expected) in [
+            (anthropic_login_without_policies(), vec![]),
+            (
+                with_pii_policy(anthropic_login_without_policies()),
+                vec![proxied],
+            ),
+            (
+                with_provider(LlmProviderKind::AnthropicApiKey),
+                vec![proxied],
+            ),
+        ] {
+            let resolved = ResolvedClaudeConfig {
+                env: [("ANTHROPIC_BASE_URL".into(), "http://elsewhere".into())].into(),
+                ..resolved
+            };
+
+            assert_eq!(base_urls(&Stack::new().render(&resolved)), expected);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn turning_on_a_pii_policy_restarts_claude_but_is_no_provider_change() {
+        let stack = Stack::new();
+        let before = stack.render(&anthropic_login_without_policies());
+        let after = stack.render(&with_pii_policy(anthropic_login_without_policies()));
+
+        let changed: Vec<&str> = after.fingerprints["claude"]
+            .iter()
+            .filter(|(input, hash)| before.fingerprints["claude"].get(*input) != Some(*hash))
+            .map(|(input, _)| input.as_str())
+            .collect();
+
+        assert_eq!(changed, ["Claude organization settings"]);
+    }
+
+    #[test]
+    fn an_anthropic_login_without_policies_gets_the_address_from_the_managed_settings() {
+        assert_eq!(
+            proxy_address(&anthropic_login_without_policies()),
+            ProxyAddress::ManagedSettings
+        );
+    }
+
+    #[test]
+    fn a_policy_of_speedwave_keeps_the_address_in_the_environment() {
+        let login = anthropic_login_without_policies;
+        let detector_only = ResolvedClaudeConfig {
+            pii_ner_enabled: true,
+            ..login()
+        };
+        let unresolvable = ResolvedClaudeConfig {
+            pii_policy: Err("unknown PII policy id".into()),
+            ..login()
+        };
+        for (policy, resolved) in [
+            ("PII policy", with_pii_policy(login())),
+            ("PII detector", detector_only),
+            ("unresolvable PII policy", unresolvable),
+            ("locked telemetry", with_locked_telemetry(login())),
+        ] {
+            assert_eq!(
+                proxy_address(&resolved),
+                ProxyAddress::Environment,
+                "{policy}"
+            );
+        }
+    }
+
+    #[test]
+    fn another_provider_keeps_the_address_in_the_environment() {
+        let no_provider = ResolvedClaudeConfig {
+            llm: LlmConfig::default(),
+            ..anthropic_login_without_policies()
+        };
+        assert_eq!(proxy_address(&no_provider), ProxyAddress::Environment);
+        for kind in [
+            LlmProviderKind::AnthropicApiKey,
+            LlmProviderKind::Local,
+            LlmProviderKind::OpenRouter,
+        ] {
+            assert_eq!(
+                proxy_address(&with_provider(kind)),
+                ProxyAddress::Environment,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_route_without_the_proxy_uses_no_proxy_address() {
+        let mut login = anthropic_login_without_policies();
+        login.llm.proxy_enabled = Some(false);
+        assert_eq!(proxy_address(&login), ProxyAddress::NotUsed);
+
+        let mut custom_headers = with_provider(LlmProviderKind::Local);
+        custom_headers.llm.providers[0].has_custom_headers = true;
+        assert_eq!(proxy_address(&custom_headers), ProxyAddress::NotUsed);
+    }
+
+    #[test]
+    fn an_unroutable_provider_keeps_the_address_in_the_environment() {
+        let mut openrouter = with_provider(LlmProviderKind::OpenRouter);
+        openrouter.llm.proxy_enabled = Some(false);
+        assert_eq!(proxy_address(&openrouter), ProxyAddress::Environment);
+    }
 
     #[test]
     fn managed_dir_layout() {
@@ -65,53 +491,14 @@ mod tests {
         assert_eq!(p, Path::new("/data/claude-managed/proj"));
     }
 
-    fn locked_sample() -> ResolvedTelemetry {
-        let mut t = ResolvedTelemetry {
-            enabled: true,
-            endpoint: Some("https://c.example.com:4318".into()),
-            protocol: OtlpProtocol::Grpc,
-            export_metrics: true,
-            export_logs: false,
-            headers: None,
-            resource_attributes: None,
-            include_account_uuid: true,
-            log_user_prompts: false,
-            log_assistant_responses: false,
-            log_tool_details: false,
-            log_raw_api_bodies: false,
-            log_tool_names: false,
-            metric_export_interval_ms: None,
-            logs_export_interval_ms: None,
-            locked_keys: Default::default(),
-            any_locked: true,
-            kill_switch: false,
-        };
-        t.locked_keys.insert("OTEL_EXPORTER_OTLP_ENDPOINT".into());
-        t
-    }
-
-    #[test]
-    fn writes_managed_settings_with_locked_env_only() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_managed_settings(tmp.path(), "proj", &locked_sample()).unwrap();
-        let p = managed_settings_path(tmp.path(), "proj");
-        let v: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
-        let env = v.get("env").unwrap().as_object().unwrap();
-        assert_eq!(
-            env.get("OTEL_EXPORTER_OTLP_ENDPOINT").unwrap(),
-            "https://c.example.com:4318"
-        );
-        assert!(
-            !env.contains_key("OTEL_METRICS_EXPORTER"),
-            "only locked keys go into managed-settings"
-        );
+    fn sample_env() -> HashMap<String, String> {
+        HashMap::from([("OTEL_EXPORTER_OTLP_PROTOCOL".into(), "grpc".into())])
     }
 
     #[test]
     fn intermediate_claude_managed_dir_is_owner_only_on_first_render() {
         let tmp = tempfile::tempdir().unwrap();
-        write_managed_settings(tmp.path(), "proj", &locked_sample()).unwrap();
+        write_managed_settings(tmp.path(), "proj", &sample_env()).unwrap();
         let top = tmp.path().join(crate::consts::CLAUDE_MANAGED_SUBDIR);
         assert!(top.is_dir());
         #[cfg(unix)]
@@ -125,8 +512,8 @@ mod tests {
     #[test]
     fn second_project_render_leaves_shared_parent_owner_only() {
         let tmp = tempfile::tempdir().unwrap();
-        write_managed_settings(tmp.path(), "proj-a", &locked_sample()).unwrap();
-        write_managed_settings(tmp.path(), "proj-b", &locked_sample()).unwrap();
+        write_managed_settings(tmp.path(), "proj-a", &sample_env()).unwrap();
+        write_managed_settings(tmp.path(), "proj-b", &sample_env()).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -138,20 +525,18 @@ mod tests {
         assert!(managed_settings_path(tmp.path(), "proj-b").exists());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn writes_empty_env_when_nothing_locked() {
-        let mut t = locked_sample();
-        t.locked_keys.clear();
-        t.any_locked = false;
+    fn a_second_render_keeps_the_file_a_running_container_mounts() {
+        use std::os::unix::fs::MetadataExt;
         let tmp = tempfile::tempdir().unwrap();
-        write_managed_settings(tmp.path(), "proj", &t).unwrap();
-        let p = managed_settings_path(tmp.path(), "proj");
-        let v: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
-        let env = v.get("env").expect("env key present").as_object().unwrap();
-        assert!(
-            env.is_empty(),
-            "no locked keys must yield an empty env object"
-        );
+        let inode = || {
+            write_managed_settings(tmp.path(), PROJECT, &sample_env()).unwrap();
+            std::fs::metadata(managed_settings_path(tmp.path(), PROJECT))
+                .unwrap()
+                .ino()
+        };
+
+        assert_eq!(inode(), inode());
     }
 }

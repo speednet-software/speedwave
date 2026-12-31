@@ -479,9 +479,11 @@ fn run_discovery_with_timeout(
     let mut env_argv = crate::session::instance_env_argv(instance_id);
     env_argv.push(format!("{}=1", crate::session::DISCOVERY_MARKER_ENV));
     env_argv.push(format!(
-        "ANTHROPIC_BASE_URL={}",
+        "{}={}",
+        consts::ANTHROPIC_BASE_URL_ENV,
         consts::CLAUDE_OFFLINE_BASE_URL
     ));
+    env_argv.extend(crate::session::offline_https_env_argv());
     let claude_argv = [
         consts::CLAUDE_BINARY,
         "-p",
@@ -1608,11 +1610,23 @@ mod tests {
             .iter()
             .position(|arg| arg == consts::CLAUDE_BINARY)
             .expect("the discovery argv runs Claude Code");
-        let closed_base_url = format!("ANTHROPIC_BASE_URL={}", consts::CLAUDE_OFFLINE_BASE_URL);
+        let closed_base_url = "ANTHROPIC_BASE_URL=http://127.0.0.1:1".to_string();
         assert!(
             argv[..claude_at].contains(&closed_base_url),
             "the `/` prompt must go to a closed port, not to a model: {argv:?}"
         );
+        for assignment in [
+            "https_proxy=http://127.0.0.1:1",
+            "HTTPS_PROXY=http://127.0.0.1:1",
+            "no_proxy=",
+            "NO_PROXY=",
+        ] {
+            assert!(
+                argv[..claude_at].iter().any(|arg| arg == assignment),
+                "an address from the managed settings must not reach a model either, \
+                 missing {assignment}: {argv:?}"
+            );
+        }
     }
 
     #[test]
