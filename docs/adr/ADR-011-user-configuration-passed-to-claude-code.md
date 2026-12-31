@@ -1,6 +1,6 @@
 # ADR-011: User Configuration Passed to Claude Code
 
-> **Status:** Accepted
+> **Status:** Accepted. Superseded in part by ADR-146 (the LLM setup moved from `claude.llm` to the top-level `llm` section; a repository file may still suggest `claude.llm.model`)
 > **Context:** Different projects need different Claude Code settings (model, custom env vars, alternative LLM provider) without editing internal files.
 
 > **Amendment (2026-09-02):** The env key carrying `claude.llm.model` on the Anthropic path changed from `ANTHROPIC_MODEL` to `ANTHROPIC_DEFAULT_MODEL`; the field descriptions below are corrected in place. Rationale and the binary verification behind it: ADR-073, amendment of the same date.

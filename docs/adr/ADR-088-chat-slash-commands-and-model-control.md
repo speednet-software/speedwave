@@ -1,6 +1,6 @@
 # ADR-088: Chat UI Slash-Command Allowlist and Composer Model/Effort Control
 
-**Status:** Accepted; superseded in part by [ADR-132](ADR-132-settings-plan-and-apply.md): the composer pick's `restartContainers` and `requestRestart`
+**Status:** Accepted; superseded in part by [ADR-132](ADR-132-settings-plan-and-apply.md): the composer pick's `restartContainers` and `requestRestart`; by [ADR-146](ADR-146-llm-configurations-and-the-default-pair.md): the Settings provider screen `LlmProviderComponent`, replaced by the configurations screen
 
 **Date:** 2026-07-17
 
