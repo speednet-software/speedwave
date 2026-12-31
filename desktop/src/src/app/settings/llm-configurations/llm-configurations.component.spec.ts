@@ -303,14 +303,8 @@ describe('LlmConfigurationsComponent', () => {
     expect(q('llm-config-error').textContent).toContain('Fix the connection');
   });
 
-  it.each([
-    ['auth', 'Authentication failed'],
-    ['unsupported', 'does not list its models'],
-    ['empty', 'lists no models'],
-    ['LLM server returned an HTML response', 'answered with a web page'],
-    ['LLM server returned HTTP 502', 'answered with an error (502)'],
-    ['connection refused', 'Connection failed'],
-  ])('explains a failed connection test of %s', async (message, shown) => {
+  it('shows the reason the backend gives for a failed connection test', async () => {
+    const message = 'The server lists no models.';
     backend.fail['discover_llm_models'] = message;
     await render();
     await click('llm-add-configuration');
@@ -319,7 +313,7 @@ describe('LlmConfigurationsComponent', () => {
 
     await click('llm-config-test');
 
-    expect(q('llm-config-test-error').textContent).toContain(shown);
+    expect(q('llm-config-test-error').textContent).toContain(message);
   });
 
   it('saves a local server with the model found by its connection test', async () => {

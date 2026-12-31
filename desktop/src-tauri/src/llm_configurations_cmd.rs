@@ -208,6 +208,79 @@ pub(crate) async fn get_chat_pair(
     .await
 }
 
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn text(error: ConfigurationError) -> String {
+    error.to_string()
+}
+
+fn new_configuration(new: NewLlmConfiguration) -> Result<NewConfiguration, String> {
+    if let Some(url) = &new.base_url {
+        crate::llm_cmd::validate_llm_base_url(url)?;
+    }
+    Ok(NewConfiguration {
+        kind: new.kind,
+        name: new.name,
+        base_url: new.base_url,
+        model: new.model,
+        context_tokens: new.context_tokens,
+        api_key: validated_key(new.api_key)?,
+        custom_headers: validated_headers(new.custom_headers)?,
+    })
+}
+
+fn validated_key(value: Option<String>) -> Result<Option<String>, String> {
+    value
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| crate::containers_cmd::validate_api_key(&v))
+        .transpose()
+}
+
+fn validated_headers(value: Option<String>) -> Result<Option<String>, String> {
+    value
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| crate::containers_cmd::validate_custom_headers(&v))
+        .transpose()
+}
+
+fn changed(project: &str, configuration: Option<ConfigurationView>) -> LlmConfigurationChange {
+    LlmConfigurationChange {
+        configuration,
+        restage_error: crate::integrations_cmd::restage_container_secrets_now(project).err(),
+    }
+}
+
+fn configuration_edit(update: LlmConfigurationUpdate) -> Result<ConfigurationEdit, String> {
+    if let Some(url) = &update.base_url {
+        crate::llm_cmd::validate_llm_base_url(url)?;
+    }
+    Ok(ConfigurationEdit {
+        name: update.name,
+        base_url: update.base_url,
+        model: update.model,
+        context_tokens: update.context_tokens,
+        api_key: credential(validated_key(update.api_key)?, update.clear_api_key),
+        custom_headers: credential(
+            validated_headers(update.custom_headers)?,
+            update.clear_custom_headers,
+        ),
+    })
+}
+
+fn credential(value: Option<String>, clear: bool) -> CredentialChange {
+    match (value, clear) {
+        (Some(value), _) => CredentialChange::Replace(value),
+        (None, true) => CredentialChange::Remove,
+        (None, false) => CredentialChange::Keep,
+    }
+}
+
 fn probe_target(kind: Kind, base_url: Option<&str>) -> Result<(&'static str, String), String> {
     match kind {
         Kind::LocalServer => {
@@ -241,79 +314,6 @@ fn pair_for_tab(
         Some(selection) => Some((selection, true)),
         None => default.map(|pair| (pair, false)),
     }
-}
-
-fn new_configuration(new: NewLlmConfiguration) -> Result<NewConfiguration, String> {
-    if let Some(url) = &new.base_url {
-        crate::llm_cmd::validate_llm_base_url(url)?;
-    }
-    Ok(NewConfiguration {
-        kind: new.kind,
-        name: new.name,
-        base_url: new.base_url,
-        model: new.model,
-        context_tokens: new.context_tokens,
-        api_key: validated_key(new.api_key)?,
-        custom_headers: validated_headers(new.custom_headers)?,
-    })
-}
-
-fn configuration_edit(update: LlmConfigurationUpdate) -> Result<ConfigurationEdit, String> {
-    if let Some(url) = &update.base_url {
-        crate::llm_cmd::validate_llm_base_url(url)?;
-    }
-    Ok(ConfigurationEdit {
-        name: update.name,
-        base_url: update.base_url,
-        model: update.model,
-        context_tokens: update.context_tokens,
-        api_key: credential(validated_key(update.api_key)?, update.clear_api_key),
-        custom_headers: credential(
-            validated_headers(update.custom_headers)?,
-            update.clear_custom_headers,
-        ),
-    })
-}
-
-fn credential(value: Option<String>, clear: bool) -> CredentialChange {
-    match (value, clear) {
-        (Some(value), _) => CredentialChange::Replace(value),
-        (None, true) => CredentialChange::Remove,
-        (None, false) => CredentialChange::Keep,
-    }
-}
-
-fn validated_key(value: Option<String>) -> Result<Option<String>, String> {
-    value
-        .filter(|v| !v.trim().is_empty())
-        .map(|v| crate::containers_cmd::validate_api_key(&v))
-        .transpose()
-}
-
-fn validated_headers(value: Option<String>) -> Result<Option<String>, String> {
-    value
-        .filter(|v| !v.trim().is_empty())
-        .map(|v| crate::containers_cmd::validate_custom_headers(&v))
-        .transpose()
-}
-
-fn changed(project: &str, configuration: Option<ConfigurationView>) -> LlmConfigurationChange {
-    LlmConfigurationChange {
-        configuration,
-        restage_error: crate::integrations_cmd::restage_container_secrets_now(project).err(),
-    }
-}
-
-fn text(error: ConfigurationError) -> String {
-    error.to_string()
-}
-
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

@@ -770,6 +770,12 @@ async fn discover_via_vm_then_host<H: ProbeTransport>(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ProbeRoute {
+    VmThenHost,
+    HostOnly,
+}
+
 pub(crate) async fn discover_llm_models_with_fallback(
     provider: &str,
     base_url: &str,
@@ -785,18 +791,21 @@ pub(crate) async fn discover_llm_models_with_fallback(
         .or_else(|| stored_credential(provider, project, "custom_headers"));
     let timeout = Duration::from_secs(DISCOVERY_TIMEOUT_SECS);
     let runtime = speedwave_runtime::api::runtime::detect_runtime();
-    let vm_available = runtime.is_available();
-    let result = if vm_available {
-        let vm_transport = VmProbe::new(bearer.clone(), headers.clone(), timeout);
-        discover_via_vm_then_host(provider, base_url, &vm_transport, || {
+    let result = match probe_route(provider, runtime.is_available()) {
+        ProbeRoute::VmThenHost => {
+            let vm_transport = VmProbe::new(bearer.clone(), headers.clone(), timeout);
+            discover_via_vm_then_host(provider, base_url, &vm_transport, || {
+                let client =
+                    build_llm_probe_client_with_auth(bearer.as_deref(), headers.as_deref())?;
+                Ok(HostProbe::new(client, timeout))
+            })
+            .await
+        }
+        ProbeRoute::HostOnly => {
             let client = build_llm_probe_client_with_auth(bearer.as_deref(), headers.as_deref())?;
-            Ok(HostProbe::new(client, timeout))
-        })
-        .await
-    } else {
-        let client = build_llm_probe_client_with_auth(bearer.as_deref(), headers.as_deref())?;
-        let host_transport = HostProbe::new(client, timeout);
-        do_discover_llm_models(provider, base_url, &host_transport).await
+            let host_transport = HostProbe::new(client, timeout);
+            do_discover_llm_models(provider, base_url, &host_transport).await
+        }
     };
     match &result {
         Ok(r) => log::info!(
@@ -806,7 +815,28 @@ pub(crate) async fn discover_llm_models_with_fallback(
         ),
         Err(e) => log::warn!("LLM model discovery failed: {e}"),
     }
-    result
+    result.map_err(|code| failure_text(&code))
+}
+
+fn probe_route(provider: &str, vm_available: bool) -> ProbeRoute {
+    if vm_available && provider != OPENAI_PROVIDER {
+        ProbeRoute::VmThenHost
+    } else {
+        ProbeRoute::HostOnly
+    }
+}
+
+fn failure_text(code: &str) -> String {
+    match code {
+        ERR_AUTH => "Authentication failed. Check the API key.".to_string(),
+        ERR_UNSUPPORTED => "The server does not list its models.".to_string(),
+        ERR_EMPTY => "The server lists no models.".to_string(),
+        ERR_HTML_RESPONSE => "The address answered with a web page, not an LLM server.".to_string(),
+        other => other.strip_prefix(ERR_HTTP_STATUS_PREFIX).map_or_else(
+            || "Connection failed. Check the network and the address, then test again.".to_string(),
+            |status| format!("The server answered with an error ({status})."),
+        ),
+    }
 }
 
 #[tauri::command]
@@ -2116,6 +2146,51 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(err, ERR_EMPTY);
+    }
+
+    #[test]
+    fn a_failed_probe_is_explained_in_a_sentence_for_the_person() {
+        let cases = [
+            (
+                ERR_AUTH.to_string(),
+                "Authentication failed. Check the API key.",
+            ),
+            (
+                ERR_UNSUPPORTED.to_string(),
+                "The server does not list its models.",
+            ),
+            (ERR_EMPTY.to_string(), "The server lists no models."),
+            (
+                ERR_HTML_RESPONSE.to_string(),
+                "The address answered with a web page, not an LLM server.",
+            ),
+            (
+                format!("{ERR_HTTP_STATUS_PREFIX}502"),
+                "The server answered with an error (502).",
+            ),
+            (
+                "connection refused".to_string(),
+                "Connection failed. Check the network and the address, then test again.",
+            ),
+        ];
+
+        for (code, shown) in cases {
+            assert_eq!(failure_text(&code), shown, "{code}");
+        }
+    }
+
+    #[test]
+    fn the_stored_openai_key_is_probed_from_the_host_even_when_the_vm_runs() {
+        assert_eq!(probe_route(OPENAI_PROVIDER, true), ProbeRoute::HostOnly);
+        assert_eq!(probe_route(OPENAI_PROVIDER, false), ProbeRoute::HostOnly);
+    }
+
+    #[test]
+    fn a_local_server_and_openrouter_are_probed_from_the_vm_when_it_runs() {
+        for provider in ["local", "openrouter"] {
+            assert_eq!(probe_route(provider, true), ProbeRoute::VmThenHost);
+            assert_eq!(probe_route(provider, false), ProbeRoute::HostOnly);
+        }
     }
 
     struct FailingTransport(&'static str);
