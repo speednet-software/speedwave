@@ -86,6 +86,21 @@ pub(crate) fn set_active_card(open: &mut OpenCards, tab_id: &str) -> Result<bool
     Ok(changed)
 }
 
+pub(crate) fn reorder_cards(open: &mut OpenCards, order: &[String]) -> bool {
+    let rank = |card: &OpenCard| {
+        order
+            .iter()
+            .position(|id| *id == card.card_id)
+            .unwrap_or(usize::MAX)
+    };
+    let before: Vec<String> = open.cards.iter().map(|card| card.card_id.clone()).collect();
+    open.cards.sort_by_key(rank);
+    open.cards
+        .iter()
+        .map(|card| &card.card_id)
+        .ne(before.iter())
+}
+
 pub(crate) fn remove_card(open: &mut OpenCards, tab_id: &str) -> bool {
     remove_cards_where(open, |card| card.card_id == tab_id)
 }
@@ -409,6 +424,78 @@ mod tests {
         open.cards.push(card(ID_B, "acme", None));
         assert_eq!(set_active_card(&mut open, ID_B), Ok(true));
         assert_eq!(open.active_card_id.as_deref(), Some(ID_B));
+    }
+
+    const ID_C: &str = "550e8400-e29b-41d4-a716-446655440002";
+
+    fn order(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    fn three_cards() -> OpenCards {
+        saved(
+            vec![
+                card(ID, "acme", Some(SESSION)),
+                card(ID_B, "acme", None),
+                card(ID_C, "resql", None),
+            ],
+            ID_B,
+        )
+    }
+
+    #[test]
+    fn reordering_puts_the_cards_in_the_listed_order_and_keeps_the_active_card() {
+        let mut open = three_cards();
+
+        assert!(reorder_cards(&mut open, &order(&[ID_C, ID, ID_B])));
+
+        assert_eq!(ids(&open), vec![ID_C, ID, ID_B]);
+        assert_eq!(open.active_card_id.as_deref(), Some(ID_B));
+        assert_eq!(open.cards[1], card(ID, "acme", Some(SESSION)));
+    }
+
+    #[test]
+    fn reordering_to_the_current_order_changes_nothing() {
+        let mut open = three_cards();
+
+        assert!(!reorder_cards(&mut open, &order(&[ID, ID_B, ID_C])));
+
+        assert_eq!(open, three_cards());
+    }
+
+    #[test]
+    fn reordering_ignores_unknown_ids_and_repeats() {
+        let mut open = three_cards();
+
+        let ids_listed = order(&[
+            "550e8400-e29b-41d4-a716-4466554400ff",
+            ID_C,
+            ID_C,
+            "not-a-card",
+            ID_B,
+        ]);
+
+        assert!(reorder_cards(&mut open, &ids_listed));
+
+        assert_eq!(ids(&open), vec![ID_C, ID_B, ID]);
+    }
+
+    #[test]
+    fn reordering_keeps_cards_missing_from_the_list_after_the_listed_ones_in_their_order() {
+        let mut open = three_cards();
+
+        assert!(reorder_cards(&mut open, &order(&[ID_C])));
+
+        assert_eq!(ids(&open), vec![ID_C, ID, ID_B]);
+    }
+
+    #[test]
+    fn reordering_with_an_empty_list_changes_nothing() {
+        let mut open = three_cards();
+
+        assert!(!reorder_cards(&mut open, &[]));
+
+        assert_eq!(open, three_cards());
     }
 
     #[test]

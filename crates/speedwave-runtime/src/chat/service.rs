@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::chat::cards::{open_card, remove_card, remove_project_cards, set_active_card};
+use crate::chat::cards::{
+    open_card, remove_card, remove_project_cards, reorder_cards, set_active_card,
+};
 use crate::chat::chat_registry::{
     self, close_project_chat_sessions, ChatSessions, SharedChatSessions,
 };
@@ -63,6 +65,11 @@ impl ChatService {
     /// Marks a card on the list as the one in view.
     pub fn set_active_card(&self, tab_id: &str) -> Result<(), String> {
         self.ctx.edit_cards(|open| set_active_card(open, tab_id))
+    }
+
+    /// Saves the order of the cards.
+    pub fn reorder_cards(&self, tab_ids: &[String]) -> Result<(), String> {
+        self.ctx.edit_cards(|open| Ok(reorder_cards(open, tab_ids)))
     }
 
     /// Starts a session in a tab.
@@ -763,6 +770,65 @@ mod tests {
             Some(CARD_ID)
         );
         assert_eq!(drain_cards_changed(&mut events).len(), 1);
+    }
+
+    #[test]
+    fn reordering_the_cards_writes_the_order_and_publishes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = service_in(dir.path().to_path_buf());
+        chat.open_card(CARD_ID, "acme").unwrap();
+        chat.open_card(OTHER_TAB_ID, "acme").unwrap();
+        chat.set_active_card(CARD_ID).unwrap();
+        let mut events = chat.subscribe().events;
+
+        chat.reorder_cards(&[OTHER_TAB_ID.to_string(), CARD_ID.to_string()])
+            .unwrap();
+
+        let saved = saved_cards(dir.path());
+        let order: Vec<&str> = saved.cards.iter().map(|c| c.card_id.as_str()).collect();
+        assert_eq!(order, vec![OTHER_TAB_ID, CARD_ID]);
+        assert_eq!(saved.active_card_id.as_deref(), Some(CARD_ID));
+        assert_eq!(chat.subscribe().snapshot.cards, saved);
+        assert_eq!(drain_cards_changed(&mut events), vec![saved]);
+    }
+
+    #[test]
+    fn reordering_to_the_same_order_writes_and_publishes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = service_in(dir.path().to_path_buf());
+        chat.open_card(CARD_ID, "acme").unwrap();
+        chat.open_card(OTHER_TAB_ID, "acme").unwrap();
+        let mut events = chat.subscribe().events;
+
+        chat.reorder_cards(&[CARD_ID.to_string(), OTHER_TAB_ID.to_string()])
+            .unwrap();
+
+        assert!(drain_cards_changed(&mut events).is_empty());
+    }
+
+    #[test]
+    fn a_failed_write_of_a_reorder_keeps_the_new_order_in_memory_and_reports_the_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir(&data_dir).unwrap();
+        let chat = service_in(data_dir.clone());
+        chat.open_card(CARD_ID, "acme").unwrap();
+        chat.open_card(OTHER_TAB_ID, "acme").unwrap();
+        std::fs::remove_dir_all(&data_dir).unwrap();
+        std::fs::write(&data_dir, "not a directory").unwrap();
+        let mut events = chat.subscribe().events;
+
+        let err = chat
+            .reorder_cards(&[OTHER_TAB_ID.to_string(), CARD_ID.to_string()])
+            .unwrap_err();
+
+        assert!(
+            err.starts_with("the open cards could not be saved"),
+            "{err}"
+        );
+        let shown = chat.subscribe().snapshot.cards;
+        assert_eq!(shown.cards[0].card_id, OTHER_TAB_ID);
+        assert_eq!(drain_cards_changed(&mut events), vec![shown]);
     }
 
     #[test]

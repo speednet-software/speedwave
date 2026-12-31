@@ -31,7 +31,6 @@ ADR-135 (default project), decision 6. `drain_all` and `reset_chat_tabs` are rem
 
 - The turn buffer is a second in-memory plaintext copy of the running turn, next to the one the webview holds. It is already detokenized (a person sees the same text) and bounded by 8 MiB per tab, so with 10 tabs the worst case is 80 MiB; it is never written to disk.
 - A snapshot with `truncated: true` has no chunks of the running turn, so the webview reads the whole transcript and the part of the turn that Claude Code has not yet written there appears only with the next chunks.
-- The order of the tab strip after a drag is not saved: the module has no reorder command.
 - The module has no `tauri` dependency, so its tests run without a Tauri runtime and a second client can call `api::chat` without Desktop code.
 - A second subscriber (such as the remote client) sees the same events as the Desktop translator, because the translator is one subscriber among others and has no private channel.
 - `ChatEvent` and `ChatSnapshot` are an in-process interface, not a wire format. A wire format needs its own contract.

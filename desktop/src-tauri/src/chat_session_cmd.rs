@@ -81,6 +81,17 @@ pub(crate) async fn set_active_chat_card(
 }
 
 #[tauri::command]
+pub(crate) async fn reorder_chat_cards(
+    tab_ids: Vec<String>,
+    state: tauri::State<'_, Arc<ChatService>>,
+) -> Result<(), String> {
+    let chat = state.inner().clone();
+    tokio::task::spawn_blocking(move || chat.reorder_cards(&tab_ids))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub(crate) async fn attach_chat(
     state: tauri::State<'_, Arc<ChatService>>,
 ) -> Result<ChatSnapshot, String> {
@@ -312,6 +323,7 @@ mod tests {
             ("async fn close_chat_tab(", "chat.close_tab("),
             ("async fn open_chat_card(", "chat.open_card("),
             ("async fn set_active_chat_card(", "chat.set_active_card("),
+            ("async fn reorder_chat_cards(", "chat.reorder_cards("),
             ("async fn attach_chat(", "chat.subscribe("),
             ("async fn switch_chat_model(", "chat.switch_model("),
             ("async fn apply_chat_effort(", "chat.apply_effort("),

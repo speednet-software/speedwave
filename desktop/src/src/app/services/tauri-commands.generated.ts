@@ -76,6 +76,7 @@ export type CommandName =
   | 'close_chat_tab'
   | 'open_chat_card'
   | 'set_active_chat_card'
+  | 'reorder_chat_cards'
   | 'attach_chat'
   | 'get_chat_session_info'
   | 'switch_chat_model'
@@ -575,6 +576,13 @@ export function setActiveChatCard<T = unknown>(
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('set_active_chat_card', ...rest);
+}
+
+export function reorderChatCards<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('reorder_chat_cards', ...rest);
 }
 
 export function attachChat<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {

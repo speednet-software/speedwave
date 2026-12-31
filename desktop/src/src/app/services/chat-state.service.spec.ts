@@ -1346,6 +1346,63 @@ describe('ChatStateService', () => {
         expect(activations().at(-1)).toBe(first);
       });
 
+      it('saves a reorder after the cards it moves are open', async () => {
+        await startFresh();
+        const first = service.activeTabId();
+        const second = await service.openTab('test');
+
+        service.moveTab(second, 0);
+        await settle();
+
+        expect(invoked('reorder_chat_cards')).toEqual([{ tabIds: [second, first] }]);
+        const order = calls.map((c) => c.cmd);
+        expect(order.lastIndexOf('open_chat_card')).toBeLessThan(
+          order.lastIndexOf('reorder_chat_cards')
+        );
+      });
+
+      it('saves the last order once when a tab moves twice', async () => {
+        await startFresh();
+        const first = service.activeTabId();
+        const second = await service.openTab('test');
+        const third = await service.openTab('test');
+
+        service.moveTab(third, 0);
+        service.moveTab(second, 0);
+        await settle();
+
+        expect(invoked('reorder_chat_cards')).toEqual([{ tabIds: [second, third, first] }]);
+      });
+
+      it('saves no order when a tab opens or stays in place', async () => {
+        await startFresh();
+        const first = service.activeTabId();
+        await service.openTab('test');
+
+        service.moveTab(first, 0);
+        await settle();
+
+        expect(invoked('reorder_chat_cards')).toEqual([]);
+      });
+
+      it('keeps working when saving a reorder fails', async () => {
+        await startFresh();
+        const first = service.activeTabId();
+        const second = await service.openTab('test');
+        const answer = mockTauri.invokeHandler;
+        mockTauri.invokeHandler = async (cmd, args) => {
+          if (cmd === 'reorder_chat_cards') throw new Error('disk full');
+          return answer(cmd, args);
+        };
+
+        service.moveTab(second, 0);
+        await settle();
+        service.activateTab(first);
+        await settle();
+
+        expect(activations().at(-1)).toBe(first);
+      });
+
       it('calls nothing while the cards do not change', async () => {
         await startFresh();
         const before = calls.length;

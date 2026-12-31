@@ -13,6 +13,7 @@ import {
   attachChat,
   closeChatTab,
   openChatCard,
+  reorderChatCards,
   setActiveChatCard,
   tabOwningTranscript,
 } from './tauri-commands.generated';
@@ -128,6 +129,7 @@ export class ChatStateService {
   private _resyncs: Promise<void> = Promise.resolve();
   private _resyncAfterRestore = false;
   private _activeCardSent = '';
+  private _reorderPending = false;
   private readonly _cardsKnown = new Set<string>();
   private _restorePending = false;
   private _placeholder: ChatSessionStore | null = null;
@@ -234,6 +236,7 @@ export class ChatStateService {
   private syncCards(tabs: ReadonlyMap<string, ChatSessionStore>, active: string): void {
     this.openNewCards(tabs);
     this.activateCard(active);
+    this.saveCardOrder();
   }
 
   private openNewCards(tabs: ReadonlyMap<string, ChatSessionStore>): void {
@@ -255,6 +258,14 @@ export class ChatStateService {
       this._tabs().has(active)
         ? setActiveChatCard<void>(this.tauri, { tabId: active })
         : Promise.resolve()
+    );
+  }
+
+  private saveCardOrder(): void {
+    if (!this._reorderPending) return;
+    this._reorderPending = false;
+    this.enqueueCardCall('reorder_chat_cards', () =>
+      reorderChatCards<void>(this.tauri, { tabIds: Array.from(this._tabs().keys()) })
     );
   }
 
@@ -382,6 +393,7 @@ export class ChatStateService {
     ids.splice(from, 1);
     ids.splice(to, 0, tabId);
     const tabs = this._tabs();
+    this._reorderPending = true;
     this._tabs.set(new Map(ids.map((id) => [id, tabs.get(id) as ChatSessionStore])));
   }
 

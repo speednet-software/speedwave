@@ -964,6 +964,7 @@ fn main() {
             chat_session_cmd::close_chat_tab,
             chat_session_cmd::open_chat_card,
             chat_session_cmd::set_active_chat_card,
+            chat_session_cmd::reorder_chat_cards,
             chat_session_cmd::attach_chat,
             chat_session_cmd::get_chat_session_info,
             chat_session_cmd::switch_chat_model,
@@ -1441,6 +1442,7 @@ mod tests {
             "chat_session_cmd::attach_chat",
             "chat_session_cmd::open_chat_card",
             "chat_session_cmd::set_active_chat_card",
+            "chat_session_cmd::reorder_chat_cards",
         ] {
             assert!(
                 handlers.contains(registered),
