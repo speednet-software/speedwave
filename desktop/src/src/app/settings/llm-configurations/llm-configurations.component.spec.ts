@@ -103,6 +103,13 @@ describe('LlmConfigurationsComponent', () => {
     await settle();
   }
 
+  async function choose(testid: string, value: string): Promise<void> {
+    const select = q<HTMLSelectElement>(testid);
+    select.value = value;
+    select.dispatchEvent(new Event('change'));
+    await settle();
+  }
+
   async function type(testid: string, text: string): Promise<void> {
     const input = q<HTMLInputElement>(testid);
     input.value = text;
@@ -169,6 +176,9 @@ describe('LlmConfigurationsComponent', () => {
           return backend.choices;
         case 'get_default_llm_pair':
           return backend.pair;
+        case 'set_default_llm_pair':
+          backend.pair = args?.['pair'] as DefaultPair;
+          return undefined;
         case 'add_llm_configuration':
         case 'update_llm_configuration':
         case 'remove_llm_configuration':
@@ -440,6 +450,78 @@ describe('LlmConfigurationsComponent', () => {
     });
   });
 
+  it('removes the stored key of an OpenRouter configuration and tests without it first', async () => {
+    await render();
+    await click('llm-action-replace-key', q('llm-config-openrouter'));
+    await click('llm-config-remove-key');
+    expect(q<HTMLInputElement>('llm-config-api-key').placeholder).toBe('removed on save');
+
+    await click('llm-config-save');
+
+    expect(called('discover_llm_models')[0]?.['args']).toMatchObject({ apiKey: null });
+    expect(called('update_llm_configuration')[0]?.['update']).toMatchObject({
+      clear_api_key: true,
+      api_key: null,
+    });
+  });
+
+  it('removes the stored key and the headers of a local server', async () => {
+    backend.list.configurations = [
+      view({
+        id: 'local',
+        kind: 'local',
+        group: 'own_server',
+        base_url: 'http://host.docker.internal:4000',
+        has_api_key: true,
+        has_custom_headers: true,
+        status: 'server_configured',
+        can_sign_in: false,
+      }),
+    ];
+    await render();
+    await click('llm-action-edit');
+    await click('llm-config-remove-key');
+    await click('llm-config-remove-headers');
+
+    await click('llm-config-save');
+
+    expect(called('discover_llm_models')[0]?.['args']).toMatchObject({
+      apiKey: null,
+      customHeaders: null,
+    });
+    expect(called('update_llm_configuration')[0]?.['update']).toMatchObject({
+      clear_api_key: true,
+      clear_custom_headers: true,
+    });
+  });
+
+  it('keeps a stored key when a new one is typed after all or the removal is taken back', async () => {
+    await render();
+    await click('llm-action-replace-key', q('llm-config-openrouter'));
+    await click('llm-config-remove-key');
+    await type('llm-config-api-key', 'sk-or-new');
+    await click('llm-config-save');
+    await click('llm-action-replace-key', q('llm-config-openrouter'));
+    await click('llm-config-remove-key');
+    await click('llm-config-remove-key');
+    await click('llm-config-save');
+
+    const updates = called('update_llm_configuration').map((args) => args?.['update']);
+    expect(updates).toMatchObject([
+      { clear_api_key: false, api_key: 'sk-or-new' },
+      { clear_api_key: false, api_key: null },
+    ]);
+  });
+
+  it('offers no key removal for a kind that cannot work without its key', async () => {
+    backend.list.configurations[2] = { ...backend.list.configurations[2], has_api_key: true };
+    await render();
+    await click('llm-action-replace-key', q('llm-config-orphan'));
+
+    expect(q('llm-config-api-key')).not.toBeNull();
+    expect(q('llm-config-remove-key')).toBeNull();
+  });
+
   it('removes a configuration only after a confirmation', async () => {
     await render();
 
@@ -559,9 +641,62 @@ describe('LlmConfigurationsComponent', () => {
     expect(called('set_default_llm_pair')).toHaveLength(0);
   });
 
+  it('names the model an account default starts and stores it as a pair without a model', async () => {
+    const accountDefault = { ...choice.models[0], model: null, saved_model: 'claude-sonnet-5' };
+    backend.choices = [{ ...choice, models: [accountDefault, ...choice.models] }];
+    await render();
+    const option = q<HTMLSelectElement>('llm-default-model').options[0];
+    expect(option.textContent).toContain('starts claude-sonnet-5');
+
+    backend.choices = [
+      { ...choice, models: [{ ...accountDefault, saved_model: null }, ...choice.models] },
+    ];
+    await choose('llm-default-model', option.value);
+
+    expect(called('set_default_llm_pair')).toEqual([
+      {
+        project: 'proj',
+        pair: { harness: 'claude-code', model: null, configuration_id: 'anthropic' },
+      },
+    ]);
+    const chosen = q<HTMLSelectElement>('llm-default-model').selectedOptions[0];
+    expect(chosen.textContent?.trim()).toBe('account default · Anthropic subscription');
+  });
+
+  it('asks for a model while the project has no default, so that the only one can be picked', async () => {
+    backend.pair = null;
+    backend.choices = [{ ...choice, models: [choice.models[1]] }];
+    await render();
+    const model = q<HTMLSelectElement>('llm-default-model');
+    expect(model.value).toBe('');
+    expect(model.selectedOptions[0].textContent).toContain('choose a model');
+    expect(q<HTMLSelectElement>('llm-default-harness').value).toBe('claude-code');
+
+    await choose('llm-default-model', 'local|qwen');
+
+    expect(called('set_default_llm_pair')[0]).toMatchObject({
+      pair: { model: 'qwen', configuration_id: 'local' },
+    });
+    expect(q<HTMLSelectElement>('llm-default-model').value).toBe('local|qwen');
+    expect(q('llm-default-pair').textContent).not.toContain('choose a model');
+  });
+
+  it('asks for a harness while the project has no default and more than one harness', async () => {
+    backend.pair = null;
+    backend.choices = [choice, { ...choice, slug: 'codex', name: 'Codex' }];
+    await render();
+
+    expect(q<HTMLSelectElement>('llm-default-harness').value).toBe('');
+    expect(q<HTMLSelectElement>('llm-default-model').disabled).toBe(true);
+    await choose('llm-default-harness', 'claude-code');
+
+    expect(called('set_default_llm_pair')[0]).toMatchObject({ pair: { harness: 'claude-code' } });
+    expect(q<HTMLSelectElement>('llm-default-model').value).toBe('anthropic|opus');
+  });
+
   it('renders no key value even when a result carries one in an unexpected field', async () => {
     const leaky = {
-      ...view({ id: 'leaky', name: 'Leaky', kind: 'anthropic_api_key' }),
+      ...view({ id: 'leaky', name: 'Leaky', kind: 'anthropic_api_key', group: 'api_key' }),
       api_key: 'SENTINEL-997-key',
       secret: 'SENTINEL-997-secret',
     };

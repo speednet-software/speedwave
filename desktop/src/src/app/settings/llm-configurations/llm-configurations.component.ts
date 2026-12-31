@@ -27,16 +27,17 @@ import { LoggerService } from '../../services/logger.service';
 import { eventValue } from '../../shared/dom-event';
 import { AuthTerminalComponent } from '../auth-terminal.component';
 import { LlmConfigurationFormComponent, type FormMode } from './llm-configuration-form.component';
-import type { DiscoverResult } from '../../models/llm';
+import { connectionOkText, type DiscoverResult } from '../../models/llm';
 import {
   KIND_GROUP_HEADINGS,
-  isSubscriptionKind,
+  modelLabel,
   type ConfigurationKind,
   type ConfigurationList,
   type ConfigurationStatus,
   type ConfigurationView,
   type DefaultPair,
   type HarnessChoice,
+  type KindGroup,
   type KindOption,
   type LlmConfigurationChange,
   type ModelChoice,
@@ -45,6 +46,7 @@ import {
 interface OpenForm {
   mode: FormMode;
   kind: ConfigurationKind;
+  group: KindGroup;
   defaultName: string;
   configuration: ConfigurationView | null;
 }
@@ -66,8 +68,6 @@ const STATUS_TEXT: Record<ConfigurationStatus, { text: string; good: boolean }> 
   server_configured: { text: 'server ok', good: true },
   server_missing: { text: 'no address', good: false },
 };
-
-const NO_MODEL_LABEL = 'account default';
 
 /** LLM configurations and the default pair of a project. */
 @Component({
@@ -142,12 +142,12 @@ const NO_MODEL_LABEL = 'account default';
                     log out
                   </button>
                 }
-                @if (hasKeyField(config)) {
+                @if (config.group === 'api_key') {
                   <button
                     type="button"
                     [class]="secondary"
                     data-testid="llm-action-replace-key"
-                    (click)="openForm('key', config.kind, config)"
+                    (click)="openForm('key', config)"
                   >
                     replace key
                   </button>
@@ -157,7 +157,7 @@ const NO_MODEL_LABEL = 'account default';
                     type="button"
                     [class]="secondary"
                     data-testid="llm-action-edit"
-                    (click)="openForm('edit', config.kind, config)"
+                    (click)="openForm('edit', config)"
                   >
                     edit
                   </button>
@@ -231,6 +231,7 @@ const NO_MODEL_LABEL = 'account default';
                   [project]="project()"
                   [mode]="open.mode"
                   [kind]="open.kind"
+                  [group]="open.group"
                   [configuration]="open.configuration"
                   (saved)="onSaved($event)"
                   (cancelled)="form.set(null)"
@@ -290,6 +291,7 @@ const NO_MODEL_LABEL = 'account default';
               [project]="project()"
               mode="add"
               [kind]="open.kind"
+              [group]="open.group"
               [defaultName]="open.defaultName"
               (saved)="onSaved($event)"
               (cancelled)="form.set(null)"
@@ -315,6 +317,9 @@ const NO_MODEL_LABEL = 'account default';
               data-testid="llm-default-harness"
               (change)="pickHarness(value($event))"
             >
+              @if (!defaultHarness()) {
+                <option value="" disabled selected>choose a harness</option>
+              }
               @for (harness of harnessChoices(); track harness.slug) {
                 <option [value]="harness.slug" [selected]="harness.slug === defaultHarness()">
                   {{ harness.name }}{{ harness.experimental ? ' (experimental)' : '' }}
@@ -329,12 +334,16 @@ const NO_MODEL_LABEL = 'account default';
               [class]="field"
               data-testid="llm-default-model"
               aria-describedby="llm-default-blocked"
+              [disabled]="!defaultHarness()"
               (change)="pickModel(value($event))"
             >
+              @if (!currentDefault()) {
+                <option value="" disabled selected>choose a model</option>
+              }
               @for (choice of defaultModels(); track choice.value) {
                 <option
                   [value]="choice.value"
-                  [selected]="choice.value === defaultModelValue()"
+                  [selected]="choice.value === currentDefault()?.value"
                   [disabled]="choice.blocked !== null"
                 >
                   {{ choice.label }}
@@ -404,15 +413,20 @@ export class LlmConfigurationsComponent {
     })).filter((g) => g.options.length > 0)
   );
 
+  private readonly onlyHarness = computed(() => {
+    const [first, ...others] = this.harnessChoices();
+    return others.length === 0 ? first?.slug : undefined;
+  });
+
   protected readonly defaultHarness = computed(
-    () => this.pickedHarness() ?? this.defaultPair()?.harness ?? this.harnessChoices()[0]?.slug
+    () => this.pickedHarness() ?? this.defaultPair()?.harness ?? this.onlyHarness()
   );
 
   protected readonly defaultModels = computed(() => {
     const harness = this.harnessChoices().find((h) => h.slug === this.defaultHarness());
     const listed = (harness?.models ?? []).map((m) => ({
       value: pairValue(m.configuration_id, m.model),
-      label: `${m.model ?? NO_MODEL_LABEL} · ${m.configuration_name}`,
+      label: `${modelLabel(m)} · ${m.configuration_name}`,
       blocked: policyReason(m),
     }));
     const current = this.currentDefault();
@@ -420,13 +434,13 @@ export class LlmConfigurationsComponent {
     return unlisted ? [current, ...listed] : listed;
   });
 
-  private readonly currentDefault = computed(() => {
+  protected readonly currentDefault = computed(() => {
     const pair = this.defaultPair();
     const name = this.configurations().find((c) => c.id === pair?.configuration_id)?.name;
     return pair && pair.harness === this.defaultHarness()
       ? {
           value: pairValue(pair.configuration_id, pair.model),
-          label: `${pair.model ?? NO_MODEL_LABEL} · ${name ?? pair.configuration_id}`,
+          label: `${modelLabel({ model: pair.model ?? null })} · ${name ?? pair.configuration_id}`,
           blocked: null,
         }
       : null;
@@ -435,10 +449,6 @@ export class LlmConfigurationsComponent {
   protected readonly blockedReasons = computed(() => [
     ...new Set(this.defaultModels().flatMap((m) => m.blocked ?? [])),
   ]);
-
-  protected readonly defaultModelValue = computed(
-    () => this.currentDefault()?.value ?? this.defaultModels()[0]?.value ?? ''
-  );
 
   constructor() {
     effect(() => {
@@ -459,31 +469,25 @@ export class LlmConfigurationsComponent {
     return STATUS_TEXT[config.status];
   }
 
-  protected hasKeyField(config: ConfigurationView): boolean {
-    return config.kind !== 'local' && !isSubscriptionKind(config.kind);
-  }
-
   protected harnessNames(option: KindOption): string {
     return option.works_with.map((h) => h.name).join(', ');
   }
 
-  protected openForm(
-    mode: FormMode,
-    kind: ConfigurationKind,
-    configuration: ConfigurationView | null
-  ): void {
+  protected openForm(mode: FormMode, configuration: ConfigurationView): void {
+    const { kind, group } = configuration;
     this.menuOpen.set(false);
-    this.form.set({ mode, kind, defaultName: '', configuration });
+    this.form.set({ mode, kind, group, defaultName: '', configuration });
   }
 
   protected async chooseKind(option: KindOption): Promise<void> {
     this.menuOpen.set(false);
-    if (isSubscriptionKind(option.kind)) {
+    if (option.group === 'subscription') {
       await this.addSubscription(option);
     } else {
       this.form.set({
         mode: 'add',
         kind: option.kind,
+        group: option.group,
         defaultName: option.name,
         configuration: null,
       });
@@ -527,7 +531,7 @@ export class LlmConfigurationsComponent {
         project: this.project(),
         id: config.id,
       });
-      text = `Connection OK, ${result.models.length} models.`;
+      text = connectionOkText(result.models);
     } catch (e: unknown) {
       text = e instanceof Error ? e.message : String(e);
     }
@@ -577,7 +581,7 @@ export class LlmConfigurationsComponent {
       await setDefaultLlmPair(this.tauri, { project: this.project(), pair });
       this.defaultPair.set(pair);
       this.defaultSaved.set(true);
-      await this.afterChange(false);
+      await this.afterChange();
     });
   }
 
@@ -586,9 +590,9 @@ export class LlmConfigurationsComponent {
     await this.afterChange();
   }
 
-  private async afterChange(reload = true): Promise<void> {
+  private async afterChange(): Promise<void> {
     const project = this.project();
-    if (reload) await this.reload(project);
+    await this.reload(project);
     void this.chatState.refreshChatPairs();
     void this.pendingChanges.refresh(project);
     void this.projectState.refreshReadiness(project);

@@ -7,7 +7,8 @@ export type ConfigurationKind =
   | 'chatgpt_oauth'
   | 'openai_api_key';
 
-type KindGroup = 'subscription' | 'api_key' | 'own_server';
+/** Group of a kind in the "add configuration" menu. */
+export type KindGroup = 'subscription' | 'api_key' | 'own_server';
 
 /** Status of an LLM configuration. */
 export type ConfigurationStatus =
@@ -73,6 +74,7 @@ export interface ModelChoice {
   model: string | null;
   configuration_id: string;
   configuration_name: string;
+  saved_model?: string | null;
   unavailable: ModelUnavailable | null;
 }
 
@@ -138,9 +140,12 @@ export const KIND_GROUP_HEADINGS: ReadonlyArray<{ group: KindGroup; heading: str
 ];
 
 /**
- * Whether a kind signs in with a subscription.
- * @param kind - the configuration kind.
+ * Name of a model in a list.
+ * @param choice - the model.
  */
-export function isSubscriptionKind(kind: ConfigurationKind): boolean {
-  return kind === 'anthropic_oauth' || kind === 'chatgpt_oauth';
+export function modelLabel(choice: Pick<ModelChoice, 'model' | 'saved_model'>): string {
+  const accountDefault = choice.saved_model
+    ? `account default (starts ${choice.saved_model}, saved in Claude Code)`
+    : 'account default';
+  return choice.model ?? accountDefault;
 }

@@ -14,10 +14,11 @@ import {
   updateLlmConfiguration,
 } from '../../services/tauri-commands.generated';
 import { eventValue } from '../../shared/dom-event';
-import type { DiscoveredModel, DiscoverResult } from '../../models/llm';
+import { connectionOkText, type DiscoveredModel, type DiscoverResult } from '../../models/llm';
 import type {
   ConfigurationKind,
   ConfigurationView,
+  KindGroup,
   LlmConfigurationChange,
   LlmConfigurationUpdate,
   NewLlmConfiguration,
@@ -88,6 +89,16 @@ const PROBED_PROVIDER: Partial<Record<ConfigurationKind, string>> = {
         data-testid="llm-config-api-key"
         (input)="onApiKey(value($event))"
       />
+      @if (canRemoveKey()) {
+        <button
+          type="button"
+          [class]="secondaryClass + ' mt-1'"
+          data-testid="llm-config-remove-key"
+          (click)="toggleKeyRemoval()"
+        >
+          {{ removesKey() ? 'keep key' : 'remove key' }}
+        </button>
+      }
 
       @if (testable()) {
         <button
@@ -106,7 +117,7 @@ const PROBED_PROVIDER: Partial<Record<ConfigurationKind, string>> = {
         }
         @if (models(); as found) {
           <p class="mono mt-2 text-[11px] text-[var(--ink-mute)]" data-testid="llm-config-test-ok">
-            Connection OK, {{ found.length }} models.
+            {{ connectionOkText(found) }}
           </p>
           @if (storesModel()) {
             <label [class]="labelClass + ' mt-3'" for="llm-config-model">model</label>
@@ -141,12 +152,20 @@ const PROBED_PROVIDER: Partial<Record<ConfigurationKind, string>> = {
             spellcheck="false"
             [class]="inputClass"
             [value]="customHeaders()"
-            [placeholder]="
-              configuration()?.has_custom_headers ? 'saved, type to replace' : 'X-Tenant-ID: foo'
-            "
+            [placeholder]="headersPlaceholder()"
             data-testid="llm-config-headers"
-            (input)="customHeaders.set(value($event))"
+            (input)="onCustomHeaders(value($event))"
           ></textarea>
+          @if (configuration()?.has_custom_headers) {
+            <button
+              type="button"
+              [class]="secondaryClass + ' mt-1'"
+              data-testid="llm-config-remove-headers"
+              (click)="toggleHeadersRemoval()"
+            >
+              {{ removesHeaders() ? 'keep headers' : 'remove headers' }}
+            </button>
+          }
           <p class="mono mt-1 text-[10px] text-[var(--ink-mute)]">
             One header per line, <code>Name: Value</code>. Cannot set Authorization. Sessions with
             custom headers bypass the proxy (no usage tracking).
@@ -187,6 +206,7 @@ export class LlmConfigurationFormComponent {
   readonly project = input.required<string>();
   readonly mode = input.required<FormMode>();
   readonly kind = input.required<ConfigurationKind>();
+  readonly group = input.required<KindGroup>();
   readonly defaultName = input('');
   readonly configuration = input<ConfigurationView | null>(null);
 
@@ -197,11 +217,14 @@ export class LlmConfigurationFormComponent {
   protected readonly labelClass = LABEL_CLASS;
   protected readonly primaryClass = PRIMARY_CLASS;
   protected readonly secondaryClass = SECONDARY_CLASS;
+  protected readonly connectionOkText = connectionOkText;
 
   protected readonly name = signal('');
   protected readonly baseUrl = signal('');
   protected readonly apiKey = signal('');
   protected readonly customHeaders = signal('');
+  protected readonly removesKey = signal(false);
+  protected readonly removesHeaders = signal(false);
   protected readonly model = signal('');
   protected readonly models = signal<DiscoveredModel[] | null>(null);
   protected readonly testing = signal(false);
@@ -215,7 +238,19 @@ export class LlmConfigurationFormComponent {
     this.kind() === 'local' ? 'api_key (optional)' : 'api_key'
   );
   protected readonly keyPlaceholder = computed(() =>
-    this.configuration()?.has_api_key ? 'saved, type to replace' : 'api key'
+    storedPlaceholder(this.configuration()?.has_api_key, this.removesKey(), 'api key')
+  );
+  protected readonly headersPlaceholder = computed(() =>
+    storedPlaceholder(
+      this.configuration()?.has_custom_headers,
+      this.removesHeaders(),
+      'X-Tenant-ID: foo'
+    )
+  );
+  protected readonly canRemoveKey = computed(
+    () =>
+      this.configuration()?.has_api_key === true &&
+      (this.kind() === 'local' || this.kind() === 'open_router')
   );
   protected readonly storesModel = computed(
     () => this.mode() !== 'key' && (this.kind() === 'local' || this.kind() === 'open_router')
@@ -235,7 +270,7 @@ export class LlmConfigurationFormComponent {
     const hasKey = this.configuration()?.has_api_key ?? false;
     let ok = true;
     if (this.kind() === 'local') ok = this.effectiveUrl() !== '';
-    else if (this.isKeyKind()) ok = key || hasKey;
+    else if (this.group() === 'api_key') ok = key || hasKey;
     return ok;
   });
 
@@ -250,6 +285,24 @@ export class LlmConfigurationFormComponent {
 
   protected onApiKey(value: string): void {
     this.apiKey.set(value);
+    this.removesKey.set(false);
+    this.invalidateTest();
+  }
+
+  protected onCustomHeaders(value: string): void {
+    this.customHeaders.set(value);
+    this.removesHeaders.set(false);
+  }
+
+  protected toggleKeyRemoval(): void {
+    this.removesKey.update((removes) => !removes);
+    this.apiKey.set('');
+    this.invalidateTest();
+  }
+
+  protected toggleHeadersRemoval(): void {
+    this.removesHeaders.update((removes) => !removes);
+    this.customHeaders.set('');
     this.invalidateTest();
   }
 
@@ -263,8 +316,10 @@ export class LlmConfigurationFormComponent {
         baseUrl: provider === 'local' ? this.effectiveUrl() : '',
         project: this.project(),
       };
-      if (this.apiKey().trim() !== '') args['apiKey'] = this.apiKey();
-      if (this.customHeaders().trim() !== '') args['customHeaders'] = this.customHeaders();
+      if (this.apiKey().trim() !== '' || this.removesKey())
+        args['apiKey'] = blankToNull(this.apiKey());
+      if (this.customHeaders().trim() !== '' || this.removesHeaders())
+        args['customHeaders'] = blankToNull(this.customHeaders());
       const result = await discoverLlmModels<DiscoverResult>(this.tauri, { args });
       if (result.messages_endpoint_ok === false) {
         this.testError.set('The server does not answer the Messages API.');
@@ -335,8 +390,8 @@ export class LlmConfigurationFormComponent {
 
   private buildUpdate(): LlmConfigurationUpdate {
     const update: LlmConfigurationUpdate = {
-      clear_api_key: false,
-      clear_custom_headers: false,
+      clear_api_key: this.removesKey(),
+      clear_custom_headers: this.removesHeaders(),
       api_key: blankToNull(this.apiKey()),
     };
     if (this.mode() === 'edit') {
@@ -361,11 +416,6 @@ export class LlmConfigurationFormComponent {
     return (this.baseUrl() || this.configuration()?.base_url || '').trim();
   }
 
-  private isKeyKind(): boolean {
-    const kind = this.kind();
-    return kind === 'anthropic_api_key' || kind === 'openai_api_key' || kind === 'open_router';
-  }
-
   private mustTestBeforeSaving(): boolean {
     const existing = this.configuration();
     const changed =
@@ -384,6 +434,13 @@ export class LlmConfigurationFormComponent {
     this.models.set(null);
     this.testError.set('');
   }
+}
+
+function storedPlaceholder(stored: boolean | undefined, removed: boolean, empty: string): string {
+  let placeholder = empty;
+  if (removed) placeholder = 'removed on save';
+  else if (stored) placeholder = 'saved, type to replace';
+  return placeholder;
 }
 
 function blankToNull(value: string): string | null {

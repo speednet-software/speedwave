@@ -32,6 +32,14 @@ export interface DiscoverResult {
 }
 
 /**
+ * Sentence for a connection test that passed.
+ * @param models - the models the test found.
+ */
+export function connectionOkText(models: readonly DiscoveredModel[]): string {
+  return `Connection OK, ${models.length} models.`;
+}
+
+/**
  * Provider kind discriminator (ADR-073). Mirror of Rust `LlmProviderKind`;
  * drift guarded by `llm_provider_kind_matches_ts_union`.
  */
