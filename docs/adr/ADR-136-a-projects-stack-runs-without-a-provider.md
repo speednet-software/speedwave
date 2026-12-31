@@ -11,7 +11,7 @@
 3. **The proxy answers locally when it has no route at all.** `forward.rs::reject_without_provider` answers `POST /v1/messages` with 400 and an Anthropic-format error before any scan or forward:
 
    ```json
-   {"type":"error","error":{"type":"invalid_request_error","message":"No LLM provider selected. Choose one in Speedwave Desktop → Projects → your project → LLM provider."}}
+   {"type":"error","error":{"type":"invalid_request_error","message":"No LLM provider selected. Choose one in Speedwave Desktop → Projects → your project → LLM configurations."}}
    ```
 
    A request whose model has no route while other routes exist keeps the 404 `no route for model`. `count_tokens` keeps its synthetic answer.

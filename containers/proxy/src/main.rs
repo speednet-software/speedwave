@@ -1023,7 +1023,7 @@ mod tests {
                     "type": "error",
                     "error": {
                         "type": "invalid_request_error",
-                        "message": "No LLM provider selected. Choose one in Speedwave Desktop \u{2192} Projects \u{2192} your project \u{2192} LLM provider."
+                        "message": "No LLM provider selected. Choose one in Speedwave Desktop \u{2192} Projects \u{2192} your project \u{2192} LLM configurations."
                     }
                 }),
                 "model {model}"

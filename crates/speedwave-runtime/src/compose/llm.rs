@@ -65,12 +65,12 @@ fn ensure_llm_selected(llm: &LlmConfig) -> anyhow::Result<()> {
         Err(anyhow::anyhow!(
             "No LLM provider selected. Run `speedwave login` to use your Anthropic \
              subscription, or choose a provider in Speedwave Desktop → Projects → your \
-             project → LLM provider."
+             project → LLM configurations."
         ))
     } else if llm.is_unconfigured() {
         Err(anyhow::anyhow!(
             "No LLM provider configured for this project. Open Speedwave Desktop → \
-             Projects → your project → LLM provider to choose one."
+             Projects → your project → LLM configurations to choose one."
         ))
     } else {
         Ok(())
@@ -190,7 +190,7 @@ pub(super) fn proxy_llm_env(llm: &LlmConfig) -> anyhow::Result<ClaudeLlmEnv> {
                 anyhow::bail!(
                     "Provider '{}' requires a model name. \
                      Configure it in Speedwave Desktop → Projects → your project → \
-                     LLM provider → Model.",
+                     LLM configurations → Model.",
                     entry.id
                 );
             }
@@ -282,7 +282,7 @@ fn legacy_plain_env(llm: &LlmConfig) -> anyhow::Result<std::collections::HashMap
         anyhow::anyhow!(
             "Provider '{}' requires a model name. \
              Configure it in Speedwave Desktop → Projects → your project → \
-             LLM provider → Model.",
+             LLM configurations → Model.",
             provider
         )
     })?;
@@ -383,8 +383,7 @@ pub fn read_local_llm_token_opt_in(data_dir: &Path, project: &str, file: &str) -
     }
 }
 
-/// Strips trailing `/v1` and slashes from a base URL; exposed so
-/// `update_llm_config` normalizes save-time and render-time acceptance alike.
+/// Strips trailing `/v1` and slashes from a base URL.
 pub fn strip_trailing_v1(url: &str) -> String {
     let stripped = url.trim_end_matches('/');
     if let Some(without_v1) = stripped.strip_suffix("/v1") {

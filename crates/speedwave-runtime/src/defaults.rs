@@ -92,8 +92,7 @@ impl AnthropicPlan {
     }
 }
 
-/// Single source of truth for the Anthropic models surfaced in the
-/// Projects → project → LLM provider dropdown and the Desktop cost meter.
+/// One model of the static Anthropic catalog.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AnthropicModelInfo {
     /// Stable API alias (no snapshot date). Never compose-injected for Anthropic (SPEED-541);

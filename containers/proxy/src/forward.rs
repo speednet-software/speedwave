@@ -209,7 +209,7 @@ fn reject_routed_mid_conversation_system(
 }
 
 const NO_PROVIDER_MESSAGE: &str =
-    "No LLM provider selected. Choose one in Speedwave Desktop → Projects → your project → LLM provider.";
+    "No LLM provider selected. Choose one in Speedwave Desktop → Projects → your project → LLM configurations.";
 
 fn reject_without_provider(cfg: &Config, codec: &dyn Codec) -> Option<Response> {
     cfg.routes.is_empty().then(|| {
