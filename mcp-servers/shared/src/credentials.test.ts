@@ -79,7 +79,7 @@ describe('readCredentials', () => {
     mkdirSync(join(dir, 'token'));
     await expect(readCredentials({ required: ['token'] })).rejects.toMatchObject({
       name: 'CredentialsReadError',
-      field: 'token',
+      message: "Cannot read the credential file 'token'",
     });
   });
 
@@ -87,7 +87,7 @@ describe('readCredentials', () => {
     mkdirSync(join(dir, 'host_url'));
     await expect(readCredentials({ required: [], optional: ['host_url'] })).rejects.toMatchObject({
       name: 'CredentialsReadError',
-      field: 'host_url',
+      message: "Cannot read the credential file 'host_url'",
     });
   });
 

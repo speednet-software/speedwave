@@ -1,32 +1,29 @@
 import { loadTokenFile } from './security.js';
 
-/** Credential files a worker reads from the tokens directory; each name is a file name. */
+/** Names of the credential files a worker reads. */
 export interface CredentialFields {
   readonly required: readonly string[];
   readonly optional?: readonly string[];
 }
 
-/** Trimmed non-empty values by field name; an absent optional field has no key. */
+/** Credential values by field name. */
 export type Credentials = Readonly<Record<string, string>>;
 
-/** Outcome of {@link readCredentials}: the values, or the required fields that are missing. */
+/** Result of {@link readCredentials}. */
 export type CredentialsRead =
   | { readonly configured: true; readonly values: Credentials }
   | { readonly configured: false; readonly missing: readonly string[] };
 
 class CredentialsReadError extends Error {
-  constructor(
-    readonly field: string,
-    cause: unknown
-  ) {
+  constructor(field: string, cause: unknown) {
     super(`Cannot read the credential file '${field}'`, { cause });
     this.name = 'CredentialsReadError';
   }
 }
 
 /**
- * Read the declared credential files from the tokens directory.
- * @param fields - Required and optional file names
+ * Read the declared credential files.
+ * @param fields - Credential file names
  */
 export async function readCredentials(fields: CredentialFields): Promise<CredentialsRead> {
   const names = [...fields.required, ...(fields.optional ?? [])];
