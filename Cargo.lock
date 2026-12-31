@@ -6619,6 +6619,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "speedwave-codex-adapter"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "serde_json",
+ "speedwave-harness-protocol",
+ "tempfile",
+]
+
+[[package]]
 name = "speedwave-crypto"
 version = "0.0.0"
 dependencies = [
