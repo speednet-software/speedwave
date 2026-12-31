@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use speedwave_llm_config::{
     migrate_providers, validate, validate_default, Configuration, DefaultPair, EnabledHarnesses,
-    Kind, LegacyActive, LegacyProvider,
+    Kind, LegacyActive, LegacyProvider, CLAUDE_CODE_HARNESS,
 };
 use speedwave_secret_store::{secret_exists_in, SecretName};
 
@@ -14,8 +14,6 @@ use crate::config::{
     migrate_llm, sync_llm_legacy_fields, AnthropicEvidence, LlmActive, LlmConfig, LlmProviderEntry,
     LlmProviderKind, LLM_SCHEMA_VERSION,
 };
-
-const CLAUDE_CODE_HARNESS: &str = "claude-code";
 
 const LLM_SETTINGS_VERSION: u32 = 1;
 

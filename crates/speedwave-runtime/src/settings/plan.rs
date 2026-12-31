@@ -406,7 +406,7 @@ fn load_project_under(
         .ok_or_else(|| SettingsError::UnknownProject(project.to_string()))?
         .dir
         .clone();
-    let (resolved, integrations) = crate::config::resolve_layers(data_dir, project, layers)
+    let (resolved, integrations) = crate::config::resolve_layers(data_dir, project, &layers)
         .map_err(|error| SettingsError::invalid(Path::new(project), error))?;
     Ok(ProjectInputs {
         dir,

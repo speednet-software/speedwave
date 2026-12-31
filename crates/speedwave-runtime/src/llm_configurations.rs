@@ -1,4 +1,5 @@
 use crate::feature_flags::Feature;
+use crate::llm_policy::MANAGED_LLM_ERROR;
 use crate::settings::{self, Limits, LlmSettings};
 use serde::Serialize;
 use speedwave_llm_config::{
@@ -8,7 +9,6 @@ use speedwave_llm_config::{
 use speedwave_secret_store::{SecretName, SecretStore};
 use std::path::Path;
 
-const MANAGED_BY_POLICY: &str = "LLM providers are managed by your organization.";
 const ALREADY_CONFIGURED: &str = "already configured";
 const LOCAL_PROVIDER_ID: &str = "local";
 
@@ -158,7 +158,7 @@ pub enum ConfigurationError {
 impl std::fmt::Display for ConfigurationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ManagedByPolicy => f.write_str(MANAGED_BY_POLICY),
+            Self::ManagedByPolicy => f.write_str(MANAGED_LLM_ERROR),
             Self::KindNotOffered(kind) => {
                 write!(f, "no enabled harness works with {}", kind.default_name())
             }

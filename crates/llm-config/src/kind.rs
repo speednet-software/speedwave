@@ -1,7 +1,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-const CLAUDE_CODE_HARNESS: &str = "claude-code";
+/// Slug of the Claude Code harness plugin.
+pub const CLAUDE_CODE_HARNESS: &str = "claude-code";
 
 const CODEX_HARNESS: &str = "codex";
 

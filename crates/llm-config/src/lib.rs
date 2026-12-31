@@ -12,7 +12,7 @@ mod validation;
 pub use compatibility::{EnabledHarnesses, HarnessDescription};
 pub use configuration::{Configuration, DefaultPair};
 pub use credential::Credential;
-pub use kind::{AccessClass, Kind, KindGroup, WireFormat};
+pub use kind::{AccessClass, Kind, KindGroup, WireFormat, CLAUDE_CODE_HARNESS};
 pub use migration::{migrate_providers, LegacyActive, LegacyProvider, Migrated};
 pub use pin::{PinDeparture, PinnedDefault, PinnedFields};
 pub use selection::{

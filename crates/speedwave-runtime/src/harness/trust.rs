@@ -1,14 +1,16 @@
+use speedwave_llm_config::CLAUDE_CODE_HARNESS;
+
 struct TrustedHarness {
     slug: &'static str,
     image_name: &'static str,
 }
 
 const TRUSTED_HARNESSES: &[TrustedHarness] = &[TrustedHarness {
-    slug: "claude-code",
+    slug: CLAUDE_CODE_HARNESS,
     image_name: crate::build::IMAGE_CLAUDE,
 }];
 
-const STABLE_HARNESSES: &[&str] = &["claude-code"];
+const STABLE_HARNESSES: &[&str] = &[CLAUDE_CODE_HARNESS];
 
 pub(super) fn is_experimental(slug: &str) -> bool {
     !STABLE_HARNESSES.contains(&slug)

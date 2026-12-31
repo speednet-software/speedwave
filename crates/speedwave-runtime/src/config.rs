@@ -1712,14 +1712,14 @@ pub(crate) fn resolve_project_config_in(
     resolve_layers(
         data_dir,
         project,
-        crate::settings::layers_in(data_dir, project)?,
+        &crate::settings::layers_in(data_dir, project)?,
     )
 }
 
 pub(crate) fn resolve_layers(
     data_dir: &Path,
     project: &str,
-    layers: crate::settings::Layers,
+    layers: &crate::settings::Layers,
 ) -> anyhow::Result<(ResolvedClaudeConfig, ResolvedIntegrationsConfig)> {
     let policy_file = crate::managed_config::policy_file_label(data_dir);
     resolve_from(ResolveInputs {

@@ -1,7 +1,7 @@
 use crate::config::{LlmActive, LlmConfig, LlmProviderEntry, ANTHROPIC_PROVIDER_ID};
 use crate::settings::{Limits, ProjectSettings};
 
-const MANAGED_LLM_ERROR: &str = "LLM providers are managed by your organization.";
+pub(crate) const MANAGED_LLM_ERROR: &str = "LLM providers are managed by your organization.";
 
 /// Restricts the config to Anthropic under the policy; true when the policy applies.
 pub fn restrict_llm(llm: &mut LlmConfig, limits: &Limits) -> bool {

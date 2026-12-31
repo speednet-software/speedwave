@@ -4,14 +4,12 @@ use crate::defaults::ANTHROPIC_MODELS;
 use crate::feature_flags::Feature;
 use crate::harness::{HarnessPlugin, Interactive};
 use crate::runtime::LockedRuntime;
-use crate::settings::{self, LlmSettings, ProjectSettings};
+use crate::settings::{self, Layers, LlmSettings, ProjectSettings};
 use speedwave_llm_config::{
     Configuration, DefaultPair, EnabledHarnesses, HarnessChoice, Kind, ModelUnavailable, Pair,
-    Pairs, PinDeparture, PinnedDefault, ResolveError,
+    Pairs, PinDeparture, PinnedDefault, ResolveError, CLAUDE_CODE_HARNESS,
 };
 use std::path::Path;
-
-const CLAUDE_CODE_SLUG: &str = "claude-code";
 
 const NOT_AVAILABLE: &str =
     "this harness, model and configuration cannot be started in the project";
@@ -98,14 +96,21 @@ impl InteractiveLaunch {
     }
 }
 
+struct Project<'a> {
+    data_dir: &'a Path,
+    name: &'a str,
+    layers: Layers,
+    settings: ProjectSettings,
+    experimental: bool,
+}
+
 /// Every pair the project can start.
 pub fn available_pairs(project: &str) -> Result<Pairs, SelectionError> {
     available_pairs_in(crate::consts::data_dir(), project)
 }
 
 fn available_pairs_in(data_dir: &Path, project: &str) -> Result<Pairs, SelectionError> {
-    let settings = restricted_settings_in(data_dir, project)?;
-    Ok(pairs_for(&settings, experimental_enabled_in(data_dir)?))
+    Ok(Project::read(data_dir, project)?.pairs())
 }
 
 /// The default pair of the project that can be started.
@@ -114,10 +119,8 @@ pub fn default_pair(project: &str) -> Result<Option<DefaultPair>, SelectionError
 }
 
 fn default_pair_in(data_dir: &Path, project: &str) -> Result<Option<DefaultPair>, SelectionError> {
-    let pairs = available_pairs_in(data_dir, project)?;
-    let settings = restricted_settings_in(data_dir, project)?;
-    let stored = settings.llm.as_ref().and_then(LlmSettings::default_pair);
-    Ok(stored.filter(|pair| pairs.contains(pair)).cloned())
+    let project = Project::read(data_dir, project)?;
+    Ok(project.default_pair(&project.pairs()))
 }
 
 /// Stores the default pair of the project.
@@ -133,13 +136,21 @@ fn set_default_pair_in(
     if !available_pairs_in(data_dir, project)?.contains(pair) {
         return Err(SelectionError::NotAvailable);
     }
+    store_default_pair_in(data_dir, project, pair)
+}
+
+fn store_default_pair_in(
+    data_dir: &Path,
+    project: &str,
+    pair: &DefaultPair,
+) -> Result<(), SelectionError> {
     settings::update_in(data_dir, project, |settings| {
         if let Some(section) = settings.llm.as_mut() {
             section.set_default_pair(pair.clone());
         }
     })
-    .map_err(|e| SelectionError::Settings(e.to_string()))?;
-    Ok(())
+    .map(|_| ())
+    .map_err(unreadable)
 }
 
 /// The harnesses the pickers list, each with its models or the reason it cannot start.
@@ -151,12 +162,12 @@ fn harness_choices_in(
     data_dir: &Path,
     project: &str,
 ) -> Result<Vec<HarnessChoice>, SelectionError> {
-    let settings = restricted_settings_in(data_dir, project)?;
-    let pinned = pinned_default_in(data_dir, project)?;
-    let applied = applied_llm_in(data_dir, project)?;
+    let project = Project::read(data_dir, project)?;
+    let pinned = project.pinned_default();
+    let applied = project.applied()?;
     Ok(choices_for(
-        &settings,
-        experimental_enabled_in(data_dir)?,
+        &project.settings,
+        project.experimental,
         |pair| unavailable(pair, pinned.as_ref(), &applied),
     ))
 }
@@ -189,10 +200,11 @@ fn launch_selection_in(
         model: model.map(str::to_string),
         configuration_id: configuration_id.to_string(),
     };
-    if !available_pairs_in(data_dir, project)?.contains(&selection) {
+    let project = Project::read(data_dir, project)?;
+    if !project.pairs().contains(&selection) {
         return Err(SelectionError::NotAvailable);
     }
-    permitted(selection, pinned_default_in(data_dir, project)?.as_ref())
+    permitted(selection, project.pinned_default().as_ref())
 }
 
 /// The session a harness and model request starts.
@@ -210,16 +222,12 @@ fn interactive_launch_in(
     harness: Option<&str>,
     model: Option<&str>,
 ) -> Result<InteractiveLaunch, SelectionError> {
-    let default = default_pair_in(data_dir, project)?;
+    let project = Project::read(data_dir, project)?;
+    let pairs = project.pairs();
+    let default = project.default_pair(&pairs);
     let selection = match (harness, model) {
         (None, None) => default.clone(),
-        _ => Some(requested_selection_in(
-            data_dir,
-            project,
-            default.as_ref(),
-            harness,
-            model,
-        )?),
+        _ => Some(project.requested(&pairs, default.as_ref(), harness, model)?),
     };
     match selection {
         None => Ok(InteractiveLaunch {
@@ -228,8 +236,8 @@ fn interactive_launch_in(
             switch: None,
         }),
         Some(selection) => {
-            let pinned = pinned_default_in(data_dir, project)?;
-            let applied = applied_llm_in(data_dir, project)?;
+            let pinned = project.pinned_default();
+            let applied = project.applied()?;
             launch_of(&selection, default.as_ref(), &applied, pinned.as_ref())
         }
     }
@@ -241,9 +249,9 @@ pub fn default_choice(project: &str) -> Result<Option<Pair>, SelectionError> {
 }
 
 fn default_choice_in(data_dir: &Path, project: &str) -> Result<Option<Pair>, SelectionError> {
-    let pairs = available_pairs_in(data_dir, project)?;
-    let default = default_pair_in(data_dir, project)?;
-    Ok(default.and_then(|pair| {
+    let project = Project::read(data_dir, project)?;
+    let pairs = project.pairs();
+    Ok(project.default_pair(&pairs).and_then(|pair| {
         pairs.matching(&pair).map(|listed| Pair {
             model: pair.model.clone(),
             ..listed.clone()
@@ -267,7 +275,7 @@ fn set_default_selection_in(
     model: &str,
 ) -> Result<DefaultPair, SelectionError> {
     let selection = resolve_selection_in(data_dir, project, harness, model)?;
-    set_default_pair_in(data_dir, project, &selection)?;
+    store_default_pair_in(data_dir, project, &selection)?;
     Ok(selection)
 }
 
@@ -277,29 +285,72 @@ fn resolve_selection_in(
     harness: &str,
     model: &str,
 ) -> Result<DefaultPair, SelectionError> {
-    let pairs = available_pairs_in(data_dir, project)?;
-    let experimental = experimental_enabled_in(data_dir)?;
-    pairs
+    let project = Project::read(data_dir, project)?;
+    project
+        .pairs()
         .resolve(harness, model)
         .map(Pair::to_default)
-        .map_err(|error| refusal_of(error, experimental))
+        .map_err(|error| refusal_of(error, project.experimental))
 }
 
-fn requested_selection_in(
-    data_dir: &Path,
-    project: &str,
-    default: Option<&DefaultPair>,
-    harness: Option<&str>,
-    model: Option<&str>,
-) -> Result<DefaultPair, SelectionError> {
-    let pairs = available_pairs_in(data_dir, project)?;
-    let experimental = experimental_enabled_in(data_dir)?;
-    let harness = harness
-        .or(default.map(|pair| pair.harness.as_str()))
-        .ok_or(SelectionError::NoDefault)?;
-    pairs
-        .requested(harness, model, default)
-        .map_err(|error| refusal_of(error, experimental))
+impl<'a> Project<'a> {
+    fn read(data_dir: &'a Path, name: &'a str) -> Result<Self, SelectionError> {
+        let layers = settings::layers_in(data_dir, name).map_err(unreadable)?;
+        let mut settings = layers.project.settings.clone();
+        crate::llm_policy::restrict_settings(&mut settings, &layers.limits);
+        Ok(Self {
+            data_dir,
+            name,
+            experimental: layers
+                .machine
+                .settings
+                .feature_enabled(Feature::ExperimentalHarnesses),
+            settings,
+            layers,
+        })
+    }
+
+    fn pairs(&self) -> Pairs {
+        pairs_for(&self.settings, self.experimental)
+    }
+
+    fn default_pair(&self, pairs: &Pairs) -> Option<DefaultPair> {
+        self.settings
+            .llm
+            .as_ref()
+            .and_then(LlmSettings::default_pair)
+            .filter(|pair| pairs.contains(pair))
+            .cloned()
+    }
+
+    fn pinned_default(&self) -> Option<PinnedDefault> {
+        self.layers.project.pinned_default()
+    }
+
+    fn applied(&self) -> Result<LlmConfig, SelectionError> {
+        crate::config::resolve_layers(self.data_dir, self.name, &self.layers)
+            .map(|(resolved, _)| resolved.llm)
+            .map_err(|e| SelectionError::Settings(format!("{e:#}")))
+    }
+
+    fn requested(
+        &self,
+        pairs: &Pairs,
+        default: Option<&DefaultPair>,
+        harness: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<DefaultPair, SelectionError> {
+        let harness = harness
+            .or(default.map(|pair| pair.harness.as_str()))
+            .ok_or(SelectionError::NoDefault)?;
+        pairs
+            .requested(harness, model, default)
+            .map_err(|error| refusal_of(error, self.experimental))
+    }
+}
+
+fn unreadable(error: settings::SettingsError) -> SelectionError {
+    SelectionError::Settings(error.to_string())
 }
 
 fn refusal_of(error: ResolveError, experimental: bool) -> SelectionError {
@@ -386,44 +437,6 @@ fn model_flags(model: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn restricted_settings_in(
-    data_dir: &Path,
-    project: &str,
-) -> Result<ProjectSettings, SelectionError> {
-    let mut settings = effective_in(data_dir, project)?.settings;
-    let limits =
-        settings::limits_in(data_dir).map_err(|e| SelectionError::Settings(e.to_string()))?;
-    crate::llm_policy::restrict_settings(&mut settings, &limits);
-    Ok(settings)
-}
-
-fn pinned_default_in(
-    data_dir: &Path,
-    project: &str,
-) -> Result<Option<PinnedDefault>, SelectionError> {
-    Ok(effective_in(data_dir, project)?.pinned_default())
-}
-
-fn effective_in(
-    data_dir: &Path,
-    project: &str,
-) -> Result<settings::Effective<ProjectSettings>, SelectionError> {
-    settings::load_in(data_dir, project).map_err(|e| SelectionError::Settings(e.to_string()))
-}
-
-fn applied_llm_in(data_dir: &Path, project: &str) -> Result<LlmConfig, SelectionError> {
-    crate::config::resolve_project_config_in(data_dir, project)
-        .map(|(resolved, _)| resolved.llm)
-        .map_err(|e| SelectionError::Settings(format!("{e:#}")))
-}
-
-fn experimental_enabled_in(data_dir: &Path) -> Result<bool, SelectionError> {
-    Ok(settings::load_machine_in(data_dir)
-        .map_err(|e| SelectionError::Settings(e.to_string()))?
-        .settings
-        .feature_enabled(Feature::ExperimentalHarnesses))
-}
-
 fn pairs_for(settings: &ProjectSettings, experimental: bool) -> Pairs {
     let descriptions = crate::harness::registered_descriptions();
     let enabled = EnabledHarnesses::of(&descriptions, experimental);
@@ -449,7 +462,7 @@ pub(crate) fn configurations_of(settings: &ProjectSettings) -> Vec<Configuration
 }
 
 fn models_of(harness: &str, configuration: &Configuration) -> Vec<String> {
-    if harness == CLAUDE_CODE_SLUG && configuration.kind.is_anthropic() {
+    if harness == CLAUDE_CODE_HARNESS && configuration.kind.is_anthropic() {
         ANTHROPIC_MODELS.iter().map(|m| m.id.to_string()).collect()
     } else {
         configuration.model.iter().cloned().collect()
@@ -940,7 +953,7 @@ mod tests {
     }
 
     fn applied(dir: &Path) -> LlmConfig {
-        applied_llm_in(dir, "acme").unwrap()
+        Project::read(dir, "acme").unwrap().applied().unwrap()
     }
 
     fn pair(model: Option<&str>, configuration: &str) -> DefaultPair {
@@ -1067,7 +1080,7 @@ mod tests {
     fn the_picker_marks_the_pairs_off_the_pin_as_set_by_the_policy_with_the_refusal_text() {
         let dir = tempfile::tempdir().unwrap();
         migrated_project(dir.path());
-        let stored = restricted_settings_in(dir.path(), "acme").unwrap();
+        let stored = Project::read(dir.path(), "acme").unwrap().settings;
         let llm = applied(dir.path());
         let pinned = pin(None, "anthropic", PINNED_CONFIGURATION);
 
