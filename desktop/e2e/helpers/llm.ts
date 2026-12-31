@@ -40,22 +40,15 @@ async function openProjectSection(section: string, appears: string): Promise<voi
 }
 
 export async function openLlmSettings(): Promise<void> {
-  await openProjectSection('llm', '[data-testid="settings-llm-provider-anthropic"]');
+  await openProjectSection('llm', '[data-testid="llm-add-configuration"]');
 }
 
 export async function leaveLlmSettings(): Promise<void> {
   await (await $('[data-testid="nav-chat"]')).click();
-  await browser.waitUntil(
-    async () => {
-      const discard = await $('[data-testid="unsaved-discard-btn"]');
-      if (await discard.isExisting()) await discard.click().catch(() => undefined);
-      return !(await $('[data-testid="projects-title"]').isExisting());
-    },
-    {
-      timeout: 15_000,
-      timeoutMsg: 'projects-title still shown after nav-chat and discarding unsaved changes',
-    }
-  );
+  await browser.waitUntil(async () => !(await $('[data-testid="projects-title"]').isExisting()), {
+    timeout: 15_000,
+    timeoutMsg: 'projects-title still shown after nav-chat',
+  });
 }
 
 export async function storedProviderModel(providerId: string): Promise<string | null> {
@@ -66,80 +59,158 @@ export async function storedProviderModel(providerId: string): Promise<string | 
   return config?.providers?.find((p) => p.id === providerId)?.model ?? null;
 }
 
-export async function configureOpenRouter(apiKey: string): Promise<void> {
-  const refresh = '[data-testid="settings-llm-extra-refresh-openrouter"]';
+const OPENROUTER_NAME = 'e2e OpenRouter';
+const ANTHROPIC_KEY_NAME = 'e2e Anthropic key';
+const LOCAL_NAME = 'e2e local server';
+
+function configurationRow(kind: string): string {
+  return `[data-kind="${kind}"]`;
+}
+
+export async function openAddConfigurationForm(kind: string): Promise<void> {
+  await clickUntil('[data-testid="llm-add-configuration"]', `[data-testid="llm-add-${kind}"]`, {
+    timeout: 20_000,
+    timeoutMsg: `the add menu never offered ${kind}`,
+  });
+  await (await $(`[data-testid="llm-add-${kind}"]`)).click();
+  await $('[data-testid="llm-configuration-form"]').waitForExist({
+    timeout: 15_000,
+    timeoutMsg: `the ${kind} form never opened`,
+  });
+}
+
+async function openReplaceKeyForm(kind: string): Promise<void> {
+  const row = await $(configurationRow(kind));
+  await (await row.$('[data-testid="llm-action-replace-key"]')).click();
+  await $('[data-testid="llm-configuration-form"]').waitForExist({
+    timeout: 15_000,
+    timeoutMsg: `the replace key form of ${kind} never opened`,
+  });
+}
+
+async function typeInto(testId: string, value: string): Promise<void> {
   await browser.waitUntil(
     async () => {
-      const keyInput = await $('[data-testid="settings-llm-extra-key-openrouter"]');
-      if (!(await keyInput.isExisting())) {
-        const select = await $('[data-testid="settings-llm-extra-select-openrouter"]');
-        if ((await select.getAttribute('aria-checked')) !== 'true') await select.click();
-        return false;
-      }
-      if ((await keyInput.getValue()) !== apiKey) await keyInput.setValue(apiKey);
-      return (await keyInput.getValue()) === apiKey && (await $(refresh).isEnabled());
+      const input = await $(`[data-testid="${testId}"]`);
+      if (!(await input.isExisting())) return false;
+      if ((await input.getValue()) !== value) await input.setValue(value);
+      return (await input.getValue()) === value;
     },
-    { timeout: 20_000, interval: 500, timeoutMsg: 'OpenRouter key never stuck in its input' }
+    { timeout: 20_000, interval: 500, timeoutMsg: `${testId} never held the typed value` }
   );
+}
 
-  await (await $(refresh)).click();
-  const success = await $('[data-testid="settings-llm-extra-test-success-openrouter"]');
-  const orError = await $('[data-testid="settings-llm-extra-discovery-error-openrouter"]');
+async function saveConfigurationForm(): Promise<void> {
+  const save = '[data-testid="llm-config-save"]';
+  await browser.waitUntil(async () => await $(save).isEnabled(), {
+    timeout: 10_000,
+    timeoutMsg: 'the save button of the configuration form never enabled',
+  });
+  await (await $(save)).click();
   await browser.waitUntil(
-    async () => (await success.isExisting()) || (await orError.isExisting()),
-    { timeout: 60_000, timeoutMsg: 'OpenRouter connection test never settled' }
+    async () =>
+      !(await $('[data-testid="llm-configuration-form"]').isExisting()) ||
+      (await $('[data-testid="llm-config-error"]').isExisting()),
+    { timeout: 60_000, timeoutMsg: 'the configuration form never closed after save' }
   );
-  if (await orError.isExisting()) {
-    throw new Error(`OpenRouter connection test failed: ${await orError.getText()}`);
+  if (await $('[data-testid="llm-config-error"]').isExisting()) {
+    throw new Error(
+      `saving the configuration failed: ${await (await $('[data-testid="llm-config-error"]')).getText()}`
+    );
   }
+}
 
-  await saveProvider();
+async function makeDefaultPair(configurationName: string): Promise<void> {
+  await $('[data-testid="llm-default-model"]').waitForExist({
+    timeout: 20_000,
+    timeoutMsg: 'the default pair section never listed a model',
+  });
+  await browser.waitUntil(
+    async () =>
+      await browser.execute((suffix: string) => {
+        const select = document.querySelector(
+          '[data-testid="llm-default-model"]'
+        ) as HTMLSelectElement | null;
+        const option = Array.from(select?.options ?? []).find((o) =>
+          (o.textContent ?? '').trim().endsWith(suffix)
+        );
+        if (!select || !option) return false;
+        select.value = option.value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }, ` · ${configurationName}`),
+    {
+      timeout: 20_000,
+      interval: 500,
+      timeoutMsg: `no model of the configuration ${configurationName} in the default pair list`,
+    }
+  );
+  await $('[data-testid="llm-default-saved"]').waitForExist({
+    timeout: 20_000,
+    timeoutMsg: 'the default pair was never saved',
+  });
+}
+
+export async function configureOpenRouter(apiKey: string): Promise<void> {
+  if (await $(configurationRow('open_router')).isExisting()) {
+    await openReplaceKeyForm('open_router');
+  } else {
+    await openAddConfigurationForm('open_router');
+    await typeInto('llm-config-name', OPENROUTER_NAME);
+  }
+  await typeInto('llm-config-api-key', apiKey);
+  await (await $('[data-testid="llm-config-test"]')).click();
+  const success = await $('[data-testid="llm-config-test-ok"]');
+  const failure = await $('[data-testid="llm-config-test-error"]');
+  await browser.waitUntil(
+    async () => (await success.isExisting()) || (await failure.isExisting()),
+    {
+      timeout: 60_000,
+      timeoutMsg: 'OpenRouter connection test never settled',
+    }
+  );
+  if (await failure.isExisting()) {
+    throw new Error(`OpenRouter connection test failed: ${await failure.getText()}`);
+  }
+  await saveConfigurationForm();
+  await makeDefaultPair(OPENROUTER_NAME);
 }
 
 export async function configureAnthropicApiKey(apiKey: string): Promise<void> {
-  await openAnthropicApiKeyPanel();
-
-  const save = '[data-testid="settings-api-key-save"]';
-  await browser.waitUntil(
-    async () => {
-      const input = await $('[data-testid="settings-api-key"]');
-      if (!(await input.isExisting())) return false;
-      if ((await input.getValue()) !== apiKey) await input.setValue(apiKey);
-      return (await input.getValue()) === apiKey && (await $(save).isEnabled());
-    },
-    { timeout: 20_000, interval: 500, timeoutMsg: 'the Anthropic key never stuck in its input' }
-  );
-  await (await $(save)).click();
-  await browser.waitUntil(async () => (await storedAnthropic()).kind === 'anthropic_api_key', {
+  await openLlmSettings();
+  if (await $(configurationRow('anthropic_api_key')).isExisting()) {
+    await openReplaceKeyForm('anthropic_api_key');
+  } else {
+    await openAddConfigurationForm('anthropic_api_key');
+    await typeInto('llm-config-name', ANTHROPIC_KEY_NAME);
+  }
+  await typeInto('llm-config-api-key', apiKey);
+  await saveConfigurationForm();
+  await makeDefaultPair(ANTHROPIC_KEY_NAME);
+  await browser.waitUntil(async () => (await activeKind()) === 'anthropic_api_key', {
     timeout: 30_000,
     interval: 500,
-    timeoutMsg: 'the anthropic entry never got the anthropic_api_key kind after saving the key',
-  });
-  await browser.waitUntil(apiKeyConnected, {
-    timeout: 30_000,
-    interval: 500,
-    timeoutMsg: 'auth-status-value never showed connected via api key after saving the key',
+    timeoutMsg: 'the default pair never moved to the Anthropic API key configuration',
   });
   await restartAfterKeyChange(true);
-  await browser.waitUntil(apiKeyConnected, {
-    timeout: 60_000,
-    interval: 500,
-    timeoutMsg: 'auth-status-value never showed connected via api key after the backend restart',
-  });
 }
 
 export async function removeAnthropicApiKey(): Promise<void> {
   let removed = false;
   try {
-    await openAnthropicApiKeyPanel();
-    const remove = '[data-testid="settings-api-key-remove"]';
-    if (await $(remove).isEnabled()) {
-      await (await $(remove)).click();
-      await browser.waitUntil(async () => !(await $(remove).isEnabled()), {
-        timeout: 15_000,
-        interval: 500,
-        timeoutMsg: 'the saved api key is still present after remove',
-      });
+    await openLlmSettings();
+    const row = await $(configurationRow('anthropic_api_key'));
+    if (await row.isExisting()) {
+      await (await row.$('[data-testid="llm-action-remove"]')).click();
+      await (await row.$('[data-testid="llm-action-remove-confirm"]')).click();
+      await browser.waitUntil(
+        async () => !(await $(configurationRow('anthropic_api_key')).isExisting()),
+        {
+          timeout: 15_000,
+          interval: 500,
+          timeoutMsg: 'the Anthropic API key configuration is still listed after remove',
+        }
+      );
       removed = true;
     }
   } finally {
@@ -147,50 +218,29 @@ export async function removeAnthropicApiKey(): Promise<void> {
   }
 }
 
-async function storedAnthropic(): Promise<{ kind: string | null; active: boolean }> {
-  const config = await invokeOr<{
-    providers?: { id: string; kind: string }[];
-    active?: { provider_id: string } | null;
-  } | null>(null, 'get_llm_config');
-  return {
-    kind: config?.providers?.find((p) => p.id === 'anthropic')?.kind ?? null,
-    active: config?.active?.provider_id === 'anthropic',
-  };
+export async function anthropicAuthMethod(): Promise<'oauth' | 'api key'> {
+  return (await activeKind()) === 'anthropic_api_key' ? 'api key' : 'oauth';
+}
+
+async function activeKind(): Promise<string | null> {
+  const project = await defaultProjectSlug();
+  const pair = await invokeOr<{ configuration_id: string } | null>(null, 'get_default_llm_pair', {
+    project,
+  });
+  const list = await invokeOr<{ configurations: { id: string; kind: string }[] } | null>(
+    null,
+    'list_llm_configurations',
+    { project }
+  );
+  return list?.configurations.find((c) => c.id === pair?.configuration_id)?.kind ?? null;
 }
 
 async function restartAfterKeyChange(keyChanged: boolean): Promise<void> {
-  if (keyChanged && (await storedAnthropic()).active) {
+  if (keyChanged && (await activeKind()) !== null) {
     await applyPendingChangesAndWait();
   } else {
     await requestBackendRestart();
   }
-}
-
-async function openAnthropicApiKeyPanel(): Promise<void> {
-  await openLlmSettings();
-  await $('[data-testid="settings-llm-provider-anthropic"]').waitForExist({ timeout: 15_000 });
-  await clickUntil(
-    '[data-testid="settings-llm-provider-anthropic"]',
-    '[data-testid="settings-auth-method-api-key"]',
-    { timeout: 20_000, timeoutMsg: 'the Anthropic auth method switch never appeared' }
-  );
-  await clickUntil(
-    '[data-testid="settings-auth-method-api-key"]',
-    '[data-testid="settings-api-key"]',
-    { timeout: 20_000, timeoutMsg: 'the Anthropic api key input never appeared' }
-  );
-}
-
-async function authPillText(): Promise<string> {
-  const pill = await $('[data-testid="auth-status-value"]');
-  if (!(await pill.isExisting())) return '';
-  return (await pill.getText()).trim();
-}
-
-async function apiKeyConnected(): Promise<boolean> {
-  if (!(await authPillText()).includes('connected')) return false;
-  const method = await $('[data-testid="auth-status-method"]');
-  return (await method.isExisting()) && (await method.getText()).trim() === 'api key';
 }
 
 async function clickUntil(
@@ -208,47 +258,35 @@ async function clickUntil(
   );
 }
 
-const LOCAL_TEST_SUCCESS = '[data-testid="settings-llm-test-success"]';
-const LOCAL_TEST_FAILURES = [
-  '[data-testid="settings-llm-discovery-error"]',
-  '[data-testid="settings-llm-messages-endpoint-warning"]',
-];
-
 export async function waitForLocalConnectionTestOutcome(timeout = 60_000): Promise<string | null> {
+  const success = '[data-testid="llm-config-test-ok"]';
+  const failure = '[data-testid="llm-config-test-error"]';
   await browser.waitUntil(
-    async () => {
-      for (const outcome of [LOCAL_TEST_SUCCESS, ...LOCAL_TEST_FAILURES]) {
-        if (await $(outcome).isExisting()) return true;
-      }
-      return false;
-    },
+    async () => (await $(success).isExisting()) || (await $(failure).isExisting()),
     { timeout, timeoutMsg: 'local connection test never settled' }
   );
-  for (const failure of LOCAL_TEST_FAILURES) {
-    const el = await $(failure);
-    if (await el.isExisting()) return await el.getText();
-  }
-  return null;
+  const error = await $(failure);
+  return (await error.isExisting()) ? await error.getText() : null;
 }
 
 export async function configureLocalProvider(baseUrl: string, apiKey: string): Promise<void> {
-  const selectBtn = await $('[data-testid="settings-llm-provider-local"]');
-  await selectBtn.waitForExist({ timeout: 10_000 });
-  await selectBtn.click();
-
-  const baseUrlInput = await $('[data-testid="settings-llm-base-url"]');
-  await baseUrlInput.waitForExist({ timeout: 5_000 });
-  await baseUrlInput.setValue(baseUrl);
-
-  const keyInput = await $('[data-testid="settings-llm-api-key"]');
-  await keyInput.waitForExist({ timeout: 5_000 });
-  await keyInput.setValue(apiKey);
-
-  await (await $('[data-testid="settings-llm-refresh"]')).click();
+  await openAddConfigurationForm('local');
+  await typeInto('llm-config-name', LOCAL_NAME);
+  await typeInto('llm-config-base-url', baseUrl);
+  if (apiKey) await typeInto('llm-config-api-key', apiKey);
+  await (await $('[data-testid="llm-config-test"]')).click();
   const failure = await waitForLocalConnectionTestOutcome();
   if (failure) throw new Error(`local connection test failed: ${failure}`);
+  await saveConfigurationForm();
+  await makeDefaultPair(LOCAL_NAME);
+}
 
-  await saveProvider();
+export async function composerModelLabel(): Promise<string> {
+  const badge = await $('[data-testid="composer-model-badge"]');
+  const text = await badge.getText();
+  const configuration = await badge.$('[data-testid="composer-model-configuration"]');
+  const suffix = (await configuration.isExisting()) ? await configuration.getText() : '';
+  return (suffix ? text.replace(suffix, '') : text).trim();
 }
 
 export async function pickComposerModel(catalogId: string): Promise<void> {
@@ -278,21 +316,10 @@ export async function useCheapOpenRouterModel(): Promise<void> {
   const model = requireOpenrouterModel();
   await pickComposerModel(model);
   await waitForChatApply();
-  await browser.waitUntil(
-    async () =>
-      (await (await $('[data-testid="composer-model-badge"]')).getText()).trim() === model,
-    { timeout: 30_000, timeoutMsg: `composer-model-badge never settled on ${model}` }
-  );
-}
-
-export async function saveProvider(): Promise<void> {
-  const saveBtn = '[data-testid="settings-llm-save"]';
-  await browser.waitUntil(async () => await $(saveBtn).isEnabled(), {
-    timeout: 10_000,
-    timeoutMsg: 'Save button did not become enabled',
+  await browser.waitUntil(async () => (await composerModelLabel()) === model, {
+    timeout: 30_000,
+    timeoutMsg: `composer-model-badge never settled on ${model}`,
   });
-  await (await $(saveBtn)).click();
-  await (await $('[data-testid="settings-llm-saved"]')).waitForExist({ timeout: 15_000 });
 }
 
 export async function openChat(timeoutMs = 180_000): Promise<void> {

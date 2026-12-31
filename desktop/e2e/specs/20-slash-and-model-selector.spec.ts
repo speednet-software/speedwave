@@ -24,6 +24,7 @@ import {
   openChat,
   configureLocalProvider,
   configureOpenRouter,
+  composerModelLabel,
   configureAnthropicApiKey,
   removeAnthropicApiKey,
   requireAnthropicKey,
@@ -227,7 +228,7 @@ async function waitForCatalogBadge(
   try {
     await browser.waitUntil(
       async () => {
-        label = (await (await $('[data-testid="composer-model-badge"]')).getText()).trim();
+        label = await composerModelLabel();
         entry = catalogEntryForBadgeLabel(catalog, label);
         return entry !== null;
       },
@@ -244,11 +245,10 @@ async function waitForCatalogBadge(
 }
 
 async function waitForBadgeFamily(entry: AnthropicCatalogEntry): Promise<void> {
-  await browser.waitUntil(
-    async () =>
-      (await (await $('[data-testid="composer-model-badge"]')).getText()).trim() === entry.family,
-    { timeout: 30_000, timeoutMsg: `composer-model-badge never settled on ${entry.family}` }
-  );
+  await browser.waitUntil(async () => (await composerModelLabel()) === entry.family, {
+    timeout: 30_000,
+    timeoutMsg: `composer-model-badge never settled on ${entry.family}`,
+  });
 }
 
 describe('Slash Popover + Model/Effort Selector', function () {
@@ -301,7 +301,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
       { timeout: 30_000, timeoutMsg: 'model selector never listed more than one option' }
     );
     const options = await $$('[data-testid^="model-selector-option-"]').getElements();
-    const currentBadge = await (await $('[data-testid="composer-model-badge"]')).getText();
+    const currentBadge = await composerModelLabel();
     let targetId: string | null = null;
     for (const opt of options) {
       const testid = await opt.getAttribute('data-testid');
@@ -326,15 +326,10 @@ describe('Slash Popover + Model/Effort Selector', function () {
     await pickComposerModel(requireOpenrouterModel());
     await sendMessageAndWait('Say goodbye in one word.');
     expect(await assistantMessageCount()).toBeGreaterThan(beforeCount);
-    await browser.waitUntil(
-      async () =>
-        (await (await $('[data-testid="composer-model-badge"]')).getText()).trim() ===
-        requireOpenrouterModel(),
-      {
-        timeout: 30_000,
-        timeoutMsg: 'composer-model-badge never settled on the cheap model after the reply',
-      }
-    );
+    await browser.waitUntil(async () => (await composerModelLabel()) === requireOpenrouterModel(), {
+      timeout: 30_000,
+      timeoutMsg: 'composer-model-badge never settled on the cheap model after the reply',
+    });
 
     await startNewConversation();
     await resumeNewestConversation();
@@ -352,7 +347,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
     await openChat();
 
     await pickComposerModel(local.model);
-    const badgeText = await (await $('[data-testid="composer-model-badge"]')).getText();
+    const badgeText = await composerModelLabel();
     expect(badgeText.trim()).toBe(local.model);
 
     await openLlmSettings();
@@ -375,7 +370,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
     await openChat();
     await startNewConversation();
 
-    const badgeText = await (await $('[data-testid="composer-model-badge"]')).getText();
+    const badgeText = await composerModelLabel();
     expect(badgeText.trim().length).toBeGreaterThan(0);
     await useCheapOpenRouterModel();
   });
@@ -651,9 +646,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
     it('(e) the effort slider matches the active model', async function () {
       this.timeout(120_000);
       const catalog = await anthropicCatalog();
-      const currentBadge = (
-        await (await $('[data-testid="composer-model-badge"]')).getText()
-      ).trim();
+      const currentBadge = (await composerModelLabel()).trim();
       const currentEntry = catalogEntryForBadgeLabel(catalog, currentBadge);
       if (!currentEntry || currentEntry.effort_levels.length === 0) {
         throw new Error(`active model "${currentBadge}" unexpectedly has no effort levels`);

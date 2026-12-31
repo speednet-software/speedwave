@@ -1,5 +1,6 @@
 import {
   leaveLlmSettings,
+  openAddConfigurationForm,
   openLlmSettings,
   requireLocalLlm,
   waitForLocalConnectionTestOutcome,
@@ -8,11 +9,15 @@ import { localLlmUnreachable } from '../helpers/preflight';
 
 const OFFLINE_BASE_URL = 'http://127.0.0.1:9';
 
+async function fill(testId: string, value: string): Promise<void> {
+  await (await $(`[data-testid='${testId}']`)).setValue(value);
+}
+
 describe('Provider Error Paths', function () {
   beforeEach(async function () {
     this.timeout(30_000);
     await openLlmSettings();
-    await (await $("[data-testid='settings-llm-provider-local']")).click();
+    await openAddConfigurationForm('local');
   });
 
   afterEach(async function () {
@@ -24,52 +29,49 @@ describe('Provider Error Paths', function () {
     this.timeout(60_000);
     if (localLlmUnreachable()) this.skip();
     const local = requireLocalLlm();
-    await (await $("[data-testid='settings-llm-base-url']")).setValue(local.baseUrl);
-    await (await $("[data-testid='settings-llm-api-key']")).setValue('sk-definitely-invalid-key');
-    await (await $("[data-testid='settings-llm-refresh']")).click();
+    await fill('llm-config-base-url', local.baseUrl);
+    await fill('llm-config-api-key', 'sk-definitely-invalid-key');
+    await (await $("[data-testid='llm-config-test']")).click();
 
-    await $("[data-testid='settings-llm-discovery-error']").waitForExist({ timeout: 30_000 });
-    expect(await $("[data-testid='settings-llm-save']").isEnabled()).toBe(true);
+    await $("[data-testid='llm-config-test-error']").waitForExist({ timeout: 30_000 });
+    expect(await $("[data-testid='llm-config-save']").isEnabled()).toBe(true);
   });
 
   it('surfaces a discovery error for an offline server', async function () {
     this.timeout(60_000);
-    await (await $("[data-testid='settings-llm-base-url']")).setValue(OFFLINE_BASE_URL);
-    await (await $("[data-testid='settings-llm-refresh']")).click();
+    await fill('llm-config-base-url', OFFLINE_BASE_URL);
+    await (await $("[data-testid='llm-config-test']")).click();
 
-    await $("[data-testid='settings-llm-discovery-error']").waitForExist({ timeout: 40_000 });
+    await $("[data-testid='llm-config-test-error']").waitForExist({ timeout: 40_000 });
   });
 
-  it('does not persist the local provider after a failed connection test (SPEED-555)', async function () {
+  it('does not persist the local configuration after a failed connection test', async function () {
     this.timeout(60_000);
-    await (await $("[data-testid='settings-llm-base-url']")).setValue(OFFLINE_BASE_URL);
-    await (await $("[data-testid='settings-llm-refresh']")).click();
-    await $("[data-testid='settings-llm-discovery-error']").waitForExist({ timeout: 40_000 });
+    await fill('llm-config-base-url', OFFLINE_BASE_URL);
+    await (await $("[data-testid='llm-config-test']")).click();
+    await $("[data-testid='llm-config-test-error']").waitForExist({ timeout: 40_000 });
 
-    const saveBtn = await $("[data-testid='settings-llm-save']");
-    await saveBtn.click();
+    await (await $("[data-testid='llm-config-save']")).click();
     expect(await waitForLocalConnectionTestOutcome(40_000)).not.toBeNull();
-    expect(await $("[data-testid='settings-llm-saved']").isExisting()).toBe(false);
+    await $("[data-testid='llm-config-error']").waitForExist({ timeout: 40_000 });
 
     await leaveLlmSettings();
     await openLlmSettings();
-    expect(
-      await $("[data-testid='settings-llm-provider-local']").getAttribute('aria-checked')
-    ).toBe('false');
+    expect(await $('[data-kind="local"]').isExisting()).toBe(false);
   });
 
-  it('a routable base_url alone makes the local card saveable (no model control)', async function () {
+  it('a routable base_url alone makes the local form saveable', async function () {
     this.timeout(60_000);
     if (localLlmUnreachable()) this.skip();
     const local = requireLocalLlm();
-    await (await $("[data-testid='settings-llm-base-url']")).setValue(local.baseUrl);
-    await (await $("[data-testid='settings-llm-api-key']")).setValue(local.apiKey);
-    await (await $("[data-testid='settings-llm-refresh']")).click();
+    await fill('llm-config-base-url', local.baseUrl);
+    await fill('llm-config-api-key', local.apiKey);
+    await (await $("[data-testid='llm-config-test']")).click();
 
     expect(await waitForLocalConnectionTestOutcome(40_000)).toBeNull();
-    await browser.waitUntil(async () => await $("[data-testid='settings-llm-save']").isEnabled(), {
+    await browser.waitUntil(async () => await $("[data-testid='llm-config-save']").isEnabled(), {
       timeout: 15_000,
-      timeoutMsg: 'Save never enabled for a routable local card',
+      timeoutMsg: 'Save never enabled for a routable local server',
     });
   });
 });

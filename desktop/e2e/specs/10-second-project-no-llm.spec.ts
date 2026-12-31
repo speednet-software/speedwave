@@ -99,6 +99,6 @@ describe('No-LLM Chat Gating (second project)', function () {
       },
       { timeout: 15_000, interval: 500 }
     );
-    await $('[data-testid="settings-llm-provider-anthropic"]').waitForExist({ timeout: 30_000 });
+    await $('[data-testid="llm-add-configuration"]').waitForExist({ timeout: 30_000 });
   });
 });

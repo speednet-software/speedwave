@@ -45,13 +45,17 @@ describe('Anthropic OAuth Login (no-provider first start)', function () {
     await ensureProjectRunning(NO_LLM_PROJECT);
   });
 
-  it('renders the OAuth terminal card before any provider is saved', async function () {
+  it('renders the OAuth terminal for a subscription that is not signed in', async function () {
     this.timeout(60_000);
     await openLlmSettings();
 
-    const anthropicCard = await $('[data-testid="settings-llm-provider-anthropic"]');
-    await anthropicCard.waitForExist({ timeout: 15_000 });
-    await anthropicCard.click();
+    if (!(await $('[data-kind="anthropic_oauth"]').isExisting())) {
+      await (await $('[data-testid="llm-add-configuration"]')).click();
+      await (await $('[data-testid="llm-add-anthropic_oauth"]')).click();
+    } else {
+      const row = await $('[data-kind="anthropic_oauth"]');
+      await (await row.$('[data-testid="llm-action-sign-in"]')).click();
+    }
 
     await $('[data-testid="auth-open-terminal"]').waitForExist({ timeout: 15_000 });
     const command = await $('[data-testid="auth-command"]');

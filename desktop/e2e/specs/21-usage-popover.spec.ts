@@ -3,6 +3,7 @@ import {
   openChat,
   sendMessageAndWait,
   startNewConversation,
+  anthropicAuthMethod,
   configureAnthropicApiKey,
   removeAnthropicApiKey,
   requireAnthropicKey,
@@ -227,7 +228,7 @@ describe('Usage Ring + Popover', function () {
         await makeDefaultProject(ANTHROPIC_PROJECT);
       }
       await configureAnthropicApiKey(requireAnthropicKey());
-      method = (await (await $('[data-testid="auth-status-method"]')).getText()).trim();
+      method = await anthropicAuthMethod();
       await openChat();
       await startNewConversation();
     });
