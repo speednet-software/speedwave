@@ -244,23 +244,35 @@ fn swap_opaque(value: &mut serde_json::Value, keys: &[&str], swap: &mut impl FnM
     }
 }
 
+struct DecodedLeaf {
+    original: String,
+    value: serde_json::Value,
+}
+
 fn decode_json_leaves(
     codec: &dyn Codec,
     value: &mut serde_json::Value,
-) -> VecDeque<Option<String>> {
+) -> VecDeque<Option<DecodedLeaf>> {
     let mut encoded = VecDeque::new();
     visit_json_leaves(codec, value, &mut |leaf| {
-        let decoded = leaf
-            .as_str()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
-        let original = decoded
-            .map(|decoded| std::mem::replace(leaf, decoded))
-            .and_then(|original| match original {
-                serde_json::Value::String(text) => Some(text),
-                _ => None,
-            });
-        let is_decoded = original.is_some();
-        encoded.push_back(original);
+        let decoded = leaf.as_str().and_then(|text| {
+            serde_json::from_str::<serde_json::Value>(text)
+                .ok()
+                .map(|decoded| (text.to_string(), decoded))
+        });
+        let is_decoded = decoded.is_some();
+        encoded.push_back(decoded.map(|(original, decoded)| {
+            *leaf = serde_json::Value::Array(
+                scan_texts(&decoded)
+                    .into_iter()
+                    .map(serde_json::Value::String)
+                    .collect(),
+            );
+            DecodedLeaf {
+                original,
+                value: decoded,
+            }
+        }));
         is_decoded
     });
     encoded
@@ -269,22 +281,83 @@ fn decode_json_leaves(
 fn encode_json_leaves(
     codec: &dyn Codec,
     value: &mut serde_json::Value,
-    mut encoded: VecDeque<Option<String>>,
+    mut encoded: VecDeque<Option<DecodedLeaf>>,
 ) {
     visit_json_leaves(codec, value, &mut |leaf| {
-        let Some(original) = encoded.pop_front().flatten() else {
+        let Some(decoded) = encoded.pop_front().flatten() else {
             return false;
         };
-        let unchanged = serde_json::from_str::<serde_json::Value>(&original)
-            .is_ok_and(|before| before == *leaf);
-        let text = if unchanged {
-            original
+        let mut scanned: VecDeque<String> = leaf
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| item.as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let rebuilt = rebuild_scanned(&decoded.value, &mut scanned);
+        let text = if rebuilt == decoded.value {
+            decoded.original
         } else {
-            leaf.to_string()
+            rebuilt.to_string()
         };
         *leaf = serde_json::Value::String(text);
         true
     });
+}
+
+fn scan_texts(value: &serde_json::Value) -> Vec<String> {
+    let mut texts = Vec::new();
+    push_scan_texts(value, &mut texts);
+    texts
+}
+
+fn push_scan_texts(value: &serde_json::Value, texts: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(text) => texts.push(text.clone()),
+        serde_json::Value::Number(number) => texts.push(number.to_string()),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                push_scan_texts(item, texts);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (name, child) in map {
+                texts.push(name.clone());
+                push_scan_texts(child, texts);
+            }
+        }
+        serde_json::Value::Bool(_) | serde_json::Value::Null => {}
+    }
+}
+
+fn rebuild_scanned(value: &serde_json::Value, scanned: &mut VecDeque<String>) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(_) => {
+            serde_json::Value::String(scanned.pop_front().unwrap_or_default())
+        }
+        serde_json::Value::Number(number) => match scanned.pop_front() {
+            Some(text) if text == number.to_string() => value.clone(),
+            Some(text) => serde_json::Value::String(text),
+            None => value.clone(),
+        },
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items
+                .iter()
+                .map(|item| rebuild_scanned(item, scanned))
+                .collect(),
+        ),
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(name, child)| {
+                    let name = scanned.pop_front().unwrap_or_else(|| name.clone());
+                    (name, rebuild_scanned(child, scanned))
+                })
+                .collect(),
+        ),
+        serde_json::Value::Bool(_) | serde_json::Value::Null => value.clone(),
+    }
 }
 
 fn visit_json_leaves(
@@ -468,6 +541,10 @@ impl ResponseRewriteBuffer {
     pub fn push_chunk(&mut self, chunk: &[u8]) -> usize {
         self.buffer.extend_from_slice(chunk);
         self.buffer.len()
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.buffer
     }
 
     /// Transforms and returns the whole accumulated body (fail-closed on a bad token).
@@ -1257,7 +1334,7 @@ mod tests {
             "metadata": {"user_id": "ignored"}
         });
         let leaves = collect_scan_leaves(Format::Messages.codec(), &body);
-        assert_eq!(leaves, ["", "", "first", "second", "", "third", "", "", ""]);
+        assert_eq!(leaves, ["", "", "first", "", "second", "", "", "", "third"]);
         assert_eq!(
             leaves.len(),
             collect_string_leaves(&body["system"]).len()
@@ -1302,7 +1379,7 @@ mod tests {
             }]
         });
         let leaves = collect_scan_leaves(Format::Messages.codec(), &body);
-        assert_eq!(leaves, ["", "", "", "", "Jan Kowalski", ""]);
+        assert_eq!(leaves, ["", "", "", "", "", "Jan Kowalski"]);
     }
 
     #[test]
@@ -1316,12 +1393,12 @@ mod tests {
             ]
         });
         let leaves = collect_scan_leaves(Format::Messages.codec(), &body);
-        assert_eq!(leaves, ["", "nothing here", "mieszka w Gdańsku", ""]);
+        assert_eq!(leaves, ["", "nothing here", "", "mieszka w Gdańsku"]);
         let external = vec![
             vec![],
             vec![external(0, 7, "SURNAME")],
-            vec![external(10, 18, "CITY")],
             vec![],
+            vec![external(10, 18, "CITY")],
         ];
         let report = scan_request_with_external(
             Format::Messages.codec(),
@@ -1604,6 +1681,58 @@ mod tests {
     }
 
     #[test]
+    fn responses_replayed_arguments_mask_pii_that_is_a_json_number() {
+        let (policy, key) = test_policy_and_key();
+        let mut body = replayed_call("{\"contact\": 48501234567, \"retries\": 3}");
+
+        let report =
+            scan_request_with_external(Format::Responses.codec(), &policy, &key, &mut body, None)
+                .unwrap();
+
+        let sent = sent_arguments(&body);
+        assert!(sent["contact"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("[PHONE_PL:TOKEN_")));
+        assert_eq!(sent["retries"], 3);
+        assert_eq!(report.detections.iter().map(|d| d.count).sum::<u32>(), 1);
+    }
+
+    #[test]
+    fn responses_replayed_arguments_mask_pii_that_is_an_object_key() {
+        let (policy, key) = test_policy_and_key();
+        let mut body =
+            replayed_call(&json!({"eve.4444444444@example.com": {"seen": true}}).to_string());
+
+        scan_request_with_external(Format::Responses.codec(), &policy, &key, &mut body, None)
+            .unwrap();
+
+        let sent = body["input"][0]["arguments"].as_str().unwrap();
+        assert!(!sent.contains("eve.4444444444@example.com"), "{sent}");
+        let sent = sent_arguments(&body);
+        let (name, value) = sent.as_object().unwrap().iter().next().unwrap();
+        assert!(name.starts_with("[EMAIL:TOKEN_"), "{name}");
+        assert_eq!(value["seen"], true);
+    }
+
+    #[test]
+    fn responses_rewritten_arguments_keep_key_order_and_big_integers() {
+        let (policy, key) = test_policy_and_key();
+        let mut body = replayed_call(
+            "{\"z\": 12345678901234567890123, \"to\": \"eve.4444444444@example.com\", \"a\": 1.50}",
+        );
+
+        scan_request_with_external(Format::Responses.codec(), &policy, &key, &mut body, None)
+            .unwrap();
+
+        let sent = body["input"][0]["arguments"].as_str().unwrap();
+        assert!(
+            sent.starts_with("{\"z\":12345678901234567890123,\"to\":\"[EMAIL:TOKEN_"),
+            "{sent}"
+        );
+        assert!(sent.ends_with("\"a\":1.50}"), "{sent}");
+    }
+
+    #[test]
     fn responses_arguments_that_are_not_json_are_scanned_as_plain_text() {
         let (policy, key) = test_policy_and_key();
         let mut body = replayed_call("{\"to\":\"eve.4444444444@example.com");
@@ -1620,8 +1749,14 @@ mod tests {
         let (policy, key) = test_policy_and_key();
         let mut body = replayed_call(&json!({"name": "Jan \"Kowalski\""}).to_string());
         let leaves = collect_scan_leaves(Format::Responses.codec(), &body);
-        assert_eq!(leaves, ["Jan \"Kowalski\"", "", "", ""]);
-        let spans = vec![vec![external(4, 14, "SURNAME")], vec![], vec![], vec![]];
+        assert_eq!(leaves, ["", "", "", "name", "Jan \"Kowalski\""]);
+        let spans = vec![
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![external(4, 14, "SURNAME")],
+        ];
 
         scan_request_with_external(
             Format::Responses.codec(),
@@ -1673,7 +1808,7 @@ mod tests {
 
         let leaves = collect_scan_leaves(Format::Responses.codec(), &body);
 
-        assert_eq!(leaves, ["", "Jan Kowalski", "", "", "", "", "", "", "", ""]);
+        assert_eq!(leaves, ["", "", "", "", "Jan Kowalski", "", "", "", "", ""]);
     }
 
     #[test]
