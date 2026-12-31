@@ -32,7 +32,7 @@ pub(super) fn set(project: &str, harness: &str, model: &str) -> anyhow::Result<(
         selection.model.as_deref().unwrap_or(MODEL_UNSET),
         selection.configuration_id
     );
-    out!("A running project uses it after: speedwave apply --project {project}");
+    out!("New sessions start on it. If the configuration is new or uses an Anthropic API key, run first: speedwave apply --project {project}");
     Ok(())
 }
 

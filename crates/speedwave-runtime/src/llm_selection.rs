@@ -309,16 +309,9 @@ impl<'a> Project<'a> {
         };
         let resolved = self.resolved()?;
         let (plugin, switch) = match &conversation {
-            Some(conversation) => startable(conversation, &resolved.llm)?,
+            Some(conversation) => self.served_now(conversation, &resolved.llm)?,
             None => (crate::harness::claude_code(), None),
         };
-        let switch = switch.or_else(|| {
-            crate::compose::switch_from_stale_container(
-                &resolved.llm,
-                conversation.as_ref()?,
-                self.rendered_model().as_deref(),
-            )
-        });
         Ok(TabStart {
             plugin,
             conversation,
@@ -351,8 +344,29 @@ impl<'a> Project<'a> {
                 flags: Vec::new(),
                 switch: None,
             }),
-            Some(selection) => launch_of(&selection.into(), &self.resolved()?.llm),
+            Some(selection) => {
+                let conversation = selection.into();
+                let applied = self.resolved()?.llm;
+                let (plugin, switch) = self.served_now(&conversation, &applied)?;
+                Ok(launch_of(&conversation, &applied, plugin, switch))
+            }
         }
+    }
+
+    fn served_now(
+        &self,
+        conversation: &ConversationPair,
+        applied: &LlmConfig,
+    ) -> Result<(&'static HarnessPlugin, Option<SessionSwitch>), SelectionError> {
+        let (plugin, switch) = startable(conversation, applied)?;
+        let switch = switch.or_else(|| {
+            crate::compose::switch_from_stale_container(
+                applied,
+                conversation,
+                self.rendered_model().as_deref(),
+            )
+        });
+        Ok((plugin, switch))
     }
 
     fn pairs(&self) -> Pairs {
@@ -474,19 +488,20 @@ fn unavailable(refusal: SelectionError) -> ModelUnavailable {
 fn launch_of(
     conversation: &ConversationPair,
     applied: &LlmConfig,
-) -> Result<InteractiveLaunch, SelectionError> {
-    let (plugin, switch) = startable(conversation, applied)?;
+    plugin: &'static HarnessPlugin,
+    switch: Option<SessionSwitch>,
+) -> InteractiveLaunch {
     let kind = switch
         .as_ref()
         .map(|switch| &switch.entry)
         .or(applied.active_provider())
         .map(|entry| Kind::from(entry.kind));
     let model = kind.and_then(|kind| conversation.pair.model_to_pass(kind));
-    Ok(InteractiveLaunch {
+    InteractiveLaunch {
         plugin,
         flags: model_flags(model),
         switch,
-    })
+    }
 }
 
 fn startable(
@@ -1106,6 +1121,33 @@ mod tests {
         assert_eq!(
             argv[2..],
             ["/usr/local/bin/claude", "--project-only", "--resume-flag"]
+        );
+    }
+
+    #[test]
+    fn a_terminal_session_follows_a_default_the_running_container_was_not_rendered_for() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        let rendered = crate::compose::compose_output_path_in(dir.path(), "acme").unwrap();
+        std::fs::create_dir_all(rendered.parent().unwrap()).unwrap();
+        std::fs::write(
+            &rendered,
+            "services:\n  claude:\n    environment:\n      - ANTHROPIC_CUSTOM_MODEL_OPTION=openrouter/vendor/x\n",
+        )
+        .unwrap();
+
+        let on_the_subscription = exec_argv(&started(dir.path(), None, None), &[]);
+        set_default_selection_in(dir.path(), "acme", "claude-code", "vendor/x").unwrap();
+        let on_the_rendered_model = exec_argv(&started(dir.path(), None, None), &[]);
+
+        let cleared = ["-u".to_string(), "ANTHROPIC_MODEL".to_string()];
+        assert!(
+            on_the_subscription.windows(2).any(|pair| pair == cleared),
+            "{on_the_subscription:?}"
+        );
+        assert_eq!(
+            on_the_rendered_model[2..],
+            ["/usr/local/bin/claude", "--resume-flag"]
         );
     }
 
