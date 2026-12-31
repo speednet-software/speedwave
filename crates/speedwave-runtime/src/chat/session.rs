@@ -10830,22 +10830,24 @@ mod tests {
 
     #[test]
     fn prepare_args_ignores_a_tab_override_and_pin_for_a_routed_provider() {
-        let mut resolved = config::ResolvedClaudeConfig::default();
-        resolved.llm = config::LlmConfig {
-            schema_version: Some(config::LLM_SCHEMA_VERSION),
-            providers: vec![config::LlmProviderEntry {
-                id: "local".to_string(),
-                kind: config::LlmProviderKind::Local,
-                base_url: Some("http://host.docker.internal:11434".to_string()),
-                model: Some("llama-3.1-70b".to_string()),
-                has_api_key: false,
-                context_tokens: None,
-                has_custom_headers: false,
-            }],
-            active: Some(config::LlmActive {
-                provider_id: "local".to_string(),
-                model: None,
-            }),
+        let resolved = config::ResolvedClaudeConfig {
+            llm: config::LlmConfig {
+                schema_version: Some(config::LLM_SCHEMA_VERSION),
+                providers: vec![config::LlmProviderEntry {
+                    id: "local".to_string(),
+                    kind: config::LlmProviderKind::Local,
+                    base_url: Some("http://host.docker.internal:11434".to_string()),
+                    model: Some("llama-3.1-70b".to_string()),
+                    has_api_key: false,
+                    context_tokens: None,
+                    has_custom_headers: false,
+                }],
+                active: Some(config::LlmActive {
+                    provider_id: "local".to_string(),
+                    model: None,
+                }),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let args = ChatSession::prepare_args(

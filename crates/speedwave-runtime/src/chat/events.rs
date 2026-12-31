@@ -15,7 +15,7 @@ use crate::session::{write_open_cards, OpenCards, QueuedMessageService};
 pub const CHAT_EVENT_CAPACITY: usize = 1024;
 
 /// Size of the fragments of one turn the service keeps, as the sum of their JSON lengths.
-pub const MAX_TURN_BUFFER_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_TURN_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 
 /// Moment of a chat session that the user should hear about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

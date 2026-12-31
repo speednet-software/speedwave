@@ -755,7 +755,10 @@ mod tests {
             active_card_id: None,
         };
         assert_eq!(saved_cards(dir.path()), expected);
-        assert_eq!(drain_cards_changed(&mut events), [expected.clone()]);
+        assert_eq!(
+            drain_cards_changed(&mut events),
+            std::slice::from_ref(&expected)
+        );
         assert_eq!(chat.subscribe().snapshot.cards, expected);
     }
 
