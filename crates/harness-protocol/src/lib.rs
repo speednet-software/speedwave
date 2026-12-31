@@ -21,7 +21,7 @@ pub use consts::{
     MAX_USER_MESSAGE_BYTES, MAX_WORKFLOW_ENTRIES, PROTOCOL_VERSION,
 };
 pub use control::{ControlError, ControlQuery, ControlResult};
-pub use control_command::parse_control_command;
+pub use control_command::{parse_control_command, typed_model, TypedModel};
 pub use line::{
     decode_adapter_line, decode_core_line, encode_adapter_line, encode_core_line, AdapterReader,
     LineError,

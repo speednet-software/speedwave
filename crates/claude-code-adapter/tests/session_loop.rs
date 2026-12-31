@@ -308,6 +308,25 @@ fn a_typed_model_command_that_claude_answers_with_a_synthetic_reply_is_reported_
 }
 
 #[test]
+fn a_typed_model_command_claude_confirms_is_reported_with_the_model_it_named() {
+    let fake = json!({ "turn": fixture("model_confirmed_turn.ndjson") });
+    let mut session = Loop::start(fake, Timeouts::default());
+    session.start_session(None);
+    session.send(&text("/model\nhaiku"));
+
+    let accepted =
+        session.next_matching(|m| matches!(m, AdapterMessage::ModelCommandAccepted { .. }));
+
+    assert_eq!(
+        accepted,
+        AdapterMessage::ModelCommandAccepted {
+            model: "haiku".to_string()
+        }
+    );
+    session.finish();
+}
+
+#[test]
 fn a_control_query_is_answered_and_an_unanswered_one_times_out() {
     let fake = json!({ "silent": ["get_usage"] });
     let mut session = Loop::start(fake, fast_timeouts());

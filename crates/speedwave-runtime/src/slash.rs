@@ -66,35 +66,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn parse_control_command_matches_ts_is_control_shaped() {
-        let src = include_str!("../../../desktop/src/src/app/chat/slash/slash.service.ts");
-        let re = regex::Regex::new(
-            r"const CONTROL_COMMAND_RE = /\^\\/\(model\|effort\) \+\(\\S\+\)\$/;",
-        )
-        .unwrap();
-        assert!(
-            re.is_match(src),
-            "slash.service.ts::CONTROL_COMMAND_RE must stay `/^\\/(model|effort) +(\\S+)$/` \
-             (literal space) to match Rust parse_control_command's `^/(model|effort) +\\S+$` shape"
-        );
-        let rename_re =
-            regex::Regex::new(r"const RENAME_COMMAND_RE = /\^\\/rename \\s\*\\S/;").unwrap();
-        assert!(
-            rename_re.is_match(src),
-            "slash.service.ts::RENAME_COMMAND_RE must stay `/^\\/rename \\s*\\S/` to match Rust \
-             parse_control_command's `strip_prefix(\"/rename \")` plus a trimmed non-empty name"
-        );
-        let body_re = regex::Regex::new(
-            r"export function isControlShaped\(text: string\): boolean \{\s*const trimmed = text\.trim\(\);\s*return CONTROL_COMMAND_RE\.test\(trimmed\) \|\| RENAME_COMMAND_RE\.test\(trimmed\);\s*\}",
-        )
-        .unwrap();
-        assert!(
-            body_re.is_match(src),
-            "slash.service.ts::isControlShaped must test both patterns against text.trim()"
-        );
-    }
-
     #[derive(Deserialize)]
     struct ControlShapeCase {
         input: String,

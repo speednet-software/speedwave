@@ -66,6 +66,7 @@ fn adapter_samples() -> Vec<Value> {
         json!({"type": "ask_user_question", "tool_id": "toolu_2", "questions": [question()], "current_index": 0}),
         json!({"type": "error", "content": "boom"}),
         json!({"type": "error", "content": "login", "turn_ended": true, "kind": "authentication_failed", "response_ids": ["msg_2"]}),
+        json!({"type": "model_command_accepted", "model": "opus"}),
         json!({"type": "model_command_refused", "reason": "Model 'x' is not available"}),
         json!({"type": "session_init", "model": "opus", "session_id": "s-1", "slash_commands": [command()]}),
         json!({

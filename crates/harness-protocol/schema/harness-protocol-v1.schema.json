@@ -352,6 +352,25 @@
         },
         {
           "additionalProperties": false,
+          "description": "The harness switched the model for a `/model` command the person typed.",
+          "properties": {
+            "model": {
+              "description": "The model the command named.",
+              "type": "string"
+            },
+            "type": {
+              "const": "model_command_accepted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "model"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "The harness did not switch the model for a `/model` command the person typed.",
           "properties": {
             "reason": {

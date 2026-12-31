@@ -18,6 +18,12 @@ fn synthetic(text: &str) -> Value {
     })
 }
 
+fn refused(reason: &str) -> Option<AdapterMessage> {
+    Some(AdapterMessage::ModelCommandRefused {
+        reason: reason.to_string(),
+    })
+}
+
 fn typed(command: &str) -> TypedModelCommand {
     let mut tracker = TypedModelCommand::default();
     tracker.written(&text(command));
@@ -25,12 +31,18 @@ fn typed(command: &str) -> TypedModelCommand {
 }
 
 #[test]
-fn a_synthetic_reply_that_confirms_the_switch_is_not_a_refusal() {
-    let mut tracker = typed("/model opus");
+fn a_synthetic_reply_that_confirms_the_switch_accepts_the_model_the_command_named() {
+    for command in ["/model opus", "/model\nopus"] {
+        let mut tracker = typed(command);
+        tracker.answer(&init());
 
-    tracker.refusal(&init());
-
-    assert_eq!(tracker.refusal(&synthetic("Set model to opus")), None);
+        assert_eq!(
+            tracker.answer(&synthetic("Set model to `Opus 5.5` for this session only")),
+            Some(AdapterMessage::ModelCommandAccepted {
+                model: "opus".to_string()
+            })
+        );
+    }
 }
 
 #[test]
@@ -38,7 +50,7 @@ fn the_reply_counts_only_after_the_command_started_running() {
     let mut tracker = typed("/model nonsense");
 
     assert_eq!(
-        tracker.refusal(&synthetic("Model 'nonsense' not found")),
+        tracker.answer(&synthetic("Model 'nonsense' not found")),
         None
     );
 }
@@ -46,43 +58,40 @@ fn the_reply_counts_only_after_the_command_started_running() {
 #[test]
 fn only_one_reply_is_taken_for_each_typed_command() {
     let mut tracker = typed("/model nonsense");
-    tracker.refusal(&init());
-    tracker.refusal(&synthetic("first"));
+    tracker.answer(&init());
+    tracker.answer(&synthetic("first"));
 
-    assert_eq!(tracker.refusal(&synthetic("second")), None);
+    assert_eq!(tracker.answer(&synthetic("second")), None);
 }
 
 #[test]
-fn a_synthetic_reply_without_a_typed_command_is_not_a_refusal() {
+fn a_synthetic_reply_without_a_typed_command_is_no_answer() {
     let mut tracker = TypedModelCommand::default();
 
-    tracker.refusal(&init());
+    tracker.answer(&init());
 
-    assert_eq!(tracker.refusal(&synthetic("anything")), None);
+    assert_eq!(tracker.answer(&synthetic("anything")), None);
 }
 
 #[test]
 fn an_empty_synthetic_reply_keeps_the_command_waiting_for_its_reply() {
     let mut tracker = typed("/model nonsense");
-    tracker.refusal(&init());
+    tracker.answer(&init());
 
-    assert_eq!(tracker.refusal(&synthetic("")), None);
-    assert_eq!(
-        tracker.refusal(&synthetic("refused")),
-        Some("refused".to_string())
-    );
+    assert_eq!(tracker.answer(&synthetic("")), None);
+    assert_eq!(tracker.answer(&synthetic("refused")), refused("refused"));
 }
 
 #[test]
-fn a_reply_of_a_real_model_is_not_a_refusal() {
+fn a_reply_of_a_real_model_is_no_answer() {
     let mut tracker = typed("/model nonsense");
-    tracker.refusal(&init());
+    tracker.answer(&init());
     let line = json!({
         "type": "assistant",
         "message": {"model": "opus", "content": [{"type": "text", "text": "hello"}]}
     });
 
-    assert_eq!(tracker.refusal(&line), None);
+    assert_eq!(tracker.answer(&line), None);
 }
 
 #[test]
@@ -96,9 +105,9 @@ fn only_a_model_command_with_one_argument_is_tracked() {
         "/rename x",
     ] {
         let mut tracker = typed(message);
-        tracker.refusal(&init());
+        tracker.answer(&init());
 
-        assert_eq!(tracker.refusal(&synthetic("reply")), None, "{message}");
+        assert_eq!(tracker.answer(&synthetic("reply")), None, "{message}");
     }
 }
 
@@ -114,7 +123,7 @@ fn a_message_of_several_blocks_is_not_tracked() {
         },
     ];
     tracker.written(&blocks);
-    tracker.refusal(&init());
+    tracker.answer(&init());
 
-    assert_eq!(tracker.refusal(&synthetic("reply")), None);
+    assert_eq!(tracker.answer(&synthetic("reply")), None);
 }

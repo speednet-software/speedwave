@@ -128,12 +128,31 @@ impl PinnedDefault {
         }
     }
 
+    /// Refuses a model that `others`, the configurations beside the one a session runs on, serve.
+    pub fn check_route(&self, asked: &str, others: &[String]) -> Result<(), PinDeparture> {
+        let leaves = asked
+            .split_once('/')
+            .is_some_and(|(prefix, _)| others.iter().any(|id| id == prefix));
+        match self.configuration().filter(|_| leaves) {
+            Some(pinned) => Err(PinDeparture::Configuration(pinned.to_string())),
+            None => Ok(()),
+        }
+    }
+
     /// The model the policy sets.
     pub fn model(&self) -> Option<&str> {
         self.pair
             .as_ref()
             .filter(|_| self.fields.model)
             .and_then(|pinned| pinned.model.as_deref())
+    }
+
+    /// The configuration the policy sets.
+    pub fn configuration(&self) -> Option<&str> {
+        self.pair
+            .as_ref()
+            .filter(|_| self.fields.configuration)
+            .map(|pinned| pinned.configuration_id.as_str())
     }
 }
 
@@ -321,6 +340,23 @@ mod tests {
             );
             assert_eq!(pin.model_to_run(None), Ok(None));
         }
+    }
+
+    #[test]
+    fn a_pinned_configuration_refuses_a_model_of_another_one_and_keeps_every_model_of_its_own() {
+        let others = ["openrouter".to_string()];
+        let refused = Err(PinDeparture::Configuration("anthropic".to_string()));
+
+        for pin in [pinned(CONFIGURATION), pinned(WHOLE)] {
+            assert_eq!(pin.check_route("openrouter/vendor/x", &others), refused);
+            for own in ["claude-sonnet-5", "default", "vendor/openrouter/x"] {
+                assert_eq!(pin.check_route(own, &others), Ok(()), "{own}");
+            }
+        }
+        assert_eq!(
+            pinned(MODEL).check_route("openrouter/vendor/x", &others),
+            Ok(())
+        );
     }
 
     #[test]

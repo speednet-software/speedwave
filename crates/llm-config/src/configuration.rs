@@ -1,5 +1,4 @@
 use crate::kind::Kind;
-use crate::model::DEFAULT_MODEL_ALIAS;
 use crate::validation::is_valid_model;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -88,30 +87,22 @@ impl ConversationPair {
             && self.pair.model.as_deref().is_none_or(is_valid_model)
     }
 
-    /// The pair after its session took `model` on `kind`.
+    /// The pair after its session took `model` of the configuration `configuration_id`.
     pub fn on_model(
         &self,
-        kind: Kind,
+        configuration_id: &str,
         model: &str,
         context_tokens: Option<u32>,
-        lists: impl Fn(&str) -> bool,
     ) -> Self {
-        let named = Some(model.to_string());
-        let (model, context_tokens) = if kind.is_anthropic() && model == DEFAULT_MODEL_ALIAS {
-            (None, None)
-        } else if kind.is_anthropic() && lists(model) {
-            (named, None)
-        } else if kind.is_anthropic() || model == DEFAULT_MODEL_ALIAS || named == self.pair.model {
-            (self.pair.model.clone(), self.context_tokens)
-        } else {
-            (named, context_tokens)
+        let pair = DefaultPair {
+            harness: self.pair.harness.clone(),
+            model: Some(model.to_string()),
+            configuration_id: configuration_id.to_string(),
         };
+        let kept_window = self.context_tokens.filter(|_| pair == self.pair);
         Self {
-            pair: DefaultPair {
-                model,
-                ..self.pair.clone()
-            },
-            context_tokens,
+            pair,
+            context_tokens: context_tokens.or(kept_window),
         }
     }
 }
@@ -141,37 +132,21 @@ mod tests {
     }
 
     #[test]
-    fn a_routed_conversation_takes_the_model_and_the_window_of_a_switch() {
+    fn a_conversation_takes_the_model_the_window_and_the_configuration_of_a_switch() {
         let started = conversation(Some("vendor/x"), Some(1_000));
-        let after = |model, window| started.on_model(Kind::OpenRouter, model, window, |_| false);
 
         assert_eq!(
-            after("vendor/y", Some(2_000)),
+            started.on_model("any", "vendor/y", Some(2_000)),
             conversation(Some("vendor/y"), Some(2_000))
         );
         assert_eq!(
-            after("vendor/y", None),
+            started.on_model("any", "vendor/y", None),
             conversation(Some("vendor/y"), None)
         );
-        assert_eq!(after("vendor/x", None), started);
-        assert_eq!(after("default", None), started);
-    }
-
-    #[test]
-    fn an_anthropic_conversation_takes_a_listed_model_and_the_account_default() {
-        let started = conversation(Some("claude-opus-5"), None);
-        let after = |model| {
-            started.on_model(Kind::AnthropicSubscription, model, Some(1), |listed| {
-                listed == "claude-sonnet-5[1m]"
-            })
-        };
-
-        assert_eq!(
-            after("claude-sonnet-5[1m]"),
-            conversation(Some("claude-sonnet-5[1m]"), None)
-        );
-        assert_eq!(after("default"), conversation(None, None));
-        assert_eq!(after("opus"), started);
+        assert_eq!(started.on_model("any", "vendor/x", None), started);
+        let elsewhere = started.on_model("other", "vendor/x", None);
+        assert_eq!(elsewhere.pair.configuration_id, "other");
+        assert_eq!(elsewhere.context_tokens, None);
     }
 
     #[test]

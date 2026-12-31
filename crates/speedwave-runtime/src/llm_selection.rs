@@ -1,6 +1,6 @@
 use crate::compose::SessionSwitch;
-use crate::config::{LlmConfig, LlmProviderKind, ResolvedClaudeConfig};
-use crate::defaults::{canonical_anthropic_model_id, ANTHROPIC_MODELS, DEFAULT_MODEL_ALIAS};
+use crate::config::{LlmConfig, ResolvedClaudeConfig};
+use crate::defaults::{ANTHROPIC_MODELS, DEFAULT_MODEL_ALIAS};
 use crate::feature_flags::Feature;
 use crate::harness::{HarnessPlugin, Interactive};
 use crate::runtime::LockedRuntime;
@@ -291,13 +291,8 @@ impl<'a> Project<'a> {
         asked: &ConversationPair,
     ) -> Result<ConversationPair, SelectionError> {
         let pairs = self.pairs();
-        let named = asked.pair.model.clone();
-        let candidate = DefaultPair {
-            model: named.filter(|model| model != DEFAULT_MODEL_ALIAS || pairs.can_run(&asked.pair)),
-            ..asked.pair.clone()
-        };
-        self.pair_to_run(&pairs, Some(candidate))?
-            .filter(|pair| pairs.can_run(pair))
+        self.pair_to_run(&pairs, Some(asked.pair.clone()))?
+            .filter(|pair| pairs.can_run(pair) || self.runs_anthropic_model(&pairs, pair))
             .map(|pair| ConversationPair {
                 pair,
                 context_tokens: asked.context_tokens,
@@ -374,6 +369,21 @@ impl<'a> Project<'a> {
             &EnabledHarnesses::of(&descriptions, self.experimental),
             unavailable,
         )
+    }
+
+    fn runs_anthropic_model(&self, pairs: &Pairs, pair: &DefaultPair) -> bool {
+        let of_an_account = configurations_of(&self.settings)
+            .iter()
+            .any(|entry| entry.id == pair.configuration_id && entry.kind.is_anthropic());
+        let any_model = DefaultPair {
+            model: None,
+            ..pair.clone()
+        };
+        let model = pair.model.as_deref().unwrap_or(DEFAULT_MODEL_ALIAS);
+        of_an_account
+            && pairs.contains(&any_model)
+            && crate::harness::registered_plugin(&pair.harness)
+                .is_some_and(|plugin| plugin.validate_model(model).is_ok())
     }
 
     fn default_pair(&self, pairs: &Pairs) -> Option<DefaultPair> {
@@ -497,18 +507,6 @@ fn startable(
         }
     })?;
     Ok((plugin, switch))
-}
-
-pub(crate) fn conversation_on(
-    conversation: &ConversationPair,
-    kind: LlmProviderKind,
-    model: &str,
-    context_tokens: Option<u32>,
-) -> ConversationPair {
-    conversation.on_model(kind.into(), model, context_tokens, |model| {
-        let id = canonical_anthropic_model_id(model);
-        ANTHROPIC_MODELS.iter().any(|listed| listed.id == id)
-    })
 }
 
 fn model_flags(model: Option<&str>) -> Vec<String> {
@@ -792,13 +790,17 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_that_asks_for_the_default_alias_starts_on_the_account_default() {
+    fn a_conversation_starts_on_any_model_an_account_runs_and_keeps_its_name() {
         let dir = tempfile::tempdir().unwrap();
         migrated_project(dir.path());
 
-        let start = tab_start(dir.path(), Some(pair(Some("default"), "anthropic"))).unwrap();
+        for model in ["default", "opusplan", "claude-unlisted-9[1m]"] {
+            let asked = pair(Some(model), "anthropic");
 
-        assert_eq!(start.conversation, Some(pair(None, "anthropic").into()));
+            let start = tab_start(dir.path(), Some(asked.clone())).unwrap();
+
+            assert_eq!(start.conversation, Some(asked.into()), "{model}");
+        }
     }
 
     #[test]

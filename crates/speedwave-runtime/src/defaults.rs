@@ -186,6 +186,11 @@ pub(crate) fn is_claude_code_model_setting(value: &str) -> bool {
     claude_id || CLAUDE_CODE_MODEL_ALIASES.contains(&alias)
 }
 
+pub(crate) fn is_model_alias(value: &str) -> bool {
+    let alias = value.strip_suffix(ONE_MILLION_SUFFIX).unwrap_or(value);
+    CLAUDE_CODE_MODEL_ALIASES.contains(&alias)
+}
+
 const CLAUDE_CODE_FAMILY_ALIASES: &[(&str, &str)] = &[
     ("opus", "Opus"),
     ("sonnet", "Sonnet"),

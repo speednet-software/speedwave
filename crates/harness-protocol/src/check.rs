@@ -124,6 +124,7 @@ pub(crate) fn check_adapter(message: &AdapterMessage) -> Checked {
             id("request_id", request_id)?;
             id("tool_id", tool_id)
         }
+        AdapterMessage::ModelCommandAccepted { model } => word("model", model, MAX_MODEL_LEN),
         AdapterMessage::ControlReply { request_id, .. } => id("request_id", request_id),
         AdapterMessage::CommandList {
             request_id,

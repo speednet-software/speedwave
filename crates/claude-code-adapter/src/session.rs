@@ -678,9 +678,9 @@ impl<W: Write> Adapter<W> {
     }
 
     fn handle_stream_line(&mut self, parsed: &Value) -> io::Result<()> {
-        if let Some(reason) = self.typed_model.refusal(parsed) {
-            log::warn!("Claude Code did not switch the model for a typed /model command");
-            self.send(&AdapterMessage::ModelCommandRefused { reason })?;
+        if let Some(answer) = self.typed_model.answer(parsed) {
+            log::info!("Claude Code answered a typed /model command");
+            self.send(&answer)?;
         }
         let (messages, entry) = self.parser.parse_line(parsed);
         if let Some(entry) = entry {

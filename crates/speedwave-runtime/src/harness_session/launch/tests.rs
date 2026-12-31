@@ -13,6 +13,7 @@ fn provider(kind: LlmProviderKind) -> Provider {
         kind,
         entry_id: "anthropic".to_string(),
         entry_model: None,
+        other_entries: Vec::new(),
     }
 }
 
@@ -285,7 +286,11 @@ fn an_anthropic_session_runs_on_the_model_it_launched_with() {
         conversation_of(Some("claude-opus-5[1m]")).as_deref(),
         Some("claude-opus-5[1m]")
     );
-    assert_eq!(conversation_of(Some("default")), None);
+    assert_eq!(conversation_of(Some("default")).as_deref(), Some("default"));
+    assert_eq!(
+        conversation_of(Some("fable")).as_deref(),
+        Some("claude-fable-5-2")
+    );
 }
 
 fn pinned_model(model: &str) -> speedwave_llm_config::PinnedDefault {

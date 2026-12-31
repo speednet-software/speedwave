@@ -220,6 +220,7 @@ pub(super) enum Incoming {
         reply: Reply,
     },
     Permission(PermissionAsk),
+    ModelAccepted(String),
     Ended {
         exit_code: Option<i32>,
         signal: Option<i32>,
@@ -335,6 +336,7 @@ pub(super) fn classify(message: AdapterMessage) -> Incoming {
             tool_name,
             held_reason,
         }),
+        AdapterMessage::ModelCommandAccepted { model } => Incoming::ModelAccepted(model),
         AdapterMessage::ControlReply { request_id, result } => Incoming::Reply {
             request_id,
             reply: Reply::Control(result),
@@ -509,6 +511,7 @@ fn stream_event(message: AdapterMessage) -> Option<StreamEvent> {
         AdapterMessage::Ready { .. }
         | AdapterMessage::SessionEnded { .. }
         | AdapterMessage::PermissionRequest { .. }
+        | AdapterMessage::ModelCommandAccepted { .. }
         | AdapterMessage::ControlReply { .. }
         | AdapterMessage::CommandList { .. }
         | AdapterMessage::HistoryChunk { .. }

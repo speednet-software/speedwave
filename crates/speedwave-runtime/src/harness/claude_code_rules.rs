@@ -1,7 +1,7 @@
 mod picker;
 
 use super::plugin::HarnessRules;
-use crate::defaults::{CLAUDE_CODE_MODEL_ALIASES, ONE_MILLION_SUFFIX};
+use crate::defaults::{is_model_alias, ONE_MILLION_SUFFIX};
 use speedwave_claude_code_adapter::check_session_id;
 use speedwave_harness_protocol::MAX_MODEL_LEN;
 
@@ -27,7 +27,7 @@ impl HarnessRules for ClaudeCodeRules {
             return Err(format!("model id too long (max {MAX_MODEL_LEN} chars)"));
         }
         let base = model.strip_suffix(ONE_MILLION_SUFFIX).unwrap_or(model);
-        if CLAUDE_CODE_MODEL_ALIASES.contains(&base) || is_claude_wire_id(base) {
+        if is_model_alias(model) || is_claude_wire_id(base) {
             Ok(())
         } else {
             Err(format!("not an Anthropic model id or alias: {model}"))

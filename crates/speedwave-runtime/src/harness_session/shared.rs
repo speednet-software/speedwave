@@ -7,8 +7,10 @@ use super::launch::{soft_impose_target, Provider};
 use super::permission::{decide, PermissionAsk};
 use super::replies::{Pending, Replies, Reply, WaitError};
 use super::types::{OperationError, OperationFailure, SessionEnd, SessionError, SessionEvent};
+use crate::defaults::{is_model_alias, resolve_model_alias};
 use serde_json::Value;
 use speedwave_harness_protocol::{encode_core_line, AdapterMessage, CoreMessage, LineError};
+use speedwave_llm_config::ConversationPair;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -45,6 +47,8 @@ pub(super) struct Shared {
     pub(super) gate: ModelGate,
     settled: AtomicBool,
     provider: Provider,
+    launched: Option<ConversationPair>,
+    conversation: Mutex<Option<ConversationPair>>,
     pub(super) timeouts: Timeouts,
 }
 
@@ -94,6 +98,7 @@ impl Shared {
         writer: Box<dyn Write + Send>,
         events: Sender<SessionEvent>,
         provider: Provider,
+        conversation: Option<ConversationPair>,
         timeouts: Timeouts,
     ) -> Self {
         Self {
@@ -108,6 +113,8 @@ impl Shared {
             gate: ModelGate::open(),
             settled: AtomicBool::new(false),
             provider,
+            launched: conversation.clone(),
+            conversation: Mutex::new(conversation),
             timeouts,
         }
     }
@@ -142,8 +149,43 @@ impl Shared {
         self.provider.kind
     }
 
+    pub(super) fn other_entries(&self) -> &[String] {
+        &self.provider.other_entries
+    }
+
     pub(super) fn wire_id(&self, catalog_id: &str) -> String {
         crate::model_id::wire_model_id(self.provider.kind, &self.provider.entry_id, catalog_id)
+    }
+
+    pub(super) fn conversation(&self) -> Option<ConversationPair> {
+        lock(&self.conversation).clone()
+    }
+
+    pub(super) fn note_model(&self, asked: &str, context_tokens: Option<u32>) {
+        let mut conversation = lock(&self.conversation);
+        if let Some(running) = conversation
+            .as_mut()
+            .filter(|_| speedwave_llm_config::is_valid_model(asked))
+        {
+            *running = self.switched(running, asked, context_tokens);
+        }
+    }
+
+    fn switched(
+        &self,
+        running: &ConversationPair,
+        asked: &str,
+        context_tokens: Option<u32>,
+    ) -> ConversationPair {
+        let own = self.provider.entry_id.as_str();
+        match self.provider.other_entry_of(asked) {
+            Some((entry, model)) => running.on_model(entry, model, context_tokens),
+            None if self.provider.kind.is_anthropic() => {
+                running.on_model(own, &resolve_model_alias(asked), None)
+            }
+            None if is_model_alias(asked) => self.launched.as_ref().unwrap_or(running).clone(),
+            None => running.on_model(own, &self.catalog_id(asked), context_tokens),
+        }
     }
 
     pub(super) fn settle_model(&self) {
@@ -221,6 +263,7 @@ impl Shared {
                 }
             }
             Incoming::Permission(ask) => self.answer_permission(&ask),
+            Incoming::ModelAccepted(model) => self.note_model(&model, None),
             Incoming::Ended { exit_code, signal } => self.end(ExitInfo { exit_code, signal }),
             Incoming::Ignored => {}
         }

@@ -1,6 +1,6 @@
 //! The control commands a user types: `/model`, `/effort` and `/rename`.
 
-use speedwave_harness_protocol::parse_control_command;
+use speedwave_harness_protocol::{parse_control_command, typed_model, TypedModel};
 
 #[test]
 fn parse_control_command_matches_model_with_argument() {
@@ -86,7 +86,56 @@ fn parse_control_command_accepts_a_multi_word_rename() {
 fn parse_control_command_rejects_a_bare_rename_and_the_name_alias() {
     assert_eq!(parse_control_command("/rename"), None);
     assert_eq!(parse_control_command("/rename   "), None);
-    assert_eq!(parse_control_command("/rename\tAuth fix"), None);
     assert_eq!(parse_control_command("/name Auth fix"), None);
     assert_eq!(parse_control_command("/renamed Auth fix"), None);
+}
+
+#[test]
+fn a_command_ends_at_any_whitespace_claude_code_ends_it_at() {
+    for space in ["\t", "\n", "\u{a0}", "\u{2028}", "\u{feff}"] {
+        assert_eq!(
+            parse_control_command(&format!("/model{space}haiku")),
+            Some(("model", "haiku")),
+            "{space:?}"
+        );
+    }
+    assert_eq!(
+        parse_control_command("/rename\tAuth fix"),
+        Some(("rename", "Auth fix"))
+    );
+    assert_eq!(parse_control_command("/model\u{85}haiku"), None);
+}
+
+#[test]
+fn a_typed_model_is_the_whole_argument_of_the_command() {
+    assert_eq!(
+        typed_model("/model\nhaiku"),
+        Some(TypedModel::Command("haiku"))
+    );
+    assert_eq!(
+        typed_model("/model haiku extra"),
+        Some(TypedModel::Command("haiku extra"))
+    );
+    for other in ["/model", "/modelx a", "say /model a", "/effort high"] {
+        assert_eq!(typed_model(other), None, "{other}");
+    }
+}
+
+#[test]
+fn a_model_set_through_the_settings_command_is_found_among_its_settings() {
+    for command in [
+        "/config model=sonnet",
+        "/settings model=sonnet",
+        "/config theme=dark\nMODEL=sonnet",
+        "/config\u{a0}model=sonnet",
+    ] {
+        assert_eq!(
+            typed_model(command),
+            Some(TypedModel::Setting("sonnet")),
+            "{command:?}"
+        );
+    }
+    for other in ["/config", "/config theme=dark", "/config help model"] {
+        assert_eq!(typed_model(other), None, "{other}");
+    }
 }

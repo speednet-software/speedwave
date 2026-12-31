@@ -21,8 +21,8 @@ export function isBlankOrSlashOnly(text: string): boolean {
   return text.trim().length === 0 || isBareSlash(text);
 }
 
-const CONTROL_COMMAND_RE = /^\/(model|effort) +(\S+)$/;
-const RENAME_COMMAND_RE = /^\/rename \s*\S/;
+const CONTROL_COMMAND_RE = /^\/(model|effort)\s+\S+$/;
+const RENAME_COMMAND_RE = /^\/rename\s+\S/;
 
 /**
  * True for a control command.

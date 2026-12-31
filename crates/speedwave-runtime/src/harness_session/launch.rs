@@ -2,7 +2,7 @@ use super::session::{Resume, SessionRequest};
 use super::OpenError;
 use crate::compose::{SessionEnv, SessionSwitch};
 use crate::config::{self, LlmProviderEntry, LlmProviderKind};
-use crate::defaults::{DEFAULT_FLAGS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS};
+use crate::defaults::{resolve_model_alias, DEFAULT_FLAGS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS};
 use crate::harness::{claude_code, HarnessPlugin};
 use crate::llm_selection::TabStart;
 use crate::runtime::LockedRuntime;
@@ -19,6 +19,7 @@ pub(super) struct Provider {
     pub(super) kind: LlmProviderKind,
     pub(super) entry_id: String,
     pub(super) entry_model: Option<String>,
+    pub(super) other_entries: Vec<String>,
 }
 
 /// What a start would run on, checked before anything is stopped for it.
@@ -52,19 +53,32 @@ impl CheckedStart {
 }
 
 impl Provider {
-    fn of(entry: Option<&LlmProviderEntry>) -> Self {
-        match entry {
-            Some(entry) => Self {
-                kind: entry.kind,
-                entry_id: entry.id.clone(),
-                entry_model: entry.model.clone(),
-            },
-            None => Self {
-                kind: LlmProviderKind::AnthropicOauth,
-                entry_id: config::ANTHROPIC_PROVIDER_ID.to_string(),
-                entry_model: None,
-            },
+    fn of(entry: Option<&LlmProviderEntry>, listed: &[LlmProviderEntry]) -> Self {
+        let (kind, entry_id, entry_model) = match entry {
+            Some(entry) => (entry.kind, entry.id.clone(), entry.model.clone()),
+            None => (
+                LlmProviderKind::AnthropicOauth,
+                config::ANTHROPIC_PROVIDER_ID.to_string(),
+                None,
+            ),
+        };
+        let other_entries = listed
+            .iter()
+            .map(|other| other.id.clone())
+            .filter(|id| *id != entry_id)
+            .collect();
+        Self {
+            kind,
+            entry_id,
+            entry_model,
+            other_entries,
         }
+    }
+
+    pub(super) fn other_entry_of<'a>(&self, wire_id: &'a str) -> Option<(&'a str, &'a str)> {
+        wire_id
+            .split_once('/')
+            .filter(|(prefix, _)| self.other_entries.iter().any(|id| id == prefix))
     }
 }
 
@@ -124,7 +138,7 @@ fn inputs_of(data_dir: &Path, project: &str, start: TabStart) -> LaunchInputs {
         .as_ref()
         .map(|switch| &switch.entry)
         .or(start.applied.active_provider());
-    let provider = Provider::of(entry);
+    let provider = Provider::of(entry, &start.applied.providers);
     let conversation = start
         .conversation
         .map(|conversation| served_on(conversation, entry));
@@ -209,9 +223,12 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
         .resume
         .as_ref()
         .and(request.resume_snapshot.clone().map(Box::new));
-    let kind = inputs.provider.kind;
     let conversation = inputs.conversation.map(|conversation| match &model {
-        Some(model) => crate::llm_selection::conversation_on(&conversation, kind, model, None),
+        Some(model) => conversation.on_model(
+            &conversation.pair.configuration_id,
+            &resolve_model_alias(model),
+            None,
+        ),
         None => conversation,
     });
     let start = CoreMessage::StartSession {

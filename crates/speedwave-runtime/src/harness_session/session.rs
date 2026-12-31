@@ -26,8 +26,9 @@ use speedwave_llm_config::{ConversationPair, PinDeparture, PinnedDefault};
 use serde_json::Value;
 
 use speedwave_harness_protocol::{
-    AdapterMessage, AdapterReader, CoreMessage, HistoryMessage, Line, LineError, ResumeSnapshot,
-    WireContentBlock, MAX_ANSWER_BYTES, MAX_LINE_BYTES, MAX_USER_MESSAGE_BYTES,
+    parse_control_command, typed_model, AdapterMessage, AdapterReader, CoreMessage, HistoryMessage,
+    Line, LineError, ResumeSnapshot, TypedModel, WireContentBlock, MAX_ANSWER_BYTES,
+    MAX_LINE_BYTES, MAX_USER_MESSAGE_BYTES,
 };
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -130,7 +131,7 @@ struct Launched {
     model: Option<String>,
     effort: Option<String>,
     pinned: Option<PinnedDefault>,
-    conversation: Mutex<Option<ConversationPair>>,
+    conversation: Option<ConversationPair>,
 }
 
 /// A running conversation with a harness.
@@ -268,6 +269,7 @@ fn list_over(
         kind: LlmProviderKind::AnthropicOauth,
         entry_id: String::new(),
         entry_model: None,
+        other_entries: Vec::new(),
     };
     let (session, _events) = attach(
         transport,
@@ -295,7 +297,7 @@ fn connect(
             model: model.clone(),
             effort: effort.clone(),
             pinned: plan.pinned.clone(),
-            conversation: Mutex::new(plan.conversation.clone()),
+            conversation: plan.conversation.clone(),
         },
         _ => Launched::default(),
     };
@@ -327,7 +329,13 @@ fn attach(
     launched: Launched,
 ) -> Result<(HarnessSession, SessionEvents), OpenError> {
     let (event_tx, event_rx) = mpsc::channel();
-    let shared = Arc::new(Shared::new(transport.writer, event_tx, provider, timeouts));
+    let shared = Arc::new(Shared::new(
+        transport.writer,
+        event_tx,
+        provider,
+        launched.conversation.clone(),
+        timeouts,
+    ));
     let (ready_tx, ready_rx) = mpsc::channel();
     let mut threads = vec![spawn_reader(
         Arc::clone(&shared),
@@ -556,29 +564,30 @@ impl HarnessSession {
 
     /// The pair the session runs on, when the project had one to start it on.
     pub fn conversation(&self) -> Option<ConversationPair> {
-        lock(&self.owner.launched.conversation).clone()
+        self.shared().conversation()
     }
 
     /// Sends a user message.
     pub fn send_message(&self, blocks: &[WireContentBlock]) -> Result<(), SessionError> {
         let typed = joined_text(blocks);
         check_message(&typed)?;
-        let model = typed_model(&typed)
-            .map(|model| self.model_within_pin(model))
+        let requested = typed_model(&typed);
+        let within_pin = requested
+            .map(|requested| self.typed_within_pin(requested))
             .transpose()
             .map_err(|departure| SessionError::Invalid(departure.to_string()))?;
         let shared = self.shared();
         shared.ensure_running()?;
-        if model.is_some() {
+        if requested.is_some() {
             shared.settle_model();
         }
         shared.awaiting_turn();
-        let (text, blocks) = match model {
-            Some(model) if typed_model(&typed) != Some(model.as_str()) => {
+        let (text, blocks) = match within_pin.flatten() {
+            Some(model) => {
                 let text = format!("/model {model}");
                 (text.clone(), vec![WireContentBlock::Text { text }])
             }
-            _ => (typed, blocks.to_vec()),
+            None => (typed, blocks.to_vec()),
         };
         shared.write(&CoreMessage::UserMessage { blocks })?;
         if let Some(chip) = control_chip(&text) {
@@ -663,7 +672,7 @@ impl HarnessSession {
             Ok(model) => {
                 let outcome = self.ask_for_model(&model)?;
                 if !matches!(outcome, ModelSwitchOutcome::Refused { .. }) {
-                    self.note_model(&model, context_tokens);
+                    self.shared().note_model(&model, context_tokens);
                 }
                 Ok(outcome)
             }
@@ -673,16 +682,19 @@ impl HarnessSession {
         }
     }
 
-    fn note_model(&self, model: &str, context_tokens: Option<u32>) {
-        let shared = self.shared();
-        let mut conversation = lock(&self.owner.launched.conversation);
-        if let Some(running) = conversation.as_mut() {
-            *running = crate::llm_selection::conversation_on(
-                running,
-                shared.provider_kind(),
-                &shared.catalog_id(model),
-                context_tokens,
-            );
+    fn typed_within_pin(&self, requested: TypedModel<'_>) -> Result<Option<String>, PinDeparture> {
+        let pinned_model = self
+            .owner
+            .launched
+            .pinned
+            .as_ref()
+            .and_then(PinnedDefault::model);
+        match (requested, pinned_model) {
+            (TypedModel::Setting(_), Some(pinned)) => Err(PinDeparture::Model(pinned.to_string())),
+            (TypedModel::Setting(asked), None) => self.model_within_pin(asked).map(|_| None),
+            (TypedModel::Command(asked), _) => self
+                .model_within_pin(asked)
+                .map(|model| Some(model).filter(|model| model != asked)),
         }
     }
 
@@ -690,7 +702,10 @@ impl HarnessSession {
         let shared = self.shared();
         let named = shared.catalog_id(asked);
         let runs = match &self.owner.launched.pinned {
-            Some(pin) => pin.model_to_run(Some(&named))?.unwrap_or(&named),
+            Some(pin) => {
+                pin.check_route(asked, shared.other_entries())?;
+                pin.model_to_run(Some(&named))?.unwrap_or(&named)
+            }
             None => &named,
         };
         Ok(if runs == named {
@@ -887,23 +902,13 @@ fn check_message(text: &str) -> Result<(), SessionError> {
 }
 
 fn control_chip(text: &str) -> Option<super::events::StreamEvent> {
-    parsed_command(text).map(
+    parse_control_command(text).map(
         |(command, argument)| super::events::StreamEvent::ControlChip {
             command: command.to_string(),
             argument: argument.to_string(),
             uuid: None,
         },
     )
-}
-
-fn typed_model(text: &str) -> Option<&str> {
-    parsed_command(text)
-        .filter(|(command, _)| *command == "model")
-        .map(|(_, model)| model)
-}
-
-fn parsed_command(text: &str) -> Option<(&str, &str)> {
-    speedwave_harness_protocol::parse_control_command(text)
 }
 
 fn operation_failure(outcome: Result<Reply, WaitError>) -> OperationError {

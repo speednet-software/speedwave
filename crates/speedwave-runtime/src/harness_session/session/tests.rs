@@ -92,6 +92,7 @@ fn provider(kind: LlmProviderKind) -> Provider {
         kind,
         entry_id: "anthropic".to_string(),
         entry_model: None,
+        other_entries: Vec::new(),
     }
 }
 
@@ -475,18 +476,25 @@ fn started_under_a_pin_of(
     model: &str,
     provider: Provider,
 ) -> (HarnessSession, SessionEvents, Adapter) {
+    started_under(Some(model), provider)
+}
+
+fn started_under(
+    model: Option<&str>,
+    provider: Provider,
+) -> (HarnessSession, SessionEvents, Adapter) {
     let (transport, mut adapter) = wire(fast());
     adapter.say_ready();
     let mut plan = plan();
     plan.pinned = speedwave_llm_config::PinnedDefault::of(
         Some(&speedwave_llm_config::DefaultPair {
             harness: "claude-code".to_string(),
-            model: Some(model.to_string()),
+            model: model.map(str::to_string),
             configuration_id: provider.entry_id.clone(),
         }),
         speedwave_llm_config::PinnedFields {
             harness: true,
-            model: true,
+            model: model.is_some(),
             configuration: true,
         },
     );
@@ -537,6 +545,7 @@ fn a_switch_to_the_pinned_model_or_the_default_reaches_the_adapter_under_the_wir
         kind: LlmProviderKind::OpenRouter,
         entry_id: "openrouter".to_string(),
         entry_model: Some("vendor/x".to_string()),
+        other_entries: Vec::new(),
     };
     let (session, _events, mut adapter) = started_under_a_pin_of("vendor/x", routed);
 
@@ -671,6 +680,168 @@ fn a_typed_model_command_off_the_organization_pin_is_refused_before_the_adapter(
             blocks: text("/model opus")
         }
     );
+    session.stop();
+}
+
+fn beside_openrouter() -> Provider {
+    Provider {
+        other_entries: vec!["openrouter".to_string()],
+        ..provider(LlmProviderKind::AnthropicOauth)
+    }
+}
+
+#[test]
+fn every_way_to_type_another_model_is_refused_under_a_pinned_model() {
+    let (session, _events, mut adapter) =
+        started_under_a_pin_of("opus", provider(LlmProviderKind::AnthropicOauth));
+
+    for typed in [
+        "/model\nsonnet",
+        "/model opus extra",
+        "/config model=sonnet",
+        "/settings theme=dark MODEL=opus",
+    ] {
+        assert_eq!(
+            session
+                .send_message(&text(typed))
+                .expect_err("refused")
+                .to_string(),
+            MODEL_PINNED_TO_OPUS,
+            "{typed:?}"
+        );
+    }
+
+    session
+        .send_message(&text("/config theme=dark"))
+        .expect("sent");
+    assert_eq!(
+        adapter.hear(),
+        CoreMessage::UserMessage {
+            blocks: text("/config theme=dark")
+        }
+    );
+    session.stop();
+}
+
+#[test]
+fn a_pinned_configuration_refuses_a_model_of_another_configuration_picked_or_typed() {
+    const PINNED: &str = "the policy of your organization sets the LLM configuration of this project to 'anthropic', so a session cannot start on another one";
+    let (session, _events, mut adapter) = started_under(None, beside_openrouter());
+
+    let picked = session
+        .switch_model("openrouter/vendor/x", None)
+        .expect("an outcome");
+
+    assert_eq!(
+        picked,
+        ModelSwitchOutcome::Refused {
+            reason: PINNED.to_string()
+        }
+    );
+    for typed in [
+        "/model openrouter/vendor/x",
+        "/config model=openrouter/vendor/x",
+    ] {
+        assert_eq!(
+            session
+                .send_message(&text(typed))
+                .expect_err("refused")
+                .to_string(),
+            PINNED,
+            "{typed}"
+        );
+    }
+    session.send_message(&text("/model sonnet")).expect("sent");
+    assert_eq!(
+        adapter.hear(),
+        CoreMessage::UserMessage {
+            blocks: text("/model sonnet")
+        }
+    );
+    session.stop();
+}
+
+fn after_an_answer(
+    session: &HarnessSession,
+    events: &mut SessionEvents,
+    adapter: &mut Adapter,
+    answer: &str,
+) -> speedwave_llm_config::DefaultPair {
+    adapter.say(answer);
+    adapter.say(r#"{"type":"text","content":"after"}"#);
+    while next_stream(events)["data"]["content"] != "after" {}
+    session.conversation().expect("a pair").pair
+}
+
+#[test]
+fn a_typed_model_becomes_the_model_of_the_conversation_only_when_the_harness_accepts_it() {
+    let (session, mut events, mut adapter) =
+        started_on(LlmProviderKind::AnthropicOauth, "claude-opus-5");
+    session
+        .send_message(&text("/model claude-sonnet-5"))
+        .expect("sent");
+
+    let sent = session.conversation().expect("a pair").pair;
+    let refused = after_an_answer(
+        &session,
+        &mut events,
+        &mut adapter,
+        r#"{"type":"model_command_refused","reason":"no such model"}"#,
+    );
+    let accepted = after_an_answer(
+        &session,
+        &mut events,
+        &mut adapter,
+        r#"{"type":"model_command_accepted","model":"claude-sonnet-5"}"#,
+    );
+    let account_default = after_an_answer(
+        &session,
+        &mut events,
+        &mut adapter,
+        r#"{"type":"model_command_accepted","model":"default"}"#,
+    );
+
+    assert_eq!(sent.model.as_deref(), Some("claude-opus-5"));
+    assert_eq!(refused.model.as_deref(), Some("claude-opus-5"));
+    assert_eq!(accepted.model.as_deref(), Some("claude-sonnet-5"));
+    assert_eq!(account_default.model.as_deref(), Some("default"));
+    session.stop();
+}
+
+#[test]
+fn a_typed_model_of_another_configuration_moves_the_pair_there_and_an_alias_brings_it_back() {
+    let (transport, mut adapter) = wire(fast());
+    adapter.say_ready();
+    let mut plan = plan();
+    plan.provider = Provider {
+        kind: LlmProviderKind::Local,
+        entry_id: "local".to_string(),
+        entry_model: Some("qwen3".to_string()),
+        other_entries: vec!["openrouter".to_string()],
+    };
+    plan.conversation = Some(crate::compose::session_env_test_support::conversation(
+        "local",
+        Some("qwen3"),
+    ));
+    let (session, mut events) = connect(transport, plan, fast(), None, None).expect("starts");
+    let started = session.conversation().expect("a pair").pair;
+
+    let elsewhere = after_an_answer(
+        &session,
+        &mut events,
+        &mut adapter,
+        r#"{"type":"model_command_accepted","model":"openrouter/vendor/x"}"#,
+    );
+    let back = after_an_answer(
+        &session,
+        &mut events,
+        &mut adapter,
+        r#"{"type":"model_command_accepted","model":"opus"}"#,
+    );
+
+    assert_eq!(elsewhere.configuration_id, "openrouter");
+    assert_eq!(elsewhere.model.as_deref(), Some("vendor/x"));
+    assert_eq!(back, started);
     session.stop();
 }
 
@@ -1214,6 +1385,7 @@ fn the_model_a_provider_needs_is_imposed_after_the_session_init_and_a_failure_is
         kind: LlmProviderKind::Local,
         entry_id: "local-1".to_string(),
         entry_model: Some("qwen".to_string()),
+        other_entries: Vec::new(),
     };
     let (session, mut events) = connect(transport, plan, fast(), None, None).expect("starts");
     let _ = adapter.hear();
