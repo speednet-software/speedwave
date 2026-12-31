@@ -4,6 +4,8 @@
 > **Date:** 2026-09-23
 > **Context:** SPEED-388 adds parallel chat tabs. Desktop chat state was a single `Arc<Mutex<ChatSession>>` behind one process-global start lock (`START_SERIALIZE`); every Tauri chat command implicitly addressed the one session the app could ever run. A second concurrent conversation on the same project needs a second live `claude` process, a second control channel, and a way to tell one tab's stream chunks and session-info events from another's, without breaking the single-tab behavior this PR must preserve. This is PR 1 of SPEED-388: it lands the registry, the identity model and the event plumbing. The tab bar UI, per-tab frontend stores and container memory scaling are later PRs.
 
+> **Amendment (2026-12-31):** [ADR-149](ADR-149-chat-session-module-outside-tauri.md) moves the session into `crates/speedwave-runtime/src/chat/` and the registry into `ChatService`, which Desktop holds as Tauri state. Where the text below names `desktop/src-tauri/src/chat_registry.rs`, `chat.rs`, `history.rs`, `control_channel.rs` or `pii_display.rs`, or says `SharedChatSessions` is Tauri state built in `main.rs`, the thing is now in that module. The identifiers, the transcript claim and the per-tab start serializer are unchanged.
+
 ## Decision
 
 ### 1. A tab-keyed registry replaces the singleton session
