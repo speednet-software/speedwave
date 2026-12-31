@@ -11,7 +11,7 @@ paths:
   - 'desktop/src-tauri/src/llm_configurations_cmd.rs'
   - 'desktop/src-tauri/src/containers_cmd.rs'
   - 'desktop/src-tauri/src/http_util.rs'
-  - 'desktop/src/src/app/settings/llm-provider/**'
+  - 'desktop/src/src/app/settings/llm-configurations/**'
   - 'docs/adr/ADR-040-remove-litellm-direct-provider-injection.md'
   - 'docs/adr/ADR-041-local-llm-model-discovery.md'
   - 'docs/adr/ADR-073-embedded-per-project-speedwave-proxy.md'
