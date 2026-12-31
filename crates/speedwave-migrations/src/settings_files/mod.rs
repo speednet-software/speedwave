@@ -181,6 +181,7 @@ mod tests {
                 "claude",
                 "effort_pin",
                 "integrations",
+                "llm",
                 "plugin_settings",
                 "policy",
                 "read_only"
@@ -204,22 +205,27 @@ mod tests {
             portal["claude"]["settings"],
             json!({"permissions": {"deny": ["Bash(rm:*)"]}})
         );
-        let llm = &portal["claude"]["llm"];
-        assert_eq!(llm["model"], json!("claude-sonnet-4-5"));
-        assert_eq!(llm["schema_version"], json!(3));
+        assert_eq!(portal["claude"].get("llm"), None);
+        let llm = &portal["llm"];
         assert_eq!(llm["proxy_enabled"], json!(true));
         assert_eq!(
-            llm["active"],
-            json!({"provider_id": "workstation", "model": "qwen2.5-coder"})
+            llm["default"],
+            json!({"harness": "claude-code", "model": "qwen2.5-coder", "configuration_id": "workstation"})
         );
-        assert_eq!(llm["providers"][1]["id"], json!("workstation"));
-        assert_eq!(llm["providers"][1]["kind"], json!("local"));
+        assert_eq!(llm["configurations"][0]["kind"], json!("anthropic_oauth"));
         assert_eq!(
-            llm["providers"][1]["base_url"],
-            json!("http://host.docker.internal:1234")
+            llm["configurations"][1],
+            json!({
+                "id": "workstation",
+                "kind": "local",
+                "name": "Local server",
+                "base_url": "http://host.docker.internal:1234",
+                "model": "qwen2.5-coder",
+                "context_tokens": 32768,
+                "has_api_key": true,
+                "has_custom_headers": false,
+            })
         );
-        assert_eq!(llm["providers"][1]["context_tokens"], json!(32768));
-        assert_eq!(llm["providers"][1]["has_api_key"], json!(true));
         let integrations = &portal["integrations"];
         assert_eq!(integrations["slack"], json!({"enabled": true}));
         assert_eq!(
@@ -258,14 +264,17 @@ mod tests {
         let billing = read_json(&tmp.path().join("projects/acme-billing/settings.json"));
         assert_eq!(
             keys(&billing),
-            vec!["claude", "integrations", "selected_ide"]
+            vec!["claude", "integrations", "llm", "selected_ide"]
         );
         assert_eq!(
             billing["selected_ide"],
             json!({"ide_name": "Example IDE", "port": 41234})
         );
         assert_eq!(billing["claude"]["env"], json!({"TEAM": "billing"}));
-        assert_eq!(billing["claude"]["llm"]["provider"], json!("anthropic"));
+        assert_eq!(
+            billing["llm"]["default"],
+            json!({"harness": "claude-code", "configuration_id": "anthropic"})
+        );
         assert_eq!(
             billing["integrations"],
             json!({"sharepoint": {"enabled": true}})
