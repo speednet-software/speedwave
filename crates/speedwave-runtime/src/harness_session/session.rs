@@ -57,6 +57,8 @@ const MAX_EXPORT_BYTES: usize = 32 * 1024 * 1024;
 
 const MAX_STDERR_LINE_BYTES: u64 = 16 * 1024;
 
+const MODEL_SETTING_REFUSED: &str = "this setting would change the model of every new chat of the project; type /model to change the model of this chat";
+
 /// Id of the harness process of the session in the container, shared with whoever has to reap it when the application ends.
 #[derive(Clone, Default)]
 pub struct InstanceSlot(Arc<Mutex<Option<String>>>);
@@ -573,7 +575,7 @@ impl HarnessSession {
         let within_pin = requested
             .map(|requested| self.typed_within_pin(requested))
             .transpose()
-            .map_err(|departure| SessionError::Invalid(departure.to_string()))?;
+            .map_err(SessionError::Invalid)?;
         let shared = self.shared();
         shared.ensure_running()?;
         if requested.is_some() {
@@ -680,7 +682,7 @@ impl HarnessSession {
         }
     }
 
-    fn typed_within_pin(&self, requested: TypedModel<'_>) -> Result<Option<String>, PinDeparture> {
+    fn typed_within_pin(&self, requested: TypedModel<'_>) -> Result<Option<String>, String> {
         let pinned_model = self
             .owner
             .launched
@@ -688,11 +690,19 @@ impl HarnessSession {
             .as_ref()
             .and_then(PinnedDefault::model);
         match (requested, pinned_model) {
-            (TypedModel::Setting(_), Some(pinned)) => Err(PinDeparture::Model(pinned.to_string())),
-            (TypedModel::Setting(asked), None) => self.model_within_pin(asked).map(|_| None),
+            (TypedModel::Setting(_), Some(pinned)) => {
+                Err(PinDeparture::Model(pinned.to_string()).to_string())
+            }
+            (TypedModel::Setting(asked), None) => Err(self
+                .model_within_pin(asked)
+                .err()
+                .map_or(MODEL_SETTING_REFUSED.to_string(), |departure| {
+                    departure.to_string()
+                })),
             (TypedModel::Command(asked), _) => self
                 .model_within_pin(asked)
-                .map(|model| Some(model).filter(|model| model != asked)),
+                .map(|model| Some(model).filter(|model| model != asked))
+                .map_err(|departure| departure.to_string()),
         }
     }
 

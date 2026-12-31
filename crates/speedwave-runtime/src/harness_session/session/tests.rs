@@ -724,6 +724,29 @@ fn every_way_to_type_another_model_is_refused_under_a_pinned_model() {
 }
 
 #[test]
+fn a_typed_setting_of_the_model_every_new_chat_starts_is_refused_and_leaves_the_pair() {
+    let (session, _events, mut adapter) =
+        started_on(LlmProviderKind::AnthropicOauth, "claude-opus-5");
+    let started = session.conversation();
+
+    for typed in ["/config model=sonnet", "/settings theme=dark Model=default"] {
+        let refused = session.send_message(&text(typed)).expect_err("refused");
+
+        assert!(refused.to_string().contains("/model"), "{refused}");
+    }
+
+    session.send_message(&text("/model sonnet")).expect("sent");
+    assert_eq!(
+        adapter.hear(),
+        CoreMessage::UserMessage {
+            blocks: text("/model sonnet")
+        }
+    );
+    assert_eq!(session.conversation(), started);
+    session.stop();
+}
+
+#[test]
 fn a_pinned_configuration_refuses_a_model_of_another_configuration_picked_or_typed() {
     const PINNED: &str = "the policy of your organization sets the LLM configuration of this project to 'anthropic', so a session cannot start on another one";
     let (session, _events, mut adapter) = started_under(None, beside_openrouter());
