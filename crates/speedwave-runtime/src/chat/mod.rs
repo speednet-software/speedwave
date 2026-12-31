@@ -20,10 +20,7 @@ pub use control_channel::{
     ModelScopedWindow, ModelSwitchFailedEvent, ModelSwitchOutcome, PlanUsage, RateLimits,
     RateWindow, SessionInfo, SessionInfoEvent, SessionInfoState,
 };
-pub use events::{
-    ChatEvent, ChatHost, ChatSnapshot, ChatSubscription, SessionEvent, TabSnapshot, TurnBuffer,
-    CHAT_EVENT_CAPACITY,
-};
+pub use events::{ChatEvent, ChatHost, ChatSnapshot, SessionEvent, TabSnapshot, TurnBuffer};
 pub use history::{
     last_session_model_impl, validate_session_id, ConversationMessage, ConversationSummary,
     ConversationTranscript, MessageBlock,
@@ -34,7 +31,7 @@ pub use retry::RetryError;
 pub use service::{ChatService, TabSessionInfo};
 pub use session::{
     claude_container_name, StreamChunk, SubagentCall, TabStreamChunk, TaskState, TurnOrigin,
-    TurnUsage, UsageInfo, WireContentBlock,
+    TurnUsage, WireContentBlock,
 };
 pub use session_title::TitleChangedEvent;
 pub use workflow_progress::{WorkflowAgent, WorkflowPhase};

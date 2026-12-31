@@ -120,13 +120,13 @@ pub mod api {
         pub use crate::chat::{
             build_picker, claude_container_name, ensure_effort_pin_migrated,
             last_session_model_impl, plan_for, validate_session_id, validate_tab_id, AccountInfo,
-            ChatEvent, ChatHost, ChatService, ChatSnapshot, ChatSubscription, ContextCategory,
-            ContextKind, ContextUsage, ExtraUsage, ModelPicker, ModelRow, ModelScopedWindow,
+            ChatEvent, ChatHost, ChatService, ChatSnapshot, ContextCategory, ContextKind,
+            ContextUsage, ExtraUsage, ModelPicker, ModelRow, ModelScopedWindow,
             ModelSwitchFailedEvent, ModelSwitchOutcome, PickerRow, PlanUsage, RateLimits,
             RateWindow, RetryError, SessionEvent, SessionInfo, SessionInfoEvent, SessionInfoState,
             StreamChunk, SubagentCall, TabSessionInfo, TabSnapshot, TabStreamChunk, TaskState,
-            TitleChangedEvent, TurnBuffer, TurnOrigin, TurnUsage, UsageInfo, WireContentBlock,
-            WorkflowAgent, WorkflowPhase, CHAT_EVENT_CAPACITY,
+            TitleChangedEvent, TurnBuffer, TurnOrigin, TurnUsage, WireContentBlock, WorkflowAgent,
+            WorkflowPhase,
         };
         /// Transcript types of `chat`, apart from `stream::state_tree::MessageBlock`.
         pub mod history {

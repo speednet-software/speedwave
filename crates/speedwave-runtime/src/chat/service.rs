@@ -2,9 +2,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::chat::cards::{
-    open_card, remove_card, remove_project_cards, set_active_card, CardUpdate,
-};
+use crate::chat::cards::{open_card, remove_card, remove_project_cards, set_active_card};
 use crate::chat::chat_registry::{
     self, close_project_chat_sessions, ChatSessions, SharedChatSessions,
 };
@@ -53,11 +51,6 @@ impl ChatService {
     }
 
     /// Subscribes to the events published from now on, with the state they continue from.
-    ///
-    /// The snapshot and the receiver are taken under the locks events are published under, so
-    /// the first event the receiver yields follows the snapshot with no gap and no duplicate.
-    /// A receiver that gets `RecvError::Lagged` calls `subscribe()` again and rebuilds its
-    /// state from the snapshot.
     pub fn subscribe(&self) -> ChatSubscription {
         self.ctx.subscribe(|| self.registry.tab_identities())
     }
@@ -73,8 +66,6 @@ impl ChatService {
     }
 
     /// Starts a session in a tab, resuming a conversation when `resume_session_id` is given.
-    ///
-    /// A fresh process runs no turn, so the card of the tab stops reporting one.
     pub fn start(
         &self,
         project: &str,
@@ -93,9 +84,7 @@ impl ChatService {
             model,
             Arc::clone(&self.registry),
             self.ctx.clone(),
-        )?;
-        self.ctx
-            .edit_cards(|open| Ok(CardUpdate::session_started().apply(open, tab_id)))
+        )
     }
 
     /// Sends a user message to the session of a tab.
@@ -270,9 +259,7 @@ impl ChatService {
         Ok(summaries)
     }
 
-    /// Reads a conversation, detokenized for display.
-    ///
-    /// With `until_offset` it reads only the transcript lines that start before that byte.
+    /// Reads a conversation, detokenized for display, up to `until_offset` when given.
     pub fn conversation(
         &self,
         project: &str,
@@ -855,5 +842,59 @@ mod tests {
         let card = saved_cards(dir.path()).cards.remove(0);
         assert_eq!(card.session_id.as_deref(), Some(SESSION_ID));
         assert!(!card.turn_in_progress);
+    }
+
+    #[test]
+    fn a_resumed_session_gives_its_card_the_conversation_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = service_in(dir.path().to_path_buf());
+        chat.open_card(TEST_TAB_ID, "acme").unwrap();
+        let mut events = chat.subscribe().events;
+
+        chat.ctx.session_started(TEST_TAB_ID, Some(SESSION_ID));
+
+        let saved = saved_cards(dir.path()).cards.remove(0);
+        let shown = chat.subscribe().snapshot.cards.cards.remove(0);
+        assert_eq!(saved.session_id.as_deref(), Some(SESSION_ID));
+        assert_eq!(shown.session_id.as_deref(), Some(SESSION_ID));
+        assert_eq!(drain_cards_changed(&mut events).len(), 1);
+    }
+
+    #[test]
+    fn a_fresh_session_clears_the_conversation_id_of_its_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = service_in(dir.path().to_path_buf());
+        chat.open_card(TEST_TAB_ID, "acme").unwrap();
+        publish_chunk(&chat, result_for(SESSION_ID));
+        let mut events = chat.subscribe().events;
+
+        chat.ctx.session_started(TEST_TAB_ID, None);
+
+        assert_eq!(saved_cards(dir.path()).cards[0].session_id, None);
+        assert_eq!(chat.subscribe().snapshot.cards.cards[0].session_id, None);
+        assert_eq!(drain_cards_changed(&mut events).len(), 1);
+    }
+
+    #[test]
+    fn replacing_the_session_of_a_tab_drops_the_turn_of_the_old_one() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        chat.ctx.publish(ChatEvent::SessionInfo(SessionInfoEvent {
+            project: "proj".to_string(),
+            tab_id: TEST_TAB_ID.to_string(),
+            status: SessionInfoState::Pending,
+        }));
+        chat.ctx.mark_history_until(TEST_TAB_ID, Some(18234));
+        publish_chunk(&chat, turn_started());
+        publish_chunk(&chat, text("old"));
+
+        chat.ctx.reset_turn(TEST_TAB_ID);
+        publish_chunk(&chat, text("after the swap, outside a turn"));
+
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+        assert!(tab.turn.chunks.is_empty());
+        assert!(!tab.turn.truncated);
+        assert_eq!(tab.history_until, None);
+        assert_eq!(tab.session_info, SessionInfoState::Pending);
     }
 }

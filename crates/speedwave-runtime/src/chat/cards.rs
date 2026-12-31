@@ -7,7 +7,6 @@ use crate::session::{is_session_id, read_open_cards, OpenCard, OpenCards};
 
 const MSG_UNKNOWN_CARD: &str = "unknown chat card";
 
-/// Keeps the saved cards that are valid, belong to a registered project and fit the tab limit.
 fn restorable(saved: OpenCards, registered: &[String]) -> OpenCards {
     let total = saved.cards.len();
     let cards: Vec<OpenCard> = saved
@@ -31,7 +30,6 @@ fn restorable(saved: OpenCards, registered: &[String]) -> OpenCards {
     }
 }
 
-/// Reads the saved cards for a new service; an unreadable project list drops no card.
 pub(crate) fn load_cards(data_dir: &Path) -> OpenCards {
     load_cards_among(data_dir, crate::project::registered_project_names)
 }
@@ -109,9 +107,8 @@ fn remove_cards_where(open: &mut OpenCards, gone: impl Fn(&OpenCard) -> bool) ->
     open.cards.len() < before
 }
 
-/// What a chunk changes on the card of its tab.
 pub(crate) struct CardUpdate {
-    session_id: Option<String>,
+    session_id: Option<Option<String>>,
     turn_in_progress: Option<bool>,
 }
 
@@ -125,7 +122,7 @@ impl CardUpdate {
             | StreamChunk::Result { session_id: id, .. }
                 if is_session_id(id) =>
             {
-                Some(id.clone())
+                Some(Some(id.clone()))
             }
             _ => None,
         };
@@ -140,9 +137,9 @@ impl CardUpdate {
         })
     }
 
-    pub(crate) fn session_started() -> Self {
+    pub(crate) fn session_started(resumed: Option<&str>) -> Self {
         Self {
-            session_id: None,
+            session_id: Some(resumed.map(str::to_string)),
             turn_in_progress: Some(false),
         }
     }
@@ -151,12 +148,15 @@ impl CardUpdate {
         let Some(card) = open.cards.iter_mut().find(|card| card.card_id == tab_id) else {
             return false;
         };
-        let session_changed = self.session_id.is_some() && self.session_id != card.session_id;
+        let session_changed = self
+            .session_id
+            .as_ref()
+            .is_some_and(|session_id| *session_id != card.session_id);
         let turn_changed = self
             .turn_in_progress
             .is_some_and(|turn| turn != card.turn_in_progress);
-        if session_changed {
-            card.session_id.clone_from(&self.session_id);
+        if let Some(session_id) = &self.session_id {
+            card.session_id.clone_from(session_id);
         }
         if let Some(turn) = self.turn_in_progress {
             card.turn_in_progress = turn;
@@ -212,6 +212,7 @@ mod tests {
 
     const ID_B: &str = "550e8400-e29b-41d4-a716-446655440001";
     const SESSION: &str = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
+    const SESSION_B: &str = "6ba7b811-9dad-11d1-80b4-00c04fd430c8";
 
     fn card(id: &str, project: &str, session: Option<&str>) -> OpenCard {
         OpenCard {
@@ -513,16 +514,25 @@ mod tests {
     }
 
     #[test]
-    fn a_started_session_clears_the_turn_flag_and_keeps_the_session_id() {
+    fn a_resumed_session_takes_the_conversation_id_and_clears_the_turn_flag() {
         let held = OpenCard {
             turn_in_progress: true,
             ..card(ID, "acme", Some(SESSION))
         };
         let mut open = saved(vec![held], ID);
 
-        assert!(CardUpdate::session_started().apply(&mut open, ID));
-        assert!(!CardUpdate::session_started().apply(&mut open, ID));
+        assert!(CardUpdate::session_started(Some(SESSION_B)).apply(&mut open, ID));
+        assert!(!CardUpdate::session_started(Some(SESSION_B)).apply(&mut open, ID));
 
-        assert_eq!(open.cards, vec![card(ID, "acme", Some(SESSION))]);
+        assert_eq!(open.cards, vec![card(ID, "acme", Some(SESSION_B))]);
+    }
+
+    #[test]
+    fn a_fresh_session_clears_the_conversation_id() {
+        let mut open = saved(vec![card(ID, "acme", Some(SESSION))], ID);
+
+        assert!(CardUpdate::session_started(None).apply(&mut open, ID));
+
+        assert_eq!(open.cards, vec![card(ID, "acme", None)]);
     }
 }

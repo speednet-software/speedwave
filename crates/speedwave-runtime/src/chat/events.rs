@@ -11,10 +11,8 @@ use crate::chat::session::{ends_turn, StreamChunk};
 use crate::chat::session_title::TitleChangedEvent;
 use crate::session::{write_open_cards, OpenCards, QueuedMessageService};
 
-/// Events a subscriber may fall behind by before it gets `RecvError::Lagged`.
-pub const CHAT_EVENT_CAPACITY: usize = 1024;
+pub(crate) const CHAT_EVENT_CAPACITY: usize = 1024;
 
-/// Size of the fragments of one turn the service keeps, as the sum of their JSON lengths.
 pub(super) const MAX_TURN_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 
 /// Moment of a chat session that the user should hear about.
@@ -109,14 +107,8 @@ pub struct ChatSnapshot {
     pub tabs: Vec<TabSnapshot>,
 }
 
-/// A subscription to the events of the chat service.
-///
-/// A receiver that gets `RecvError::Lagged` has lost events and calls `subscribe()` again to
-/// rebuild its state from the new snapshot.
 pub struct ChatSubscription {
-    /// State at the moment of the subscription.
     pub snapshot: ChatSnapshot,
-    /// Events published after `snapshot` was taken, with no gap and no duplicate.
     pub events: broadcast::Receiver<ChatEvent>,
 }
 
@@ -149,11 +141,15 @@ impl TabState {
             self.push(chunk);
         }
         if ends {
-            self.turn = TurnBuffer::default();
-            self.turn_bytes = 0;
-            self.in_turn = false;
-            self.history_until = None;
+            self.reset_turn();
         }
+    }
+
+    fn reset_turn(&mut self) {
+        self.turn = TurnBuffer::default();
+        self.turn_bytes = 0;
+        self.in_turn = false;
+        self.history_until = None;
     }
 
     fn push(&mut self, chunk: &StreamChunk) {
@@ -313,6 +309,17 @@ impl ChatContext {
             .entry(tab_id.to_string())
             .or_default()
             .history_until = history_until;
+    }
+
+    pub(crate) fn reset_turn(&self, tab_id: &str) {
+        if let Some(tab) = self.lock_state().tabs.get_mut(tab_id) {
+            tab.reset_turn();
+        }
+    }
+
+    pub(crate) fn session_started(&self, tab_id: &str, resumed: Option<&str>) {
+        let _ =
+            self.edit_cards(|open| Ok(CardUpdate::session_started(resumed).apply(open, tab_id)));
     }
 
     pub(crate) fn forget_tab(&self, tab_id: &str) {

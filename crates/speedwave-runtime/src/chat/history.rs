@@ -1082,11 +1082,7 @@ pub(crate) fn get_conversation(
     get_conversation_impl(consts::data_dir(), project, session_id, until_offset)
 }
 
-pub(crate) fn transcript_len(project: &str, session_id: &str) -> Option<u64> {
-    transcript_len_impl(consts::data_dir(), project, session_id)
-}
-
-fn transcript_len_impl(data_dir: &Path, project: &str, session_id: &str) -> Option<u64> {
+pub(crate) fn transcript_len_impl(data_dir: &Path, project: &str, session_id: &str) -> Option<u64> {
     let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
     match fs::metadata(path) {
         Ok(meta) => Some(meta.len()),

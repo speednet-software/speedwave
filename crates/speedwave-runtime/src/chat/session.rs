@@ -12,6 +12,7 @@ use crate::stream::{
 use crate::{claude_settings, config, consts, runtime};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -494,16 +495,11 @@ fn publish_session_event(ctx: &ChatContext, project: &str, tab_id: &str, kind: S
     });
 }
 
-/// Token usage Claude Code reports with a result.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct UsageInfo {
-    /// Input tokens.
     pub input_tokens: u64,
-    /// Output tokens.
     pub output_tokens: u64,
-    /// Cache read tokens.
     pub cache_read_tokens: Option<u64>,
-    /// Cache write tokens.
     pub cache_write_tokens: Option<u64>,
 }
 
@@ -2286,6 +2282,7 @@ fn turn_end_event(chunks: &[StreamChunk]) -> Option<SessionEvent> {
 
 fn mark_turn_start(
     ctx: &ChatContext,
+    data_dir: &Path,
     tab_id: &str,
     project: &str,
     transcript: &Mutex<Option<String>>,
@@ -2294,7 +2291,8 @@ fn mark_turn_start(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    let history_until = session_id.and_then(|id| history::transcript_len(project, &id));
+    let history_until =
+        session_id.and_then(|id| history::transcript_len_impl(data_dir, project, &id));
     ctx.mark_history_until(tab_id, history_until);
 }
 
@@ -2571,6 +2569,7 @@ impl ChatSession {
         allow_log_truncate: bool,
         model_override: Option<&str>,
     ) -> anyhow::Result<()> {
+        ctx.reset_turn(&self.tab_id);
         let rt = runtime::detect_runtime();
         crate::chat::pin::ensure_effort_pin_migrated(&self.project_name)
             .map_err(|e| anyhow::anyhow!(e))?;
@@ -2761,6 +2760,7 @@ impl ChatSession {
 
         self.running
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        ctx.session_started(&self.tab_id, resume_session_id);
         let h = std::thread::spawn(move || {
             let mut parser = StreamParser::new();
             parser.set_slash_project(slash_project, consts::data_dir());
@@ -3014,6 +3014,7 @@ impl ChatSession {
                     if matches!(chunk, StreamChunk::TurnStarted { .. }) {
                         mark_turn_start(
                             &ctx,
+                            consts::data_dir(),
                             &tab_id_for_reader,
                             &project_for_reader,
                             &transcript_for_reader,
@@ -12301,5 +12302,49 @@ mod tests {
             entry.expect("system text is logged").message,
             "message: 18 chars, actionable pattern: hit your limit"
         );
+    }
+
+    #[test]
+    fn the_history_mark_is_the_transcript_size_when_the_turn_start_is_published() {
+        use crate::chat::events::{test_support, TabIdentity};
+
+        const TAB: &str = "550e8400-e29b-41d4-a716-446655440000";
+        const ID: &str = "abcdef01-2345-6789-abcd-ef0123456789";
+        let data_dir = tempfile::tempdir().unwrap();
+        let dir = history::sessions_dir_impl(data_dir.path(), "proj");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{ID}.jsonl"));
+        std::fs::write(&path, "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n").unwrap();
+        let before_turn = std::fs::metadata(&path).unwrap().len();
+        let ctx = test_support::context();
+        let transcript = Mutex::new(Some(ID.to_string()));
+
+        mark_turn_start(&ctx, data_dir.path(), TAB, "proj", &transcript);
+        emit_sanitized_chunk(
+            &ctx,
+            TAB,
+            StreamChunk::TurnStarted {
+                origin: TurnOrigin::User,
+            },
+            &DisplayPolicy::default(),
+        );
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"{\"type\":\"user\"}\n").unwrap();
+        let grown = std::fs::metadata(&path).unwrap().len();
+
+        let snapshot = ctx.subscribe(|| {
+            vec![TabIdentity {
+                tab_id: TAB.to_string(),
+                project: "proj".to_string(),
+                session_id: Some(ID.to_string()),
+                running: true,
+            }]
+        });
+
+        assert!(grown > before_turn);
+        assert_eq!(snapshot.snapshot.tabs[0].history_until, Some(before_turn));
     }
 }
