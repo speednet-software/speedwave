@@ -8,7 +8,6 @@ use crate::reconcile::SharedIdeBridge;
 use crate::session_info::SessionInfoState;
 use crate::session_usage::{self, ContextUsage, PlanUsage};
 use crate::types::check_project;
-use crate::MSG_NOT_AUTHENTICATED;
 use crate::{containers_cmd, ide_bridges, session_refresh};
 use speedwave_runtime::api::chat_history::{ChatHistory, RecordedConversation};
 use speedwave_runtime::api::consts;
@@ -16,6 +15,7 @@ use speedwave_runtime::api::harness_session::{
     self, CheckedStart, ControlError, ControlQuery, HarnessSession, ModelSwitchOutcome,
     WireContentBlock,
 };
+use speedwave_runtime::api::llm_configurations;
 use speedwave_runtime::api::llm_selection::{ConversationPair, Pick, Start};
 use tauri::Manager;
 
@@ -126,7 +126,10 @@ fn start_session_inner(
             containers_cmd::ensure_exec_healthy(rt, project, container)
         })?;
         if !authed {
-            anyhow::bail!("{}", MSG_NOT_AUTHENTICATED);
+            anyhow::bail!(
+                "{}",
+                not_signed_in(&configuration_name(project, checked.configuration_id()))
+            );
         }
         Ok(())
     })
@@ -169,6 +172,16 @@ pub(crate) fn recorded_conversation(
 pub(crate) fn check_start(project: &str, start: &Start) -> Result<CheckedStart, String> {
     crate::pin_cmd::ensure_effort_pin_migrated(project)?;
     harness_session::check_start(project, start).map_err(|e| e.to_string())
+}
+
+fn configuration_name(project: &str, id: &str) -> String {
+    llm_configurations::configuration(project, id).map_or_else(|_| id.to_string(), |view| view.name)
+}
+
+fn not_signed_in(configuration: &str) -> String {
+    format!(
+        "Claude is not authenticated for '{configuration}'. Sign in to it in the LLM configurations of the project."
+    )
 }
 
 fn kept_session_error(e: impl std::fmt::Display) -> String {
@@ -1383,10 +1396,11 @@ mod tests {
 
     #[test]
     fn a_kept_session_error_keeps_the_sign_in_wording_the_frontend_matches() {
-        let refused = kept_session_error(anyhow::anyhow!("{}", crate::MSG_NOT_AUTHENTICATED));
+        let refused = kept_session_error(not_signed_in("Team subscription"));
 
         assert!(refused.starts_with(MSG_SESSION_KEPT), "{refused}");
         assert!(refused.contains("not authenticated"), "{refused}");
+        assert!(refused.contains("'Team subscription'"), "{refused}");
     }
 
     #[test]

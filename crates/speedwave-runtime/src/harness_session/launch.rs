@@ -64,6 +64,11 @@ impl CheckedStart {
         self.left.as_ref()
     }
 
+    /// The configuration the start runs on.
+    pub fn configuration_id(&self) -> &str {
+        self.settled.conversation.configuration_id()
+    }
+
     /// The conversation the start continues.
     pub fn continues(&self) -> Option<&str> {
         let resume = self.inputs.resume.as_ref();

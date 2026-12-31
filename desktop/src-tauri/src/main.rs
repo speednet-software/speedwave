@@ -153,9 +153,6 @@ fn blocked_navigation_origin(url: &url::Url) -> String {
 
 static WATCHDOG_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub(crate) const MSG_NOT_AUTHENTICATED: &str =
-    "Claude is not authenticated. Please authenticate first.";
-
 use diagnostics::export_diagnostics;
 use window::should_debounce;
 use window::{
