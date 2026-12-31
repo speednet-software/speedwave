@@ -24,12 +24,8 @@ export type CommandName =
   | 'factory_reset'
   | 'get_llm_config'
   | 'get_active_provider_summary'
-  | 'get_default_base_url'
-  | 'get_openrouter_default_model'
   | 'list_anthropic_models'
-  | 'set_llm_provider_key'
   | 'set_provider_model'
-  | 'clear_active_llm_provider'
   | 'get_secret_store_status'
   | 'reset_secret_store'
   | 'get_access_settings'
@@ -66,10 +62,7 @@ export type CommandName =
   | 'get_llm_usage'
   | 'get_usage_for_response'
   | 'get_conversation_cost'
-  | 'save_api_key'
-  | 'delete_api_key'
   | 'get_auth_status'
-  | 'anthropic_logout'
   | 'start_oauth_login'
   | 'open_url'
   | 'get_platform'
@@ -284,20 +277,6 @@ export function getActiveProviderSummary<T = unknown>(
   return tauri.invoke<T>('get_active_provider_summary', ...rest);
 }
 
-export function getDefaultBaseUrl<T = unknown>(
-  tauri: TauriInvoker,
-  ...rest: CommandRest
-): Promise<T> {
-  return tauri.invoke<T>('get_default_base_url', ...rest);
-}
-
-export function getOpenrouterDefaultModel<T = unknown>(
-  tauri: TauriInvoker,
-  ...rest: CommandRest
-): Promise<T> {
-  return tauri.invoke<T>('get_openrouter_default_model', ...rest);
-}
-
 export function listAnthropicModels<T = unknown>(
   tauri: TauriInvoker,
   ...rest: CommandRest
@@ -305,25 +284,11 @@ export function listAnthropicModels<T = unknown>(
   return tauri.invoke<T>('list_anthropic_models', ...rest);
 }
 
-export function setLlmProviderKey<T = unknown>(
-  tauri: TauriInvoker,
-  ...rest: CommandRest
-): Promise<T> {
-  return tauri.invoke<T>('set_llm_provider_key', ...rest);
-}
-
 export function setProviderModel<T = unknown>(
   tauri: TauriInvoker,
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('set_provider_model', ...rest);
-}
-
-export function clearActiveLlmProvider<T = unknown>(
-  tauri: TauriInvoker,
-  ...rest: CommandRest
-): Promise<T> {
-  return tauri.invoke<T>('clear_active_llm_provider', ...rest);
 }
 
 export function getSecretStoreStatus<T = unknown>(
@@ -545,23 +510,8 @@ export function getConversationCost<T = unknown>(
   return tauri.invoke<T>('get_conversation_cost', ...rest);
 }
 
-export function saveApiKey<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
-  return tauri.invoke<T>('save_api_key', ...rest);
-}
-
-export function deleteApiKey<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
-  return tauri.invoke<T>('delete_api_key', ...rest);
-}
-
 export function getAuthStatus<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
   return tauri.invoke<T>('get_auth_status', ...rest);
-}
-
-export function anthropicLogout<T = unknown>(
-  tauri: TauriInvoker,
-  ...rest: CommandRest
-): Promise<T> {
-  return tauri.invoke<T>('anthropic_logout', ...rest);
 }
 
 export function startOauthLogin<T = unknown>(

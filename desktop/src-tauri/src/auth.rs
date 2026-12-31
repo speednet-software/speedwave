@@ -1,17 +1,5 @@
-use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
+use speedwave_secret_store::{secret_exists_in, SecretName};
 use std::path::Path;
-
-pub(crate) fn save_api_key_in(data_dir: &Path, project: &str, api_key: &str) -> anyhow::Result<()> {
-    let name = SecretName::anthropic_api_key(project)?;
-    SecretStore::open(data_dir)?.write(&name, api_key)?;
-    Ok(())
-}
-
-pub(crate) fn delete_api_key_in(data_dir: &Path, project: &str) -> anyhow::Result<()> {
-    let name = SecretName::anthropic_api_key(project)?;
-    SecretStore::open(data_dir)?.delete(&name)?;
-    Ok(())
-}
 
 pub(crate) fn has_api_key_in(data_dir: &Path, project: &str) -> bool {
     SecretName::anthropic_api_key(project)
@@ -26,74 +14,25 @@ pub(crate) fn has_api_key_in(data_dir: &Path, project: &str) -> bool {
 )]
 mod tests {
     use super::*;
+    use speedwave_secret_store::SecretStore;
 
-    fn read_back(data_dir: &Path, project: &str) -> Option<String> {
-        let name = SecretName::anthropic_api_key(project).unwrap();
-        SecretStore::open(data_dir)
+    #[test]
+    fn a_stored_key_is_reported_for_its_own_project() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let name = SecretName::anthropic_api_key("with-key").unwrap();
+        SecretStore::open(data_dir.path())
             .unwrap()
-            .read(&name)
-            .unwrap()
-            .map(|v| v.to_string())
-    }
+            .write(&name, "sk-ant-test")
+            .unwrap();
 
-    #[test]
-    fn save_api_key_is_readable_through_the_store_and_in_no_plaintext_file() {
-        let data_dir = tempfile::tempdir().unwrap();
-        save_api_key_in(data_dir.path(), "auth-store", "sk-ant-SENTINEL-1016").unwrap();
-
-        assert!(has_api_key_in(data_dir.path(), "auth-store"));
-        assert_eq!(
-            read_back(data_dir.path(), "auth-store").as_deref(),
-            Some("sk-ant-SENTINEL-1016")
-        );
-        assert!(
-            crate::types::test_support::files_containing(data_dir.path(), "SENTINEL-1016")
-                .is_empty(),
-            "the key must not appear in any file of the data dir"
-        );
-    }
-
-    #[test]
-    fn save_api_key_overwrites_existing_value() {
-        let data_dir = tempfile::tempdir().unwrap();
-        save_api_key_in(data_dir.path(), "auth-overwrite", "old-key").unwrap();
-        save_api_key_in(data_dir.path(), "auth-overwrite", "new-key").unwrap();
-
-        assert!(has_api_key_in(data_dir.path(), "auth-overwrite"));
-        assert_eq!(
-            read_back(data_dir.path(), "auth-overwrite").as_deref(),
-            Some("new-key")
-        );
-    }
-
-    #[test]
-    fn delete_api_key_removes_the_secret() {
-        let data_dir = tempfile::tempdir().unwrap();
-        save_api_key_in(data_dir.path(), "auth-delete", "sk-key").unwrap();
-        assert!(has_api_key_in(data_dir.path(), "auth-delete"));
-
-        delete_api_key_in(data_dir.path(), "auth-delete").unwrap();
-        assert!(!has_api_key_in(data_dir.path(), "auth-delete"));
-        assert_eq!(read_back(data_dir.path(), "auth-delete"), None);
-    }
-
-    #[test]
-    fn delete_api_key_without_a_key_succeeds() {
-        let data_dir = tempfile::tempdir().unwrap();
-        delete_api_key_in(data_dir.path(), "auth-delete-none").unwrap();
+        assert!(has_api_key_in(data_dir.path(), "with-key"));
+        assert!(!has_api_key_in(data_dir.path(), "without-key"));
+        assert!(!has_api_key_in(data_dir.path(), "../escape"));
     }
 
     #[test]
     fn has_api_key_returns_false_when_missing() {
         let data_dir = tempfile::tempdir().unwrap();
         assert!(!has_api_key_in(data_dir.path(), "nonexistent-auth-test"));
-    }
-
-    #[test]
-    fn save_api_key_rejects_an_invalid_project_name_without_leaking_the_key() {
-        let data_dir = tempfile::tempdir().unwrap();
-        let err = save_api_key_in(data_dir.path(), "../escape", "sk-ant-LEAK-CHECK").unwrap_err();
-        assert!(!err.to_string().contains("LEAK-CHECK"));
-        assert!(!has_api_key_in(data_dir.path(), "../escape"));
     }
 }

@@ -243,37 +243,6 @@ pub(super) fn collect_proxy_digest(
     Ok(speedwave_crypto::hex_encode(&hasher.finalize()))
 }
 
-/// Stores one provider's API key in the secret store.
-pub fn write_llm_provider_key_in(
-    data_dir: &Path,
-    project: &str,
-    provider_id: &str,
-    key: &str,
-) -> anyhow::Result<()> {
-    let value = key.trim();
-    let value = value.strip_prefix("Bearer ").unwrap_or(value).trim();
-    if value.is_empty() {
-        anyhow::bail!("API key must not be empty");
-    }
-    if value.chars().any(|c| c.is_control()) {
-        anyhow::bail!("API key must not contain control characters");
-    }
-    let name = SecretName::llm_provider_key(project, provider_id)?;
-    SecretStore::open(data_dir)?.write(&name, value)?;
-    Ok(())
-}
-
-/// Removes one provider's key from the secret store.
-pub fn remove_llm_provider_key_in(
-    data_dir: &Path,
-    project: &str,
-    provider_id: &str,
-) -> anyhow::Result<()> {
-    let name = SecretName::llm_provider_key(project, provider_id)?;
-    SecretStore::open(data_dir)?.delete(&name)?;
-    Ok(())
-}
-
 fn render_proxy_config_in(
     data_dir: &Path,
     project: &str,
@@ -479,8 +448,23 @@ fn spw_key_env_name(provider_id: &str) -> String {
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test code asserts via unwrap")]
+pub(crate) mod test_support {
+    use super::*;
+
+    pub(crate) fn store_provider_key(data_dir: &Path, project: &str, id: &str, key: &str) {
+        let name = SecretName::llm_provider_key(project, id).unwrap();
+        SecretStore::open(data_dir)
+            .unwrap()
+            .write(&name, key)
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
+    use super::test_support::store_provider_key;
     use super::*;
 
     fn proxy_state_digest_in(
@@ -1625,32 +1609,6 @@ mod tests {
     }
 
     #[test]
-    fn write_key_validates_and_strips_bearer() {
-        let dir = tempfile::tempdir().unwrap();
-        write_llm_provider_key_in(dir.path(), "proj", "openrouter", "Bearer sk-or-v1-abc ")
-            .unwrap();
-        assert_eq!(
-            stored_key(dir.path(), "openrouter").as_deref(),
-            Some("sk-or-v1-abc")
-        );
-
-        assert!(write_llm_provider_key_in(dir.path(), "proj", "openrouter", "  ").is_err());
-        assert!(
-            write_llm_provider_key_in(dir.path(), "proj", "openrouter", "evil\r\nheader").is_err()
-        );
-        assert!(write_llm_provider_key_in(dir.path(), "proj", "../escape", "v").is_err());
-    }
-
-    #[test]
-    fn remove_key_is_idempotent() {
-        let dir = tempfile::tempdir().unwrap();
-        write_llm_provider_key_in(dir.path(), "proj", "openrouter", "sk-x").unwrap();
-        remove_llm_provider_key_in(dir.path(), "proj", "openrouter").unwrap();
-        remove_llm_provider_key_in(dir.path(), "proj", "openrouter").unwrap();
-        assert!(remove_llm_provider_key_in(dir.path(), "proj", "../x").is_err());
-    }
-
-    #[test]
     fn state_digest_tracks_config_and_key_lifecycle() {
         let dir = tempfile::tempdir().unwrap();
         let llm = LlmConfig {
@@ -1668,16 +1626,20 @@ mod tests {
             proxy_state_digest_in(&content, dir.path(), "proj").unwrap()
         );
 
-        write_llm_provider_key_in(dir.path(), "proj", "openrouter", "sk-or-v1-abc").unwrap();
+        store_provider_key(dir.path(), "proj", "openrouter", "sk-or-v1-abc");
         let d2 = proxy_state_digest_in(&content, dir.path(), "proj").unwrap();
         assert_ne!(d1, d2);
         assert!(!d2.contains("sk-or-v1-abc"));
 
-        write_llm_provider_key_in(dir.path(), "proj", "openrouter", "sk-or-v1-xyz").unwrap();
+        store_provider_key(dir.path(), "proj", "openrouter", "sk-or-v1-xyz");
         let d3 = proxy_state_digest_in(&content, dir.path(), "proj").unwrap();
         assert_ne!(d2, d3, "same-length key rotation must change the digest");
 
-        remove_llm_provider_key_in(dir.path(), "proj", "openrouter").unwrap();
+        let name = SecretName::llm_provider_key("proj", "openrouter").unwrap();
+        SecretStore::open(dir.path())
+            .unwrap()
+            .delete(&name)
+            .unwrap();
         let d4 = proxy_state_digest_in(&content, dir.path(), "proj").unwrap();
         assert_ne!(d3, d4);
         assert_eq!(d1, d4, "removing the key restores the original digest");
@@ -1702,7 +1664,7 @@ mod tests {
     fn state_digest_is_not_an_unsalted_hash_of_the_key() {
         use sha2::{Digest, Sha256};
         let dir = tempfile::tempdir().unwrap();
-        write_llm_provider_key_in(dir.path(), "proj", "openrouter", "sk-weak").unwrap();
+        store_provider_key(dir.path(), "proj", "openrouter", "sk-weak");
         let content = r#"{"routes":[]}"#;
         let digest = proxy_state_digest_in(content, dir.path(), "proj").unwrap();
 
@@ -1723,7 +1685,7 @@ mod tests {
         let second = tempfile::tempdir().unwrap();
         let content = r#"{"routes":[]}"#;
         for dir in [&first, &second] {
-            write_llm_provider_key_in(dir.path(), "proj", "openrouter", "sk-same").unwrap();
+            store_provider_key(dir.path(), "proj", "openrouter", "sk-same");
         }
         let before = proxy_state_digest_in(content, first.path(), "proj").unwrap();
         assert_eq!(
@@ -1802,7 +1764,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        write_llm_provider_key_in(dir.path(), "proj", "local", "sk-rotated").unwrap();
+        store_provider_key(dir.path(), "proj", "local", "sk-rotated");
         rendered_content(dir.path(), &llm, &[]);
         assert_eq!(
             stored_key(dir.path(), "local").as_deref(),
@@ -1823,7 +1785,7 @@ mod tests {
             active: Some(active_of("local")),
             ..LlmConfig::default()
         };
-        write_llm_provider_key_in(dir.path(), "proj", "local", "sk-real").unwrap();
+        store_provider_key(dir.path(), "proj", "local", "sk-real");
         let rendered = rendered_content(dir.path(), &llm, &[]);
         assert!(
             rendered.contains(r#""swap_env":"SPW_KEY_LOCAL""#),

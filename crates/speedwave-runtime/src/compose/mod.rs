@@ -29,7 +29,9 @@ mod workers;
 pub use prepare::prepare_ide_lock_dir;
 pub(crate) use prepare::{ide_lock_dir, ide_lock_root};
 pub(crate) use proxy::enabled_git_forge_kinds_in;
-pub use proxy::{remove_llm_provider_key_in, write_llm_provider_key_in, PROXY_BASE_URL};
+#[cfg(test)]
+pub(crate) use proxy::test_support as proxy_test_support;
+pub use proxy::PROXY_BASE_URL;
 
 pub(crate) use pii_ner::{live_service_in as live_pii_ner_service_in, rendered_ner_address_in};
 pub use pii_ner::{
@@ -1026,6 +1028,7 @@ pub(crate) fn add_claude_env_var(doc: &mut serde_yaml_ng::Value, key: &str, valu
 )]
 mod tests {
     use super::llm::provider_display_label;
+    use super::proxy::test_support::store_provider_key;
     use super::quoting::env_entry_needs_quoting;
     use super::security_check::{extract_volume_for_target, get_services};
     use super::workers::test_support::{mcp_os_gateway_url, read_lock_port};
@@ -5585,9 +5588,9 @@ services:
     #[serial_test::serial(host_addressing)]
     fn the_proxy_tokens_slot_carries_the_provider_keys_of_the_project_only() {
         let data_dir = tempfile::tempdir().unwrap();
-        write_llm_provider_key_in(data_dir.path(), SECRETS_PROJECT, "openrouter", "sk-or").unwrap();
-        write_llm_provider_key_in(data_dir.path(), SECRETS_PROJECT, "local", "sk-local").unwrap();
-        write_llm_provider_key_in(data_dir.path(), "other", "stranger", "sk-other").unwrap();
+        store_provider_key(data_dir.path(), SECRETS_PROJECT, "openrouter", "sk-or");
+        store_provider_key(data_dir.path(), SECRETS_PROJECT, "local", "sk-local");
+        store_provider_key(data_dir.path(), "other", "stranger", "sk-other");
 
         let payload = collect_payload(
             data_dir.path(),
@@ -14264,7 +14267,7 @@ services:
     #[test]
     fn llm_provider_key_is_sealed_in_the_secret_store_not_in_the_tokens_tree() {
         let dir = tempfile::tempdir().unwrap();
-        write_llm_provider_key_in(dir.path(), "myproj", "openrouter", "sk-test-1").unwrap();
+        store_provider_key(dir.path(), "myproj", "openrouter", "sk-test-1");
 
         let sealed = dir.path().join("secrets/myproj/llm.openrouter_api_key.enc");
         assert!(sealed.is_file());
@@ -14272,7 +14275,7 @@ services:
             .unwrap()
             .contains("sk-test-1"));
         assert!(!dir.path().join("tokens").exists());
-        write_llm_provider_key_in(dir.path(), "myproj", "my-anthropic", "sk-test-2").unwrap();
+        store_provider_key(dir.path(), "myproj", "my-anthropic", "sk-test-2");
         let name =
             speedwave_secret_store::SecretName::llm_provider_key("myproj", "my-anthropic").unwrap();
         let stored = speedwave_secret_store::SecretStore::open(dir.path())

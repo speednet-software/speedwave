@@ -2883,8 +2883,12 @@ mod tests {
             providers: vec![provider("stale-true", true), provider("stale-false", false)],
             ..Default::default()
         };
-        crate::compose::write_llm_provider_key_in(dir.path(), "proj", "stale-false", "sk-x")
-            .unwrap();
+        crate::compose::proxy_test_support::store_provider_key(
+            dir.path(),
+            "proj",
+            "stale-false",
+            "sk-x",
+        );
 
         llm.sync_has_api_key_from_disk_in(dir.path(), "proj");
 
@@ -2895,8 +2899,12 @@ mod tests {
     #[test]
     fn sync_has_api_key_from_disk_needs_no_install_key() {
         let dir = tempfile::tempdir().unwrap();
-        crate::compose::write_llm_provider_key_in(dir.path(), "proj", "openrouter", "sk-x")
-            .unwrap();
+        crate::compose::proxy_test_support::store_provider_key(
+            dir.path(),
+            "proj",
+            "openrouter",
+            "sk-x",
+        );
         std::fs::remove_file(dir.path().join("secret-store.key")).unwrap();
         let mut llm = LlmConfig {
             providers: vec![LlmProviderEntry {

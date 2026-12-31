@@ -644,16 +644,6 @@ pub fn get_active_provider_summary(project: String) -> Result<ActiveProviderSumm
 }
 
 #[tauri::command]
-pub fn get_default_base_url(provider: String) -> Result<Option<String>, String> {
-    Ok(speedwave_runtime::api::compose::default_base_url(&provider))
-}
-
-#[tauri::command]
-pub fn get_openrouter_default_model() -> &'static str {
-    speedwave_runtime::api::consts::OPENROUTER_DEFAULT_MODEL
-}
-
-#[tauri::command]
 pub fn list_anthropic_models() -> &'static [speedwave_runtime::api::defaults::AnthropicModelInfo] {
     speedwave_runtime::api::defaults::ANTHROPIC_MODELS
 }
@@ -1195,110 +1185,6 @@ pub fn set_provider_model(
     })
 }
 
-#[tauri::command]
-pub async fn set_llm_provider_key(
-    provider_id: String,
-    key: Option<String>,
-    project: String,
-) -> Result<Option<String>, String> {
-    tokio::task::spawn_blocking(move || {
-        let limits = crate::llm_cmd::load_limits()?;
-        set_llm_provider_key_then(
-            speedwave_runtime::api::consts::data_dir(),
-            &provider_id,
-            key.as_deref(),
-            &project,
-            &limits,
-            crate::integrations_cmd::restage_container_secrets_now,
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-fn set_llm_provider_key_then(
-    data_dir: &std::path::Path,
-    provider_id: &str,
-    key: Option<&str>,
-    project: &str,
-    limits: &Limits,
-    restage: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<Option<String>, String> {
-    set_llm_provider_key_in(data_dir, provider_id, key, project, limits)?;
-    Ok(restage(project).err())
-}
-
-fn set_llm_provider_key_in(
-    data_dir: &std::path::Path,
-    provider_id: &str,
-    key: Option<&str>,
-    project: &str,
-    limits: &Limits,
-) -> Result<(), String> {
-    speedwave_runtime::api::llm_policy::ensure_provider_allowed(limits, provider_id)?;
-    log::info!(
-        "setting LLM provider key provider_id={provider_id} action={}",
-        if key.is_some_and(|k| !k.trim().is_empty()) {
-            "write"
-        } else {
-            "delete"
-        }
-    );
-    crate::settings_edit::edit_project_in(data_dir, project, |stored| {
-        let has_key = store_provider_key(data_dir, project, provider_id, key)?;
-        mark_provider_key(stored, provider_id, has_key);
-        Ok(())
-    })
-}
-
-fn store_provider_key(
-    data_dir: &std::path::Path,
-    project: &str,
-    provider_id: &str,
-    key: Option<&str>,
-) -> Result<bool, String> {
-    match key.map(str::trim) {
-        Some(value) if !value.is_empty() => {
-            speedwave_runtime::api::compose::write_llm_provider_key_in(
-                data_dir,
-                project,
-                provider_id,
-                value,
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(true)
-        }
-        _ => {
-            speedwave_runtime::api::compose::remove_llm_provider_key_in(
-                data_dir,
-                project,
-                provider_id,
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(false)
-        }
-    }
-}
-
-fn mark_provider_key(stored: &mut ProjectSettings, provider_id: &str, has_key: bool) {
-    stored.edit_llm_view(|llm| {
-        if let Some(provider) = llm.providers.iter_mut().find(|p| p.id == provider_id) {
-            provider.has_api_key = has_key;
-        } else {
-            log::warn!("provider '{provider_id}' not in config — has_api_key not updated");
-        }
-    });
-}
-
-#[tauri::command]
-pub fn clear_active_llm_provider(project: String) -> Result<(), String> {
-    log::info!("clearing active LLM provider");
-    crate::settings_edit::edit_project(&project, |stored| {
-        stored.edit_llm_view(|llm| llm.active = None);
-        Ok(())
-    })
-}
-
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -1371,13 +1257,13 @@ mod tests {
     #[test]
     fn the_llm_form_reads_key_presence_from_its_own_projects_tokens() {
         let tmp = tempfile::tempdir().unwrap();
-        speedwave_runtime::api::compose::write_llm_provider_key_in(
-            tmp.path(),
-            "beta",
-            "local",
-            "sk-b",
-        )
-        .unwrap();
+        SecretStore::open(tmp.path())
+            .unwrap()
+            .write(
+                &SecretName::llm_provider_key("beta", "local").unwrap(),
+                "sk-b",
+            )
+            .unwrap();
         let stored = local_model_settings("llama-beta");
 
         let named = llm_config_response(tmp.path(), "beta", &stored, &Limits::default());
@@ -1437,30 +1323,6 @@ mod tests {
     }
 
     #[test]
-    fn a_provider_key_is_written_for_the_named_project_only() {
-        let tmp = two_registered_projects();
-
-        set_llm_provider_key_in(
-            tmp.path(),
-            "openrouter",
-            Some("sk-or-typed"),
-            "beta",
-            &Limits::default(),
-        )
-        .unwrap();
-
-        let store = SecretStore::open(tmp.path()).unwrap();
-        assert!(store
-            .read(&SecretName::llm_provider_key("beta", "openrouter").unwrap())
-            .unwrap()
-            .is_some());
-        assert!(store
-            .read(&SecretName::llm_provider_key("alpha", "openrouter").unwrap())
-            .unwrap()
-            .is_none());
-    }
-
-    #[test]
     fn a_security_policy_save_lands_in_the_named_project_only() {
         let tmp = two_registered_projects();
 
@@ -1508,50 +1370,6 @@ mod tests {
         settings::load_in(data_dir, project).unwrap().settings
     }
 
-    fn provider_key_exists(data_dir: &std::path::Path, project: &str, provider: &str) -> bool {
-        speedwave_secret_store::secret_exists_in(
-            data_dir,
-            &SecretName::llm_provider_key(project, provider).unwrap(),
-        )
-    }
-
-    #[test]
-    fn a_provider_key_is_written_encrypted_and_flagged() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut stored = local_model_settings("llama");
-
-        let has_key = store_provider_key(tmp.path(), "alpha", "local", Some("sk-local")).unwrap();
-        mark_provider_key(&mut stored, "local", has_key);
-
-        assert!(has_key);
-        assert!(provider_key_exists(tmp.path(), "alpha", "local"));
-        let secret = SecretStore::open(tmp.path())
-            .unwrap()
-            .read(&SecretName::llm_provider_key("alpha", "local").unwrap())
-            .unwrap();
-        assert_eq!(secret.as_deref().map(String::as_str), Some("sk-local"));
-        assert!(
-            crate::types::test_support::files_containing(tmp.path(), "sk-local").is_empty(),
-            "the provider key must not appear in any plaintext file"
-        );
-        assert!(llm_of(&stored).providers[0].has_api_key);
-    }
-
-    #[test]
-    fn deleting_a_provider_key_removes_it_and_clears_the_flag() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut stored = local_model_settings("llama");
-        store_provider_key(tmp.path(), "alpha", "local", Some("sk-local")).unwrap();
-        mark_provider_key(&mut stored, "local", true);
-
-        let has_key = store_provider_key(tmp.path(), "alpha", "local", None).unwrap();
-        mark_provider_key(&mut stored, "local", has_key);
-
-        assert!(!has_key);
-        assert!(!provider_key_exists(tmp.path(), "alpha", "local"));
-        assert!(!llm_of(&stored).providers[0].has_api_key);
-    }
-
     fn anthropic_entry_with_model(model: &str) -> config::LlmProviderEntry {
         config::LlmProviderEntry {
             id: "anthropic".to_string(),
@@ -1563,8 +1381,6 @@ mod tests {
             has_custom_headers: false,
         }
     }
-
-    const MANAGED_REFUSAL: &str = "LLM providers are managed by your organization.";
 
     fn openrouter_entry() -> config::LlmProviderEntry {
         config::LlmProviderEntry {
@@ -1636,19 +1452,6 @@ mod tests {
             .unwrap()
             .get("managed_by_policy")
             .is_none());
-    }
-
-    #[test]
-    fn under_the_policy_a_non_anthropic_provider_key_is_refused_and_not_written() {
-        let tmp = tempfile::tempdir().unwrap();
-        let policy = crate::llm_cmd::test_support::llm_egress_policy();
-
-        let err =
-            set_llm_provider_key_in(tmp.path(), "openrouter", Some("sk-or-x"), "alpha", &policy)
-                .unwrap_err();
-
-        assert_eq!(err, MANAGED_REFUSAL);
-        assert!(!provider_key_exists(tmp.path(), "alpha", "openrouter"));
     }
 
     #[test]
@@ -2048,47 +1851,6 @@ mod tests {
         let entry = llm.providers.iter().find(|p| p.id == "local").unwrap();
         assert_eq!(entry.context_tokens, Some(262_144));
         assert_eq!(llm.context_tokens, Some(262_144));
-    }
-
-    #[test]
-    fn get_default_base_url_returns_ollama_url() {
-        let result = get_default_base_url("ollama".to_string()).unwrap();
-        assert_eq!(
-            result,
-            Some("http://host.docker.internal:11434".to_string())
-        );
-    }
-
-    #[test]
-    fn get_default_base_url_returns_lmstudio_url() {
-        let result = get_default_base_url("lmstudio".to_string()).unwrap();
-        assert_eq!(result, Some("http://host.docker.internal:1234".to_string()));
-    }
-
-    #[test]
-    fn get_default_base_url_returns_llamacpp_url() {
-        let result = get_default_base_url("llamacpp".to_string()).unwrap();
-        assert_eq!(result, Some("http://host.docker.internal:8080".to_string()));
-    }
-
-    #[test]
-    fn get_default_base_url_returns_none_for_anthropic() {
-        let result = get_default_base_url("anthropic".to_string()).unwrap();
-        assert_eq!(result, None);
-    }
-
-    #[test]
-    fn get_default_base_url_returns_none_for_unknown_provider() {
-        let result = get_default_base_url("openai".to_string()).unwrap();
-        assert_eq!(result, None);
-    }
-
-    #[test]
-    fn get_openrouter_default_model_returns_the_consts_ssot() {
-        assert_eq!(
-            get_openrouter_default_model(),
-            speedwave_runtime::api::consts::OPENROUTER_DEFAULT_MODEL
-        );
     }
 
     use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;

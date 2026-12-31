@@ -1,4 +1,4 @@
-use crate::config::{LlmActive, LlmConfig, LlmProviderEntry, ANTHROPIC_PROVIDER_ID};
+use crate::config::{LlmConfig, ANTHROPIC_PROVIDER_ID};
 use crate::settings::{Limits, ProjectSettings};
 
 pub(crate) const MANAGED_LLM_ERROR: &str = "LLM providers are managed by your organization.";
@@ -28,61 +28,11 @@ pub fn ensure_provider_allowed(limits: &Limits, provider_id: &str) -> Result<(),
     Ok(())
 }
 
-/// Refuses an LLM settings update that touches a non-Anthropic provider under the policy.
-pub fn ensure_llm_update_allowed(
-    limits: &Limits,
-    provider: Option<&str>,
-    providers: Option<&[LlmProviderEntry]>,
-    active: Option<&LlmActive>,
-    stored_providers: &[LlmProviderEntry],
-    sets_local_credentials: bool,
-    disables_proxy: bool,
-) -> Result<(), String> {
-    if !limits.restricts_llm_to_anthropic() {
-        return Ok(());
-    }
-    let effective = providers.unwrap_or(stored_providers);
-    let names_other_provider = provider.is_some_and(|id| id != ANTHROPIC_PROVIDER_ID)
-        || providers.is_some_and(|list| list.iter().any(|e| !e.kind.is_anthropic()))
-        || providers.is_some_and(|list| {
-            list.iter().any(|e| {
-                stored_providers
-                    .iter()
-                    .any(|s| s.id == e.id && !s.kind.is_anthropic())
-            })
-        })
-        || active.is_some_and(|a| {
-            !effective
-                .iter()
-                .any(|p| p.id == a.provider_id && p.kind.is_anthropic())
-        });
-    if names_other_provider || sets_local_credentials || disables_proxy {
-        return Err(MANAGED_LLM_ERROR.to_string());
-    }
-    Ok(())
-}
-
-/// Appends the stored non-Anthropic entries to a saved provider list under the policy.
-pub fn keep_stored_non_anthropic(
-    limits: &Limits,
-    providers: &mut Vec<LlmProviderEntry>,
-    stored_providers: &[LlmProviderEntry],
-) {
-    if !limits.restricts_llm_to_anthropic() {
-        return;
-    }
-    for entry in stored_providers.iter().filter(|e| !e.kind.is_anthropic()) {
-        if !providers.iter().any(|p| p.id == entry.id) {
-            providers.push(entry.clone());
-        }
-    }
-}
-
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test fixtures")]
 mod tests {
     use super::*;
-    use crate::config::LlmProviderKind;
+    use crate::config::{LlmActive, LlmProviderEntry, LlmProviderKind};
 
     const REFUSAL: &str = "LLM providers are managed by your organization.";
 
@@ -116,23 +66,6 @@ mod tests {
             provider_id: id.to_string(),
             model: None,
         }
-    }
-
-    fn update_allowed(
-        limits: &Limits,
-        provider: Option<&str>,
-        providers: Option<&[LlmProviderEntry]>,
-        active: Option<&LlmActive>,
-    ) -> Result<(), String> {
-        ensure_llm_update_allowed(
-            limits,
-            provider,
-            providers,
-            active,
-            &[anthropic(), openrouter()],
-            false,
-            false,
-        )
     }
 
     fn ids(providers: &[LlmProviderEntry]) -> Vec<&str> {
@@ -201,89 +134,5 @@ mod tests {
             assert_eq!(ensure_provider_allowed(&Limits::default(), id), Ok(()));
         }
         assert_eq!(ensure_provider_allowed(&policy(), "anthropic"), Ok(()));
-    }
-
-    #[test]
-    fn an_update_selecting_or_adding_another_provider_is_refused_under_the_policy() {
-        let managed = &policy();
-        let both = [anthropic(), openrouter()];
-        let refused = Err(REFUSAL.to_string());
-
-        assert_eq!(
-            update_allowed(managed, None, Some(&both), Some(&active("openrouter"))),
-            refused
-        );
-        assert_eq!(
-            update_allowed(managed, None, None, Some(&active("openrouter"))),
-            refused
-        );
-        assert_eq!(update_allowed(managed, Some("local"), None, None), refused);
-        assert_eq!(update_allowed(managed, None, Some(&both), None), refused);
-        assert_eq!(
-            update_allowed(
-                managed,
-                None,
-                Some(&[entry("openrouter", LlmProviderKind::AnthropicApiKey)]),
-                None
-            ),
-            refused
-        );
-    }
-
-    #[test]
-    fn an_update_selecting_anthropic_is_allowed_under_the_policy() {
-        assert_eq!(
-            update_allowed(
-                &policy(),
-                Some("anthropic"),
-                Some(&[anthropic()]),
-                Some(&active("anthropic"))
-            ),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn an_update_of_local_credentials_or_a_disabled_proxy_is_refused_under_the_policy() {
-        for (credentials, proxy_off) in [(true, false), (false, true)] {
-            assert_eq!(
-                ensure_llm_update_allowed(&policy(), None, None, None, &[], credentials, proxy_off),
-                Err(REFUSAL.to_string())
-            );
-        }
-    }
-
-    #[test]
-    fn every_update_is_allowed_without_the_policy() {
-        assert_eq!(
-            ensure_llm_update_allowed(
-                &Limits::default(),
-                Some("local"),
-                Some(&[openrouter()]),
-                Some(&active("openrouter")),
-                &[],
-                true,
-                true
-            ),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn a_saved_provider_list_keeps_the_stored_non_anthropic_entries_under_the_policy() {
-        let mut saved = vec![anthropic()];
-
-        keep_stored_non_anthropic(&policy(), &mut saved, &[anthropic(), openrouter()]);
-
-        assert_eq!(ids(&saved), vec!["anthropic", "openrouter"]);
-    }
-
-    #[test]
-    fn a_saved_provider_list_is_left_alone_without_the_policy() {
-        let mut saved = vec![anthropic()];
-
-        keep_stored_non_anthropic(&Limits::default(), &mut saved, &[anthropic(), openrouter()]);
-
-        assert_eq!(ids(&saved), vec!["anthropic"]);
     }
 }
