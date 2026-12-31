@@ -19,4 +19,5 @@ export interface OpenCards {
 export interface CardState {
   sessionId: string | null;
   turnInProgress: boolean;
+  pair: ChatSelection | null;
 }

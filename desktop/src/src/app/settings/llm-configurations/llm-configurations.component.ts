@@ -589,7 +589,7 @@ export class LlmConfigurationsComponent {
   private async afterChange(reload = true): Promise<void> {
     const project = this.project();
     if (reload) await this.reload(project);
-    void this.chatState.refreshLlmConfigCacheAll();
+    void this.chatState.refreshChatPairs();
     void this.pendingChanges.refresh(project);
     void this.projectState.refreshReadiness(project);
   }

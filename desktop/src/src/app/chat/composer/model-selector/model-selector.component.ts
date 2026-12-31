@@ -26,7 +26,7 @@ import { LoggerService } from '../../../services/logger.service';
 import type { ActiveProviderSummary, AnthropicModel, DiscoveredModel } from '../../../models/llm';
 import { isAnthropicKind } from '../../../models/llm';
 import type { ModelPicker, ModelPickerRow } from '../../../models/model-picker';
-import type { ModelChoice } from '../../../models/llm-configuration';
+import type { ChatPair, ConfigurationKind, ModelChoice } from '../../../models/llm-configuration';
 import { normalizeObserved, wireModelId } from './wire-model-id';
 import { EffortSliderComponent, capitalizeLevel } from './effort-slider.component';
 import { SpinIconComponent } from '../../../shared/spin-icon.component';
@@ -46,12 +46,18 @@ interface ModelOption {
   completionPrice?: number;
 }
 
+interface DiscoveryTarget {
+  provider: string;
+  baseUrl: string;
+}
+
 /** The single event this component emits on any selection (Task 16 contract). */
 export interface ModelSelection {
   catalogId: string;
   wireId: string;
+  harness: string;
   providerId: string;
-  kind: string;
+  kind: ConfigurationKind;
   isDefault: boolean;
   contextTokens: number | null;
 }
@@ -308,11 +314,11 @@ export class ModelSelectorComponent {
 
   readonly pickedModel = input('');
 
-  readonly launchModel = input<string | null>(null);
+  readonly tabId = input('');
+
+  readonly pair = input<ChatPair | null>(null);
 
   readonly sessionAwaited = input(false);
-
-  readonly configurationName = input('');
 
   readonly ownChoices = input<ModelChoice[]>([]);
 
@@ -329,9 +335,7 @@ export class ModelSelectorComponent {
   readonly loading = signal(false);
   readonly error = signal('');
   protected readonly stale = signal(false);
-  protected readonly summary = signal<ActiveProviderSummary | null>(null);
-  private summaryProjectId: string | null = null;
-  private readonly discoveredOptions = signal<ModelOption[]>([]);
+  private readonly canonicalOrder = signal<string[]>([]);
 
   private optionsFetch: Promise<void> = Promise.resolve();
 
@@ -344,26 +348,48 @@ export class ModelSelectorComponent {
 
   private readonly modelHint = signal('');
 
+  protected readonly configurationName = computed(() => this.pair()?.configuration?.name ?? '');
+
+  private readonly configurationId = computed(() => this.pair()?.configuration_id ?? '');
+
+  private readonly kind = computed(() => this.pair()?.configuration?.kind ?? null);
+
   protected readonly isAnthropic = computed(() => {
-    const summary = this.summary();
-    return (
-      summary !== null && isAnthropicKind(summary.kind) && this.harness.reports('control_channel')
-    );
+    const kind = this.kind();
+    return kind !== null && isAnthropicKind(kind) && this.harness.reports('control_channel');
   });
 
-  private readonly providerKnown = computed(() => this.summary() !== null);
+  private readonly providerKnown = computed(() => this.kind() !== null);
+
+  private readonly needsModelHint = computed(() => {
+    const pair = this.pair();
+    return this.isAnthropic() && pair?.model === null && !pair.of_session;
+  });
 
   protected readonly pickerPending = computed(
-    () => this.isAnthropic() && this.control.sessionInfoState(this.projectId()).state === 'pending'
+    () => this.isAnthropic() && this.control.sessionInfoState(this.tabId()).state === 'pending'
   );
 
   protected readonly awaitingSession = computed(() => this.isAnthropic() && this.sessionAwaited());
 
   private readonly options = computed<ModelOption[]>(() => {
-    if (!this.isAnthropic()) return this.discoveredOptions();
     const projectId = this.projectId();
-    const held = this.picker.picker(projectId);
+    if (!this.isAnthropic()) {
+      const target = this.discoveryTarget();
+      const held = target && this.discovered.cached(projectId, target.provider, target.baseUrl);
+      return held ? this.discoveredOptionsFrom(held) : [];
+    }
+    const held = this.picker.picker(projectId, this.configurationId());
     return held ? this.anthropicOptionsFrom(held, projectId) : [];
+  });
+
+  private readonly discoveryTarget = computed<DiscoveryTarget | null>(() => {
+    const configuration = this.pair()?.configuration;
+    let target: DiscoveryTarget | null = null;
+    if (configuration?.kind === 'open_router') target = { provider: 'openrouter', baseUrl: '' };
+    else if (configuration?.kind === 'local' && configuration.base_url)
+      target = { provider: 'local', baseUrl: configuration.base_url };
+    return target;
   });
 
   protected readonly listLoading = computed(
@@ -382,7 +408,9 @@ export class ModelSelectorComponent {
   protected readonly activeOptionId = computed<string | null>(() => this.activeRow()?.id ?? null);
 
   private readonly activeRow = computed<ModelPickerRow | null>(() =>
-    this.isAnthropic() ? this.picker.rowFor(this.projectId(), this.displayModel()) : null
+    this.isAnthropic()
+      ? this.picker.rowFor(this.projectId(), this.configurationId(), this.displayModel())
+      : null
   );
 
   private readonly currentModelEntry = computed<AnthropicModel | null>(() =>
@@ -391,13 +419,13 @@ export class ModelSelectorComponent {
       : null
   );
 
-  private readonly canonicalOrder = computed<string[]>(() => this.summary()?.effort_levels ?? []);
-
   protected readonly effortStops = computed<string[]>(() => {
+    if (!this.providerKnown()) return [];
     if (!this.isAnthropic()) return this.canonicalOrder();
     const listed = this.activeRow()?.effort_levels ?? this.currentModelEntry()?.effort_levels;
     if (listed) return listed;
-    return this.picker.picker(this.projectId()) ? this.canonicalOrder() : [];
+    const held = this.picker.picker(this.projectId(), this.configurationId());
+    return held ? this.canonicalOrder() : [];
   });
 
   private readonly catalogDefaultEffort = computed<string | null>(() => {
@@ -429,18 +457,31 @@ export class ModelSelectorComponent {
   });
 
   protected readonly displayModelLabel = computed<string>(() =>
-    this.picker.label(this.displayModel(), this.projectId())
+    this.picker.label(this.activeOptionId() ?? this.displayModel(), this.projectId())
   );
 
   private lastSessionModel = '';
 
   private lastModelError = '';
 
-  /** Reloads the active-provider summary whenever the project id changes. */
+  /** Loads what the badge, the list and the effort slider show for the pair of the tab. */
   constructor() {
     effect(() => {
       const id = this.projectId();
-      if (id) void this.loadSummary(id);
+      if (id) void this.loadEffortOrder(id);
+    });
+    effect(() => {
+      this.tabId();
+      this.kind();
+      this.configurationId();
+      untracked(() => {
+        if (this.open()) this.optionsFetch = this.fetchOptions();
+      });
+    });
+    effect(() => {
+      const id = this.projectId();
+      this.modelHint.set('');
+      if (this.needsModelHint() && id) void this.loadModelHint(id);
     });
     effect(() => {
       const id = this.projectId();
@@ -452,21 +493,23 @@ export class ModelSelectorComponent {
     });
     effect(() => {
       const id = this.projectId();
-      if (this.isAnthropic() && id) void this.control.refreshSessionInfo(id);
+      const tabId = this.tabId();
+      if (this.isAnthropic() && id) void this.control.refreshSessionInfo(id, tabId);
     });
     effect(() => {
       const id = this.projectId();
+      const tabId = this.tabId();
       if (!this.isAnthropic() || !id) return;
-      if (this.control.sessionInfoState(id).state !== 'pending') void this.picker.refresh(id);
+      if (this.control.sessionInfoState(tabId).state !== 'pending') {
+        void this.picker.refresh(id, this.configurationId(), tabId);
+      }
     });
     effect(() => {
       const live = this.sessionModel();
       const changed = live !== '' && live !== this.lastSessionModel;
-      const ended = live === '' && this.lastSessionModel !== '';
       this.lastSessionModel = live;
       const id = this.projectId();
       if (changed && this.providerKnown() && id) void this.loadEffortState(id);
-      if (ended && id && !this.summary()?.model) void this.loadModelHint(id);
     });
     effect(() => {
       this.projectId();
@@ -483,17 +526,10 @@ export class ModelSelectorComponent {
   }
 
   readonly displayModel = computed<string>(() => {
-    const s = this.summary();
     const picked = this.pickedModel();
     if (picked) return picked;
-    const live = this.sessionModel();
-    if (live) return s ? normalizeObserved(live, s.provider_id) : live;
-    const launched = this.isAnthropic() ? this.launchModel() : null;
-    if (launched) return s ? normalizeObserved(launched, s.provider_id) : launched;
-    if (s?.model) return normalizeObserved(s.model, s.provider_id);
-    const hint = this.modelHint();
-    if (hint) return s ? normalizeObserved(hint, s.provider_id) : hint;
-    return DEFAULT_ALIAS;
+    const known = this.sessionModel() || this.pair()?.model || this.modelHint();
+    return known ? normalizeObserved(known, this.configurationId()) : DEFAULT_ALIAS;
   });
 
   readonly filteredOptions = computed<ModelOption[]>(() => {
@@ -508,17 +544,12 @@ export class ModelSelectorComponent {
     );
   });
 
-  /**
-   * Opens the combobox: awaits a missing or stale summary, then starts `fetchOptions` without
-   * awaiting it so the loading state renders while the catalog request is in flight.
-   */
-  async openCombobox(): Promise<void> {
+  /** Opens the combobox and starts loading its options. */
+  openCombobox(): void {
     if (this.streaming()) return;
     this.effortOpen.set(false);
     this.query.set('');
     this.open.set(true);
-    const id = this.projectId();
-    if (this.summaryProjectId !== id) await this.loadSummary(id);
     this.optionsFetch = this.fetchOptions();
   }
 
@@ -565,51 +596,44 @@ export class ModelSelectorComponent {
   }
 
   /**
-   * Fetches the option list for the active provider kind; a local/OpenRouter provider is probed
-   * once per `kind|base_url`, a failed probe keeps the last list marked stale.
+   * Fetches the option list of the tab's configuration.
    * @param force - Re-issue the discovery probe (or re-read the session info) even when held.
    */
   async fetchOptions(force = false): Promise<void> {
-    const summary = this.summary();
-    if (!summary) return;
+    const kind = this.kind();
+    if (!kind) return;
     const generation = ++this.fetchGeneration;
     const latest = (): boolean => generation === this.fetchGeneration;
     this.loading.set(true);
     this.error.set('');
     this.stale.set(false);
     try {
-      if (isAnthropicKind(summary.kind)) {
-        const projectId = this.projectId();
-        if (force) await this.control.refreshSessionInfo(projectId);
+      const projectId = this.projectId();
+      if (isAnthropicKind(kind)) {
+        const tabId = this.tabId();
+        if (force) await this.control.refreshSessionInfo(projectId, tabId);
         await this.anthropicModels.list();
-        const picker = await this.picker.refresh(projectId);
+        const picker = await this.picker.refresh(projectId, this.configurationId(), tabId);
         if (!latest()) return;
         if (!picker) {
           this.error.set(MODEL_LIST_UNAVAILABLE);
           return;
         }
       } else {
-        const isOpenRouter = summary.kind === 'open_router';
-        if (!isOpenRouter && !summary.base_url) {
-          throw new Error('local provider has no base_url configured');
-        }
-        const provider = isOpenRouter ? 'openrouter' : 'local';
-        const baseUrl = isOpenRouter ? '' : (summary.base_url as string);
-        const key = `${provider}|${baseUrl}`;
-        const held = this.discovered.cached(provider, baseUrl);
-        if (!force && this.probedKey === key && held) {
-          this.discoveredOptions.set(this.discoveredOptionsFrom(held));
-        } else {
-          const res = await this.discovered.refresh(provider, baseUrl);
+        const target = this.discoveryTarget();
+        if (!target) throw new Error('the configuration has no models to list');
+        const { provider, baseUrl } = target;
+        const key = `${projectId}|${provider}|${baseUrl}`;
+        const held = this.discovered.cached(projectId, provider, baseUrl);
+        if (force || this.probedKey !== key || !held) {
+          const res = await this.discovered.refresh(projectId, provider, baseUrl);
           if (!latest()) return;
           if (!res) {
-            this.discoveredOptions.set([]);
             this.error.set(LOAD_FAILED);
             return;
           }
           if (res.fresh) this.probedKey = key;
           this.stale.set(!res.fresh);
-          this.discoveredOptions.set(this.discoveredOptionsFrom(res.models));
         }
       }
       if (this.options().length === 0) this.error.set('No models available.');
@@ -627,22 +651,25 @@ export class ModelSelectorComponent {
    * @param opt - The chosen combobox row.
    */
   select(opt: ModelOption): void {
-    const summary = this.summary();
+    const pair = this.pair();
+    const kind = this.kind();
     if (
-      summary &&
+      pair &&
+      kind &&
       (!opt.requiresUsageCredits ||
         confirm(
           `${opt.label} requires usage credits for this account. Speedwave runs ${this.harness.name()} non-interactively, so Anthropic may charge those credits without another prompt. Continue?`
         ))
     ) {
-      const wireId = isAnthropicKind(summary.kind)
+      const wireId = isAnthropicKind(kind)
         ? opt.wireId
-        : wireModelId(summary.kind, summary.provider_id, opt.id);
+        : wireModelId(kind, pair.configuration_id, opt.id);
       this.modelSelected.emit({
         catalogId: opt.id,
         wireId,
-        providerId: summary.provider_id,
-        kind: summary.kind,
+        harness: pair.harness,
+        providerId: pair.configuration_id,
+        kind,
         isDefault: opt.isDefault,
         contextTokens: opt.contextTokens,
       });
@@ -662,19 +689,12 @@ export class ModelSelectorComponent {
     this.open.set(false);
   }
 
-  private async loadSummary(projectId: string): Promise<void> {
+  private async loadEffortOrder(projectId: string): Promise<void> {
     try {
       const summary = await getActiveProviderSummary<ActiveProviderSummary>(this.tauri, {
         project: projectId,
       });
-      if (this.projectId() !== projectId) return;
-      this.summary.set(summary);
-      this.summaryProjectId = projectId;
-      if (!summary.model) {
-        void this.loadModelHint(projectId);
-      } else {
-        this.modelHint.set('');
-      }
+      this.canonicalOrder.set(summary.effort_levels);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       this.log.warn(`model-selector: get_active_provider_summary failed: ${msg}`);

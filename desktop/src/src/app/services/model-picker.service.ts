@@ -22,7 +22,9 @@ export class ModelPickerService {
   private readonly tauri = inject(TauriService);
   private readonly log = inject(LoggerService);
   private readonly models = inject(AnthropicModelsService);
-  private readonly pickers = signal<ReadonlyMap<string, ModelPicker>>(new Map());
+  private readonly pickers = signal<ReadonlyMap<string, ReadonlyMap<string, ModelPicker>>>(
+    new Map()
+  );
 
   /** Loads the catalog the labels are keyed by. */
   constructor() {
@@ -30,44 +32,50 @@ export class ModelPickerService {
   }
 
   /**
-   * Last fetched picker of a project (signal read), or `null` before the first fetch.
-   * @param project - Project the rows belong to.
+   * Last fetched picker of a configuration (signal read), or `null` before the first fetch.
+   * @param project - Project of the configuration.
+   * @param configurationId - Configuration the rows belong to.
    */
-  picker(project: string): ModelPicker | null {
-    return this.pickers().get(project) ?? null;
+  picker(project: string, configurationId: string): ModelPicker | null {
+    return this.pickers().get(project)?.get(configurationId) ?? null;
   }
 
   /**
    * Re-reads the rows and returns the rows held afterwards: a session that has not reported its
    * models yet (`null` from the backend) and a failed call both keep the previous rows.
-   * @param project - Project the rows belong to.
+   * @param project - Project of the configuration.
+   * @param configurationId - Configuration the tab's session runs on.
+   * @param tabId - Tab whose session answers.
    */
-  async refresh(project: string): Promise<ModelPicker | null> {
+  async refresh(
+    project: string,
+    configurationId: string,
+    tabId: string
+  ): Promise<ModelPicker | null> {
     try {
       const picker = await listModelPicker<ModelPicker | null>(this.tauri, {
         project,
+        tabId,
       });
       if (picker) {
-        const next = new Map(this.pickers());
-        next.set(project, picker);
-        this.pickers.set(next);
+        const ofProject = new Map(this.pickers().get(project));
+        ofProject.set(configurationId, picker);
+        this.pickers.set(new Map(this.pickers()).set(project, ofProject));
       }
     } catch (e: unknown) {
       this.log.warn(`list_model_picker failed: ${e instanceof Error ? e.message : String(e)}`);
     }
-    return this.picker(project);
+    return this.picker(project, configurationId);
   }
 
   /**
    * Row the given wire, pinned or observed model id belongs to (signal read).
-   * @param project - Project whose rows are searched.
+   * @param project - Project of the configuration.
+   * @param configurationId - Configuration whose rows are searched.
    * @param modelId - Any spelling of the model id, or the `default` alias.
    */
-  rowFor(project: string, modelId: string): ModelPickerRow | null {
-    const rows = this.picker(project)?.rows ?? [];
-    if (modelId === DEFAULT_ALIAS) return rows.find((r) => r.is_default) ?? null;
-    const id = canonicalModelId(modelId);
-    return rows.find((r) => r.id === id) ?? null;
+  rowFor(project: string, configurationId: string, modelId: string): ModelPickerRow | null {
+    return rowNamed(this.picker(project, configurationId)?.rows ?? [], modelId);
   }
 
   /**
@@ -79,16 +87,30 @@ export class ModelPickerService {
   label(modelId: string, project: string | null): string {
     if (!modelId) return '';
     if (modelId === DEFAULT_ALIAS) {
-      const row = project ? this.rowFor(project, modelId) : null;
+      const row = this.rowOfAny(project, modelId);
       return row ? this.label(row.id, project) : DEFAULT_ALIAS;
     }
     const family = this.models.familyLabelFor(modelId);
     if (family) return family;
-    const named = project ? this.rowFor(project, modelId)?.display_name : null;
+    const named = this.rowOfAny(project, modelId)?.display_name;
     if (named) return named;
     if (!modelId.trim().startsWith('claude-')) return withoutOneMillionSuffix(modelId);
     return canonicalModelId(modelId)
       .replace(/^claude-/, '')
       .replace(/-(\d+)-(\d+)$/, '-$1.$2');
   }
+
+  private rowOfAny(project: string | null, modelId: string): ModelPickerRow | null {
+    const held = project ? this.pickers().get(project)?.values() : undefined;
+    return rowNamed(
+      [...(held ?? [])].flatMap((picker) => picker.rows),
+      modelId
+    );
+  }
+}
+
+function rowNamed(rows: readonly ModelPickerRow[], modelId: string): ModelPickerRow | null {
+  const id = canonicalModelId(modelId);
+  const named = rows.find((r) => (modelId === DEFAULT_ALIAS ? r.is_default : r.id === id));
+  return named ?? null;
 }

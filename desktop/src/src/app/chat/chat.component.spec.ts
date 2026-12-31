@@ -10,6 +10,7 @@ import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.comp
 import { TauriService } from '../services/tauri.service';
 import { ChatStateService } from '../services/chat-state.service';
 import { ChatSessionStore } from '../services/chat-session-store';
+import { PlanUsageService } from '../services/plan-usage.service';
 import { ProjectStateService } from '../services/project-state.service';
 import { UiStateService } from '../services/ui-state.service';
 import { LoggerService } from '../services/logger.service';
@@ -2915,7 +2916,7 @@ describe('ChatComponent', () => {
       await fixture.whenStable();
 
       const started = calls.filter((c) => c.cmd === 'start_chat').at(-1);
-      expect(started?.args).toMatchObject({ project: 'test', model: 'qwen', selection: local });
+      expect(started?.args).toMatchObject({ project: 'test', model: null, selection: local });
       expect(calls.map((c) => c.cmd)).not.toContain('set_default_llm_pair');
       expect(calls.map((c) => c.cmd)).not.toContain('apply_pending_changes');
     });
@@ -3013,6 +3014,19 @@ describe('ChatComponent', () => {
       expect(document.querySelector('[data-testid="sign-in-overlay"]')).toBeTruthy();
       expect(document.body.textContent).toContain('Signed out of Anthropic subscription');
       expect(chatState.messages).toHaveLength(1);
+    });
+
+    it('shows the plan limits of the project only in a tab on the subscription', async () => {
+      const limits = vi.spyOn(TestBed.inject(PlanUsageService), 'limits');
+      await ready();
+      expect(component.planLimits()).toBeNull();
+      expect(limits).toHaveBeenLastCalledWith('test', expect.any(Number));
+
+      pair = { ...pair, configuration_id: 'local', configuration: { ...anthropic, kind: 'local' } };
+      await chatState.refreshChatPair();
+
+      expect(component.planLimits()).toBeNull();
+      expect(limits).toHaveBeenLastCalledWith(null, expect.any(Number));
     });
 
     it('shows no sign-in dialog while the configuration is signed in', async () => {

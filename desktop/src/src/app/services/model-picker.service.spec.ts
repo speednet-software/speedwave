@@ -95,78 +95,79 @@ describe('ModelPickerService', () => {
   });
 
   it('has no rows before the first fetch', () => {
-    expect(service.picker('acme')).toBeNull();
-    expect(service.rowFor('acme', 'claude-opus-5')).toBeNull();
+    expect(service.picker('acme', 'subscription')).toBeNull();
+    expect(service.rowFor('acme', 'subscription', 'claude-opus-5')).toBeNull();
   });
 
-  it('fetches and keeps the rows per project', async () => {
-    expect(await service.refresh('acme')).toEqual(PICKER);
+  it('fetches and keeps the rows per configuration', async () => {
+    expect(await service.refresh('acme', 'subscription', 'tab-1')).toEqual(PICKER);
 
-    expect(pickerCalls).toEqual([{ project: 'acme' }]);
-    expect(service.picker('acme')).toEqual(PICKER);
-    expect(service.picker('other')).toBeNull();
+    expect(pickerCalls).toEqual([{ project: 'acme', tabId: 'tab-1' }]);
+    expect(service.picker('acme', 'subscription')).toEqual(PICKER);
+    expect(service.picker('acme', 'key')).toBeNull();
+    expect(service.picker('other', 'subscription')).toBeNull();
   });
 
   it('keeps the previous rows when a later fetch fails', async () => {
-    await service.refresh('acme');
+    await service.refresh('acme', 'subscription', 'tab-1');
     pickerResult = async () => {
       throw new Error('the model picker rows exist for Anthropic providers only');
     };
 
-    expect(await service.refresh('acme')).toEqual(PICKER);
+    expect(await service.refresh('acme', 'subscription', 'tab-1')).toEqual(PICKER);
 
-    expect(service.picker('acme')).toEqual(PICKER);
+    expect(service.picker('acme', 'subscription')).toEqual(PICKER);
     expect(logger.warn).toHaveBeenCalledWith(
       'list_model_picker failed: the model picker rows exist for Anthropic providers only'
     );
   });
 
   it('keeps the last known rows while the session has not reported its models', async () => {
-    await service.refresh('acme');
+    await service.refresh('acme', 'subscription', 'tab-1');
     pickerResult = async () => null;
 
-    expect(await service.refresh('acme')).toEqual(PICKER);
+    expect(await service.refresh('acme', 'subscription', 'tab-1')).toEqual(PICKER);
 
-    expect(pickerCalls).toEqual([{ project: 'acme' }, { project: 'acme' }]);
-    expect(service.picker('acme')).toEqual(PICKER);
-    expect(service.rowFor('acme', 'default')?.id).toBe('claude-opus-5');
+    expect(pickerCalls).toHaveLength(2);
+    expect(service.picker('acme', 'subscription')).toEqual(PICKER);
+    expect(service.rowFor('acme', 'subscription', 'default')?.id).toBe('claude-opus-5');
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
   it('has no rows while nothing is known and the session has not reported its models', async () => {
     pickerResult = async () => null;
 
-    expect(await service.refresh('acme')).toBeNull();
+    expect(await service.refresh('acme', 'subscription', 'tab-1')).toBeNull();
 
-    expect(service.picker('acme')).toBeNull();
-    expect(service.rowFor('acme', 'default')).toBeNull();
+    expect(service.picker('acme', 'subscription')).toBeNull();
+    expect(service.rowFor('acme', 'subscription', 'default')).toBeNull();
     expect(service.label('default', 'acme')).toBe('default');
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
   it('replaces the held rows once the session reports its models again', async () => {
     pickerResult = async () => null;
-    await service.refresh('acme');
+    await service.refresh('acme', 'subscription', 'tab-1');
     pickerResult = async () => PICKER;
 
-    expect(await service.refresh('acme')).toEqual(PICKER);
+    expect(await service.refresh('acme', 'subscription', 'tab-1')).toEqual(PICKER);
 
-    expect(service.picker('acme')).toEqual(PICKER);
+    expect(service.picker('acme', 'subscription')).toEqual(PICKER);
   });
 
   it('finds the row of every spelling of a model id', async () => {
-    await service.refresh('acme');
+    await service.refresh('acme', 'subscription', 'tab-1');
 
     for (const id of ['claude-opus-5', 'claude-opus-5[1m]', 'claude-opus-5-20260101[1m]']) {
-      expect(service.rowFor('acme', id)?.id).toBe('claude-opus-5');
+      expect(service.rowFor('acme', 'subscription', id)?.id).toBe('claude-opus-5');
     }
-    expect(service.rowFor('acme', 'claude-sonnet-5')).toBeNull();
+    expect(service.rowFor('acme', 'subscription', 'claude-sonnet-5')).toBeNull();
   });
 
   it('maps the default alias to the default row', async () => {
-    await service.refresh('acme');
+    await service.refresh('acme', 'subscription', 'tab-1');
 
-    expect(service.rowFor('acme', 'default')?.id).toBe('claude-opus-5');
+    expect(service.rowFor('acme', 'subscription', 'default')?.id).toBe('claude-opus-5');
   });
 
   describe('label()', () => {
@@ -182,7 +183,7 @@ describe('ModelPickerService', () => {
     });
 
     it('names a model the catalog lacks by the cleaned name Claude Code lists', async () => {
-      await service.refresh('acme');
+      await service.refresh('acme', 'subscription', 'tab-1');
 
       expect(service.label('claude-nova-1[1m]', 'acme')).toBe('Nova 1');
     });
@@ -204,7 +205,7 @@ describe('ModelPickerService', () => {
       expect(service.label('default', 'acme')).toBe('default');
       expect(service.label('default', null)).toBe('default');
 
-      await service.refresh('acme');
+      await service.refresh('acme', 'subscription', 'tab-1');
 
       expect(service.label('default', 'acme')).toBe('Opus 5');
     });
@@ -214,7 +215,7 @@ describe('ModelPickerService', () => {
     });
 
     it('never produces a 1M marker', async () => {
-      await service.refresh('acme');
+      await service.refresh('acme', 'subscription', 'tab-1');
       for (const id of [
         'claude-opus-5[1m]',
         'claude-nova-1[1m]',

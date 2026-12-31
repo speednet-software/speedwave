@@ -33,7 +33,7 @@ import {
   type ModelSelection,
 } from './model-selector/model-selector.component';
 import { HarnessSelectorComponent } from './harness-selector/harness-selector.component';
-import type { ModelChoice } from '../../models/llm-configuration';
+import type { ChatPair, ModelChoice } from '../../models/llm-configuration';
 import {
   ImagePreprocessorService,
   isSupportedImageType,
@@ -238,7 +238,7 @@ const PLAN_MODE_PREFIX =
         <div class="ml-auto flex flex-shrink-0 items-center gap-3">
           <app-harness-selector
             [projectId]="projectId()"
-            [harness]="harness()"
+            [harness]="pair()?.harness ?? ''"
             [streaming]="streaming()"
             (harnessSelected)="harnessSelected.emit($event)"
           />
@@ -248,9 +248,9 @@ const PLAN_MODE_PREFIX =
             [modelError]="modelError()"
             [sessionModel]="model()"
             [pickedModel]="pickedModel()"
-            [launchModel]="launchModel()"
+            [tabId]="tabId()"
+            [pair]="pair()"
             [sessionAwaited]="sessionAwaited()"
-            [configurationName]="configurationName()"
             [ownChoices]="ownChoices()"
             [otherChoices]="otherChoices()"
             (modelSelected)="modelSelected.emit($event)"
@@ -348,7 +348,9 @@ export class ComposerComponent implements AfterViewInit {
 
   readonly pickedModel = input('');
 
-  readonly launchModel = input<string | null>(null);
+  readonly tabId = input('');
+
+  readonly pair = input<ChatPair | null>(null);
 
   readonly sessionAwaited = input(false);
 
@@ -390,10 +392,6 @@ export class ComposerComponent implements AfterViewInit {
   readonly harnessSelected = output<string>();
 
   readonly pairSelected = output<ModelChoice>();
-
-  readonly harness = input('');
-
-  readonly configurationName = input('');
 
   readonly ownChoices = input<ModelChoice[]>([]);
 

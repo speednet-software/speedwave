@@ -35,13 +35,14 @@ export class PlanUsageService {
 
   /**
    * Re-reads `get_usage`; concurrent calls share one request, and a failed read clears the limits.
-   * @param project - Project whose live chat session answers the request.
+   * @param project - Project whose limits are read.
+   * @param tabId - Tab whose session answers.
    */
-  refresh(project: string): Promise<void> {
+  refresh(project: string, tabId: string): Promise<void> {
     const pending = this.inflight.get(project);
     if (pending) return pending;
     const request = this.control
-      .planUsage(project)
+      .planUsage(project, tabId)
       .then((usage) => this.store(this.usage, project, usage))
       .finally(() => this.inflight.delete(project));
     this.inflight.set(project, request);
@@ -51,11 +52,12 @@ export class PlanUsageService {
   /**
    * Keeps a `rate_limit_event` as the project's status signal and re-reads the limits.
    * @param project - Project whose session emitted the event.
+   * @param tabId - Tab of that session.
    * @param info - Parsed event; its utilization may be absent.
    */
-  recordSignal(project: string, info: RateLimitInfo): void {
+  recordSignal(project: string, tabId: string, info: RateLimitInfo): void {
     this.store(this.signals, project, info);
-    void this.refresh(project);
+    void this.refresh(project, tabId);
   }
 
   /**

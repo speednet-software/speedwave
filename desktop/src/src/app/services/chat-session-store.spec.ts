@@ -4,7 +4,6 @@ import { TestBed } from '@angular/core/testing';
 import { Clipboard } from '@angular/cdk/clipboard';
 import {
   ChatSessionStore,
-  MODEL_SWITCH_NOT_APPLIED,
   MODEL_SWITCH_UNCONFIRMED,
   modelSwitchRefused,
   SESSION_KEPT_MARKER,
@@ -21,10 +20,10 @@ import {
   stateBlocksToMessageBlocks,
   toChatMessages,
   type ChatStoreDeps,
+  type ModelSelectionInput,
 } from './chat-session-store';
 import { ProjectStateService } from './project-state.service';
 import { TauriService } from './tauri.service';
-import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
 import { LoggerService } from './logger.service';
 import { SlashService } from '../chat/slash/slash.service';
@@ -48,7 +47,15 @@ import type {
   NormalizedToolInput,
 } from '../models/chat';
 import type { ModelSwitchOutcome } from '../models/claude-control';
+import type {
+  ChatPair,
+  ChatSelection,
+  ConfigurationKind,
+  ConfigurationView,
+  ModelChoice,
+} from '../models/llm-configuration';
 import { DEFAULT_CONTEXT_TOKENS } from '../models/llm';
+import { makeChatPair } from '../testing/chat-pair';
 import { SETTLED_PENDING_CHANGES } from '../testing/pending-changes';
 
 const APPLIED = { status: 'applied', applied: ['claude'], note: null };
@@ -112,7 +119,6 @@ describe('ChatSessionStore', () => {
     const deps: ChatStoreDeps = {
       tauri: mockTauri,
       projectState: TestBed.inject(ProjectStateService),
-      anthropicModels: TestBed.inject(AnthropicModelsService),
       control: TestBed.inject(ClaudeControlService),
       planUsage: TestBed.inject(PlanUsageService),
       harness: TestBed.inject(HarnessService),
@@ -126,6 +132,13 @@ describe('ChatSessionStore', () => {
     store._setState({ messages: [], currentBlocks: [], sessionStats: null });
     store.isStreaming = false;
   });
+
+  async function runOn(pair: ChatPair | null): Promise<void> {
+    const base = mockTauri.invokeHandler;
+    mockTauri.invokeHandler = async (cmd, args) =>
+      cmd === 'get_chat_pair' ? pair : base(cmd, args);
+    await store.refreshChatPair();
+  }
 
   function seedRetryableSession(): void {
     store._setState({
@@ -573,497 +586,809 @@ describe('ChatSessionStore', () => {
     });
   });
 
-  describe('launchModel', () => {
-    function handlerWithPin(
-      pin: () => string | null | Promise<string | null>,
-      pairModel: string | null = null
-    ) {
-      return async (cmd: string) => {
-        if (cmd === 'get_model_pin') return pin();
-        if (cmd === 'get_default_llm_pair')
-          return { harness: 'claude-code', model: pairModel, configuration_id: 'anthropic' };
-        if (cmd === 'list_projects')
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
-        if (cmd === 'get_bundle_reconcile_state') return MOCK_BUNDLE_RECONCILE_DONE;
-        if (cmd === 'check_containers_running') return true;
-        return undefined;
+  describe('the pair of the tab', () => {
+    const OAUTH: ChatSelection = {
+      harness: 'claude-code',
+      model: 'claude-opus-5-5',
+      configuration_id: 'subscription',
+    };
+    const OPEN_ROUTER: ChatSelection = {
+      harness: 'claude-code',
+      model: 'vendor/model-a',
+      configuration_id: 'openrouter',
+    };
+    const QWEN: ChatSelection = {
+      harness: 'claude-code',
+      model: 'qwen',
+      configuration_id: 'local',
+      context_tokens: 32_768,
+    };
+    const QWEN_PICK: ModelSelectionInput = {
+      catalogId: 'qwen',
+      wireId: 'local/qwen',
+      harness: 'claude-code',
+      providerId: 'local',
+      kind: 'local',
+      isDefault: false,
+      contextTokens: 32_768,
+    };
+    const PROJECT_WRITES = [
+      'set_provider_model',
+      'set_default_llm_pair',
+      'set_model_pin',
+      'update_llm_configuration',
+      'apply_pending_changes',
+    ];
+
+    type Args = Record<string, unknown> | undefined;
+
+    let byDefault: ChatSelection;
+    let ran: (ChatSelection & { session: string | null }) | null;
+    let refuse: (pair: ChatSelection, model: string | null) => string | null;
+    let listed: ModelChoice[];
+    let calls: [string, Args][];
+
+    function configuration(id: string): ConfigurationView {
+      const kinds: Record<string, ConfigurationKind> = {
+        subscription: 'anthropic_oauth',
+        openrouter: 'open_router',
+      };
+      const models: Record<string, string> = { openrouter: 'vendor/model-a', local: 'llama' };
+      return {
+        id,
+        kind: kinds[id] ?? 'local',
+        group: 'own_server',
+        name: `name of ${id}`,
+        base_url: id === 'local' ? 'http://host.docker.internal:8000' : null,
+        model: models[id] ?? null,
+        context_tokens: id === 'openrouter' ? 128_000 : null,
+        has_api_key: false,
+        has_custom_headers: false,
+        status: 'server_configured',
+        works_with: [],
+        can_sign_in: false,
       };
     }
 
-    function setTabModel(model: string | null): void {
-      (store as unknown as { _tabModel: { set(m: string | null): void } })._tabModel.set(model);
+    function choice(pair: ChatSelection, reason: string | null = null): ModelChoice {
+      return {
+        model: pair.model ?? null,
+        configuration_id: pair.configuration_id,
+        configuration_name: pair.configuration_id,
+        unavailable: reason === null ? null : { reason, by_policy: false },
+      };
+    }
+
+    function launch(args: Args, remembered: ChatSelection | null, session: string | null): void {
+      const pair = (args?.['selection'] as ChatSelection | undefined) ?? remembered ?? byDefault;
+      const refusal = refuse(pair, (args?.['model'] as string | null) ?? null);
+      if (refusal !== null) throw refusal;
+      ran = { ...pair, session };
+    }
+
+    function argsOf(command: string): Args[] {
+      return calls.filter(([cmd]) => cmd === command).map(([, args]) => args);
+    }
+
+    function projectWrites(): string[] {
+      return calls.map(([cmd]) => cmd).filter((cmd) => PROJECT_WRITES.includes(cmd));
     }
 
     async function settle(): Promise<void> {
-      await new Promise((r) => setTimeout(r, 0));
+      for (let i = 0; i < 3; i += 1) await new Promise((r) => setTimeout(r, 0));
+    }
+
+    async function converse(sessionId: string): Promise<void> {
+      store.handleStreamChunk({
+        chunk_type: 'SystemInit',
+        data: { model: '', session_id: sessionId },
+      } as never);
+      if (ran) ran.session = sessionId;
+      store._setState({
+        messages: [{ role: 'user', blocks: [{ type: 'text', content: 'q' }], timestamp: 1 }],
+      });
+      await settle();
+    }
+
+    async function startNewChat(): Promise<void> {
+      store.resetForNewConversation();
+      await store.init();
+      await settle();
     }
 
     beforeEach(async () => {
+      byDefault = OPEN_ROUTER;
+      ran = null;
+      refuse = () => null;
+      listed = [choice(OAUTH), choice(OPEN_ROUTER), choice({ ...QWEN, model: 'llama' })];
+      calls = [];
+      const base = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push([cmd, args]);
+        const remembered = ran && ran.session === args?.['sessionId'] ? ran : null;
+        let answer: unknown;
+        switch (cmd) {
+          case 'get_chat_pair': {
+            const pair = ran ?? byDefault;
+            answer = {
+              harness: pair.harness,
+              model: pair.model ?? null,
+              configuration_id: pair.configuration_id,
+              context_tokens: pair.context_tokens ?? null,
+              of_session: ran !== null,
+              configuration: configuration(pair.configuration_id),
+            };
+            break;
+          }
+          case 'list_llm_configurations':
+            answer = {
+              configurations: ['subscription', 'openrouter', 'local'].map(configuration),
+              managed_by_policy: false,
+            };
+            break;
+          case 'get_default_llm_pair':
+            answer = byDefault;
+            break;
+          case 'list_llm_pairs':
+            answer = [
+              {
+                slug: 'claude-code',
+                name: 'Claude Code',
+                experimental: false,
+                models: listed,
+                unavailable: null,
+              },
+            ];
+            break;
+          case 'start_chat':
+            launch(args, null, null);
+            break;
+          case 'resume_conversation':
+            launch(args, remembered, args?.['sessionId'] as string);
+            break;
+          case 'get_conversation':
+            answer = { messages: [] };
+            break;
+          default:
+            answer = await base(cmd, args);
+        }
+        return answer;
+      };
       await TestBed.inject(ProjectStateService).init();
     });
 
-    it('is null before the first spawn', () => {
-      expect(store.launchModel()).toBeNull();
-    });
+    describe('of an empty tab', () => {
+      it('is the default pair of the moment at each start', async () => {
+        await store.init();
+        await settle();
+        byDefault = OAUTH;
+        refuse = (pair, model) =>
+          model !== null && pair === OAUTH && !model.startsWith('claude-') ? 'unknown model' : null;
 
-    it('records the project pin read at the spawn when the tab has no override', async () => {
-      const spy = vi.spyOn(mockTauri, 'invoke');
-      mockTauri.invokeHandler = handlerWithPin(() => 'claude-opus-5-5[1m]');
+        await startNewChat();
 
-      await store.init();
-      await settle();
+        expect(argsOf('start_chat')).toEqual([
+          { project: 'test', tabId: 'test-tab-id', model: null },
+          { project: 'test', tabId: 'test-tab-id', model: null },
+        ]);
+        expect(store.chatPair()?.configuration_id).toBe('subscription');
+        expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
+      });
 
-      expect(store.launchModel()).toBe('claude-opus-5-5[1m]');
-      expect(spy).toHaveBeenCalledWith('get_model_pin', { projectId: 'test' });
-      expect(spy).toHaveBeenCalledWith('start_chat', {
-        project: 'test',
-        tabId: 'test-tab-id',
-        model: 'claude-opus-5-5[1m]',
+      it('is not saved with its card', async () => {
+        await store.init();
+        await settle();
+
+        expect(store.card().pair).toBeNull();
+      });
+
+      it('is the picked one after a pick, which its card saves', async () => {
+        store.chooseSelection(OAUTH);
+        await store.init();
+        await settle();
+
+        expect(argsOf('start_chat')).toEqual([
+          { project: 'test', tabId: 'test-tab-id', model: null, selection: OAUTH },
+        ]);
+        expect(store.card().pair).toEqual(OAUTH);
+
+        await startNewChat();
+        expect(argsOf('start_chat').at(-1)).toMatchObject({ selection: OAUTH });
+      });
+
+      it('starts on the account default when the picked pair names no model', async () => {
+        const accountDefault = { ...OAUTH, model: null };
+        store.chooseSelection(accountDefault);
+        await store.init();
+        await settle();
+
+        expect(argsOf('start_chat')).toEqual([
+          {
+            project: 'test',
+            tabId: 'test-tab-id',
+            model: DEFAULT_ALIAS,
+            selection: accountDefault,
+          },
+        ]);
+      });
+
+      it('shows the picked configuration while the start on it is running', async () => {
+        const started = createDeferred<void>();
+        const base = mockTauri.invokeHandler;
+        mockTauri.invokeHandler = async (cmd, args) => {
+          if (cmd === 'start_chat') await started.promise;
+          return base(cmd, args);
+        };
+        await store.refreshChatPair();
+        expect(store.providerKind()).toBe('open_router');
+
+        store.chooseSelection(QWEN);
+        await store.init();
+        await settle();
+        expect(store.chatPair()).toMatchObject({
+          configuration_id: 'local',
+          of_session: false,
+          configuration: { name: 'name of local' },
+        });
+
+        started.resolve();
+        await settle();
+        expect(store.chatPair()).toMatchObject({ configuration_id: 'local', of_session: true });
       });
     });
 
-    it('launches with the model of the default pair over the project pin', async () => {
-      const spy = vi.spyOn(mockTauri, 'invoke');
-      mockTauri.invokeHandler = handlerWithPin(() => 'claude-opus-5-5[1m]', 'claude-sonnet-5');
+    describe('of a conversation', () => {
+      beforeEach(async () => {
+        await store.init();
+        await settle();
+        await converse('session-1');
+        calls.length = 0;
+      });
 
-      await store.init();
-      await settle();
+      it('stays the one its session started on after the default changed', async () => {
+        byDefault = OAUTH;
 
-      expect(store.launchModel()).toBe('claude-sonnet-5');
-      expect(spy).toHaveBeenCalledWith('start_chat', {
-        project: 'test',
-        tabId: 'test-tab-id',
-        model: 'claude-sonnet-5',
+        await store.resumeConversation('session-1');
+        await settle();
+
+        expect(argsOf('resume_conversation')).toEqual([
+          {
+            project: 'test',
+            sessionId: 'session-1',
+            tabId: 'test-tab-id',
+            model: null,
+            selection: { ...OPEN_ROUTER, context_tokens: null },
+          },
+        ]);
+        expect(store.chatPair()?.configuration_id).toBe('openrouter');
+      });
+
+      it('is saved with its card', () => {
+        expect(store.card()).toEqual({
+          sessionId: 'session-1',
+          turnInProgress: false,
+          pair: { ...OPEN_ROUTER, context_tokens: null },
+        });
+      });
+
+      it('does not follow the tab into a conversation the tab did not run', async () => {
+        const resumed = store.resumeConversation('session-2');
+        expect(store.card()).toMatchObject({ sessionId: 'session-2', pair: null });
+        await resumed;
+        await settle();
+
+        expect(argsOf('resume_conversation')).toEqual([
+          { project: 'test', sessionId: 'session-2', tabId: 'test-tab-id', model: null },
+        ]);
+      });
+
+      it('gives way to the default pair in the next empty chat of the tab', async () => {
+        byDefault = OAUTH;
+
+        await startNewChat();
+
+        expect(argsOf('start_chat')).toEqual([
+          { project: 'test', tabId: 'test-tab-id', model: null },
+        ]);
+      });
+
+      it('takes a routed model live, for this tab only', async () => {
+        await store.applyModelSelection({
+          ...QWEN_PICK,
+          catalogId: 'vendor/model-b',
+          wireId: 'openrouter/vendor/model-b',
+          harness: 'claude-code',
+          providerId: 'openrouter',
+          kind: 'open_router',
+        });
+        await settle();
+
+        expect(argsOf('switch_chat_model')).toEqual([
+          {
+            project: 'test',
+            tabId: 'test-tab-id',
+            model: 'openrouter/vendor/model-b',
+            contextTokens: 32_768,
+          },
+        ]);
+        expect(projectWrites()).toEqual([]);
+        expect(store.pickedModel()).toBe('vendor/model-b');
+
+        await startNewChat();
+        expect(argsOf('start_chat')).toEqual([
+          {
+            project: 'test',
+            tabId: 'test-tab-id',
+            model: null,
+            selection: { ...OPEN_ROUTER, model: 'vendor/model-b', context_tokens: 32_768 },
+          },
+        ]);
+      });
+
+      it('stays when Claude Code refuses the picked routed model', async () => {
+        const base = mockTauri.invokeHandler;
+        mockTauri.invokeHandler = async (cmd, args) =>
+          cmd === 'switch_chat_model'
+            ? { outcome: 'refused', reason: 'model is loading' }
+            : base(cmd, args);
+
+        await store.applyModelSelection({
+          ...QWEN_PICK,
+          harness: 'claude-code',
+          providerId: 'openrouter',
+        });
+        await store.resumeConversation('session-1');
+        await settle();
+
+        expect(store.pickedModel()).toBe('');
+        expect(store.modelSelectionError()).toContain('model is loading');
+        expect(argsOf('resume_conversation')).toMatchObject([{ selection: OPEN_ROUTER }]);
+      });
+
+      it('takes a routed model at the resume when no process took the pick', async () => {
+        const base = mockTauri.invokeHandler;
+        mockTauri.invokeHandler = async (cmd, args) => {
+          if (cmd === 'switch_chat_model') throw 'no active session';
+          return base(cmd, args);
+        };
+        const picked = { ...OPEN_ROUTER, model: 'vendor/model-b', context_tokens: 32_768 };
+
+        await store.applyModelSelection({
+          ...QWEN_PICK,
+          catalogId: 'vendor/model-b',
+          harness: 'claude-code',
+          providerId: 'openrouter',
+          kind: 'open_router',
+        });
+        await store.refreshChatPair();
+        expect(store.card().pair).toEqual(picked);
+
+        await store.resumeConversation('session-1');
+        expect(argsOf('resume_conversation')).toMatchObject([{ selection: picked }]);
+      });
+
+      it('moves to the default pair, named in the resume, when it can no longer start', async () => {
+        byDefault = OAUTH;
+        listed = [choice(OAUTH), choice(OPEN_ROUTER, 'the project is off the proxy')];
+        refuse = (pair) =>
+          pair.configuration_id === 'openrouter' ? 'the project is off the proxy' : null;
+
+        const resumed = await store.resumeConversation('session-1');
+        await settle();
+
+        expect(resumed).toBe(true);
+        expect(argsOf('resume_conversation')).toHaveLength(2);
+        expect(argsOf('resume_conversation')[1]).toEqual({
+          project: 'test',
+          sessionId: 'session-1',
+          tabId: 'test-tab-id',
+          model: null,
+          selection: OAUTH,
+        });
+        expect(store.pairError()).toBe(
+          'This tab is back on the default for new chats: the project is off the proxy'
+        );
+        expect(store.card().pair).toMatchObject({ configuration_id: 'subscription' });
+      });
+
+      it('fails the resume once when the default pair itself is refused', async () => {
+        listed = [choice(OPEN_ROUTER, 'the project is off the proxy')];
+        refuse = () => 'the project is off the proxy';
+
+        const resumed = await store.resumeConversation('session-1');
+
+        expect(resumed).toBe(false);
+        expect(argsOf('resume_conversation')).toHaveLength(1);
+        expect(store.pairError()).toBe('');
+      });
+
+      it('retries on the pair of the session', async () => {
+        seedRetryableSession();
+        byDefault = OAUTH;
+
+        await store.retryLastAssistant();
+
+        expect(argsOf('retry_last_turn')).toMatchObject([{ model: null }]);
       });
     });
 
-    it('falls back to the pin when the default pair names no model', async () => {
-      mockTauri.invokeHandler = handlerWithPin(() => 'claude-opus-5-5[1m]', null);
+    describe('of a saved card', () => {
+      it('is the one its conversation resumes on', async () => {
+        store.restorePair('session-1', QWEN);
+        expect(store.card()).toMatchObject({ sessionId: 'session-1', pair: QWEN });
 
-      await store.init();
-      await settle();
+        await store.resumeConversation('session-1');
+        await settle();
 
-      expect(store.launchModel()).toBe('claude-opus-5-5[1m]');
-    });
+        expect(argsOf('resume_conversation')).toEqual([
+          {
+            project: 'test',
+            sessionId: 'session-1',
+            tabId: 'test-tab-id',
+            model: null,
+            selection: QWEN,
+          },
+        ]);
+        expect(store.card().pair).toEqual(QWEN);
+      });
 
-    it('keeps a tab pick over the model of the default pair', async () => {
-      mockTauri.invokeHandler = handlerWithPin(() => null, 'claude-sonnet-5');
-      setTabModel('claude-haiku-5');
+      it('shows its configuration before the conversation resumed', async () => {
+        store.restorePair('session-1', QWEN);
 
-      await store.init();
-      await settle();
+        await store.refreshChatPair();
 
-      expect(store.launchModel()).toBe('claude-haiku-5');
-    });
+        expect(store.providerKind()).toBe('local');
+        expect(store.chatPair()?.configuration?.name).toBe('name of local');
+        expect(store.card().pair).toEqual(QWEN);
+      });
 
-    it('starts on the model of a pair picked from another configuration, over the earlier tab model', async () => {
-      const spy = vi.spyOn(mockTauri, 'invoke');
-      mockTauri.invokeHandler = handlerWithPin(() => null);
-      setTabModel('claude-haiku-5');
-      const selection = { harness: 'claude-code', model: 'qwen', configuration_id: 'local' };
+      it('is resumed without a pair when the card holds none', async () => {
+        store.restorePair('session-1', null);
 
-      store.chooseSelection(selection);
-      await store.init();
-      await settle();
+        await store.resumeConversation('session-1');
 
-      expect(spy).toHaveBeenCalledWith('start_chat', {
-        project: 'test',
-        tabId: 'test-tab-id',
-        model: 'qwen',
-        selection,
+        expect(argsOf('resume_conversation')).toEqual([
+          { project: 'test', sessionId: 'session-1', tabId: 'test-tab-id', model: null },
+        ]);
+      });
+
+      it('is the pick of a card without a conversation', async () => {
+        store.restorePair(null, QWEN);
+        await store.init();
+        await settle();
+
+        expect(argsOf('start_chat')).toMatchObject([{ selection: QWEN }]);
+      });
+
+      it('keeps an unlisted routed model when its resume fails for another reason', async () => {
+        store.restorePair('session-1', QWEN);
+        refuse = () => 'container is not running';
+
+        const resumed = await store.resumeConversation('session-1');
+
+        expect(resumed).toBe(false);
+        expect(argsOf('resume_conversation')).toHaveLength(1);
+        expect(store.card().pair).toEqual(QWEN);
+        expect(store.pairError()).toBe('');
+      });
+
+      it('gives way to the default pair when its configuration was removed', async () => {
+        store.restorePair('session-1', QWEN);
+        listed = [choice(OPEN_ROUTER)];
+        refuse = (pair) => (pair.configuration_id === 'local' ? 'cannot be started' : null);
+
+        await store.resumeConversation('session-1');
+        await settle();
+
+        expect(argsOf('resume_conversation')[1]).toMatchObject({ selection: OPEN_ROUTER });
+        expect(store.pairError()).toContain('no longer among the LLM configurations');
       });
     });
 
-    it('goes back to the earlier pair and says why when the start on a picked pair is refused', async () => {
-      const refusal =
-        "an Anthropic subscription and an Anthropic API key share one proxy route, so a session starts on 'key' only while it is the default configuration";
-      const starts: Array<Record<string, unknown> | undefined> = [];
-      const base = handlerWithPin(() => null);
-      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
-        if (cmd !== 'start_chat') return base(cmd);
-        starts.push(args);
-        if (args?.['selection']) throw refusal;
-        return undefined;
-      };
-      setTabModel('claude-haiku-5');
+    describe('a routed pick in an empty tab', () => {
+      beforeEach(async () => {
+        byDefault = { ...QWEN, model: 'llama', context_tokens: null };
+        await store.init();
+        await settle();
+        calls.length = 0;
+      });
 
-      store.chooseSelection({ harness: 'claude-code', model: null, configuration_id: 'key' });
-      await store.init();
-      await settle();
+      it('starts the tab on the picked model and writes nothing to the project', async () => {
+        await store.applyModelSelection(QWEN_PICK);
+        await settle();
 
-      expect(store.pairError()).toContain(refusal);
-      expect(starts).toHaveLength(2);
-      expect(starts[1]).toEqual({ project: 'test', tabId: 'test-tab-id', model: 'claude-haiku-5' });
-      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
-    });
+        expect(argsOf('start_chat')).toEqual([
+          { project: 'test', tabId: 'test-tab-id', model: null, selection: QWEN },
+        ]);
+        expect(argsOf('switch_chat_model')).toEqual([]);
+        expect(projectWrites()).toEqual([]);
+        expect(store.chatPair()?.model).toBe('qwen');
+        expect(store.card().pair).toEqual(QWEN);
+      });
 
-    it('clears the refusal with the next pick', async () => {
-      const base = handlerWithPin(() => null);
-      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
-        if (cmd === 'start_chat' && args?.['selection']) throw 'refused';
-        return base(cmd);
-      };
-      store.chooseSelection({ harness: 'claude-code', model: null, configuration_id: 'key' });
-      await store.init();
-      await settle();
+      it('goes back to the pair the tab had when the start is refused', async () => {
+        refuse = (pair) => (pair.model === 'qwen' ? 'unknown model' : null);
 
-      store.chooseSelection({ harness: 'claude-code', model: 'qwen', configuration_id: 'local' });
+        await store.applyModelSelection(QWEN_PICK);
+        await settle();
 
-      expect(store.pairError()).toBe('');
-    });
+        expect(argsOf('start_chat')).toHaveLength(2);
+        expect(argsOf('start_chat')[1]).toEqual({
+          project: 'test',
+          tabId: 'test-tab-id',
+          model: null,
+        });
+        expect(store.pairError()).toBe(
+          'The chat was not switched and keeps its earlier model: unknown model'
+        );
+        expect(store.pickedModel()).toBe('');
+        expect(store.chatPair()?.model).toBe('llama');
+        expect(store.card().pair).toBeNull();
+      });
 
-    it('returns a tab to the default pair with a message when its configuration was removed', async () => {
-      const selection = { harness: 'claude-code', model: 'qwen', configuration_id: 'local' };
-      const starts: Array<Record<string, unknown> | undefined> = [];
-      let removed = false;
-      const base = handlerWithPin(() => null, 'claude-sonnet-5');
-      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
-        if (cmd === 'list_llm_pairs') {
-          return [{ slug: 'claude-code', name: 'Claude Code', models: [], unavailable: null }];
-        }
-        if (cmd !== 'start_chat') return base(cmd);
-        starts.push(args);
-        if (removed && args?.['selection']) {
-          throw 'this harness, model and configuration cannot be started in the project';
-        }
-        return undefined;
-      };
-      store.chooseSelection(selection);
-      await store.init();
-      await settle();
-      removed = true;
+      it('is taken by the next start when the running start fails', async () => {
+        const started = createDeferred<void>();
+        const base = mockTauri.invokeHandler;
+        let fails = true;
+        mockTauri.invokeHandler = async (cmd, args) => {
+          if (cmd === 'start_chat' && fails) {
+            await started.promise;
+            fails = false;
+            throw 'container is not running';
+          }
+          return base(cmd, args);
+        };
+        store.resetForNewConversation();
+        await store.init();
+        await store.applyModelSelection(QWEN_PICK);
+        started.resolve();
+        await settle();
 
-      store.resetForNewConversation();
-      await store.init();
-      await settle();
+        TestBed.inject(ProjectStateService).setStatus('test', 'ready');
+        await startNewChat();
 
-      expect(store.pairError()).toContain('no longer among the LLM configurations');
-      expect(starts.at(-1)).toEqual({
-        project: 'test',
-        tabId: 'test-tab-id',
-        model: 'claude-sonnet-5',
+        expect(argsOf('start_chat').at(-1)).toMatchObject({ selection: QWEN });
+        expect(projectWrites()).toEqual([]);
+      });
+
+      it('shows the model of the pair and not an earlier pick once the default moved', async () => {
+        byDefault = OAUTH;
+        await startNewChat();
+        await store.applyModelSelection({
+          ...QWEN_PICK,
+          catalogId: 'claude-haiku-4-5',
+          wireId: 'claude-haiku-4-5',
+          providerId: 'subscription',
+          kind: 'anthropic_oauth',
+        });
+        await settle();
+        byDefault = OPEN_ROUTER;
+
+        await startNewChat();
+
+        expect(store.pickedModel()).toBe('');
+        expect(store.chatPair()).toMatchObject(OPEN_ROUTER);
       });
     });
 
-    it('fails the start as before when the pinned pair is still listed', async () => {
-      const selection = { harness: 'claude-code', model: 'qwen', configuration_id: 'local' };
-      let down = false;
-      const base = handlerWithPin(() => null);
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'list_llm_pairs') {
-          return [
-            {
-              slug: 'claude-code',
-              name: 'Claude Code',
-              models: [
-                {
-                  model: 'qwen',
-                  configuration_id: 'local',
-                  configuration_name: 'Local',
-                  unavailable: null,
-                },
-              ],
-              unavailable: null,
-            },
-          ];
-        }
-        if (cmd === 'start_chat' && down) throw 'container is not running';
-        return base(cmd);
-      };
-      store.chooseSelection(selection);
-      await store.init();
-      await settle();
-      down = true;
+    describe('a pick of another configuration', () => {
+      const KEY: ChatSelection = { harness: 'claude-code', model: null, configuration_id: 'key' };
 
-      store.resetForNewConversation();
-      await store.init();
-      await settle();
+      it('goes back to the earlier pair and says why when the start is refused', async () => {
+        const refusal = "a session starts on 'key' only while it is the default configuration";
+        store.chooseSelection(OAUTH);
+        await store.init();
+        await settle();
+        refuse = (pair) => (pair.configuration_id === 'key' ? refusal : null);
 
-      expect(store.pairError()).toBe('');
-      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('error');
+        store.chooseSelection(KEY);
+        await startNewChat();
+
+        expect(argsOf('start_chat').map((args) => args?.['selection'])).toEqual([
+          OAUTH,
+          KEY,
+          OAUTH,
+        ]);
+        expect(store.pairError()).toContain(refusal);
+        expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
+
+        store.chooseSelection(QWEN);
+        expect(store.pairError()).toBe('');
+      });
+
+      it('replaces the model picked earlier in the tab', async () => {
+        byDefault = OAUTH;
+        await store.init();
+        await settle();
+        await store.applyModelSelection({
+          ...QWEN_PICK,
+          catalogId: 'claude-haiku-4-5',
+          wireId: 'claude-haiku-4-5',
+          harness: 'claude-code',
+          providerId: 'subscription',
+          kind: 'anthropic_oauth',
+        });
+        await settle();
+        expect(argsOf('start_chat').at(-1)).toMatchObject({ model: 'claude-haiku-4-5' });
+
+        store.chooseSelection(QWEN);
+        await startNewChat();
+
+        expect(argsOf('start_chat').at(-1)).toEqual({
+          project: 'test',
+          tabId: 'test-tab-id',
+          model: null,
+          selection: QWEN,
+        });
+      });
+
+      it('ends on the default pair when the pick is refused and the earlier pair cannot start either', async () => {
+        const reason = "a session starts on 'subscription' only while it is the default";
+        store.chooseSelection(OAUTH);
+        await store.init();
+        await settle();
+        listed = [choice(OAUTH, reason), choice(OPEN_ROUTER)];
+        refuse = (pair) => (pair.configuration_id === 'openrouter' ? null : reason);
+
+        store.chooseSelection(QWEN);
+        await startNewChat();
+
+        expect(argsOf('start_chat').map((args) => args?.['selection'])).toEqual([
+          OAUTH,
+          QWEN,
+          OAUTH,
+          OPEN_ROUTER,
+        ]);
+        expect(store.pairError()).toBe(`This tab is back on the default for new chats: ${reason}`);
+        expect(store.card().pair).toBeNull();
+        expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
+      });
+
+      it('fails the start when the picked pair ran before and is still listed', async () => {
+        store.chooseSelection(OAUTH);
+        await store.init();
+        await settle();
+        refuse = () => 'container is not running';
+
+        await startNewChat();
+
+        expect(store.pairError()).toBe('');
+        expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('error');
+      });
+
+      it('survives the lookup for the refusal of an earlier pair', async () => {
+        const listing = createDeferred<void>();
+        const base = mockTauri.invokeHandler;
+        mockTauri.invokeHandler = async (cmd, args) => {
+          if (cmd === 'list_llm_pairs') await listing.promise;
+          return base(cmd, args);
+        };
+        store.chooseSelection(OAUTH);
+        await store.init();
+        await settle();
+        listed = [choice(OAUTH, 'refused'), choice(OPEN_ROUTER)];
+        refuse = (pair) => (pair.configuration_id === 'subscription' ? 'refused' : null);
+        await startNewChat();
+
+        store.chooseSelection(QWEN);
+        await startNewChat();
+        listing.resolve();
+        await settle();
+
+        expect(argsOf('start_chat').at(-1)).toMatchObject({ selection: QWEN });
+        expect(store.pairError()).toBe('');
+      });
     });
 
-    function pairsListing(
-      model: string | null,
-      configurationId: string,
-      unavailable: { reason: string; by_policy: boolean } | null
-    ) {
-      return [
-        {
-          slug: 'claude-code',
-          name: 'Claude Code',
-          experimental: false,
-          models: [
-            {
-              model,
-              configuration_id: configurationId,
-              configuration_name: configurationId,
-              unavailable,
-            },
-          ],
-          unavailable: null,
-        },
-      ];
-    }
-
-    it('returns a tab to the default pair with the reason of the backend when its pinned pair became unavailable', async () => {
-      const reason =
-        "an Anthropic subscription and an Anthropic API key share one proxy route, so a session starts on 'subscription' only while it is the default configuration";
-      const selection = {
+    it('returns to the default pair when a policy forbids the model picked in the tab', async () => {
+      const reason = "the policy of your organization sets the model to 'claude-opus-5-5'";
+      byDefault = OAUTH;
+      await store.init();
+      await settle();
+      const haiku = { ...OAUTH, model: 'claude-haiku-4-5' };
+      await store.applyModelSelection({
+        ...QWEN_PICK,
+        catalogId: 'claude-haiku-4-5',
+        wireId: 'claude-haiku-4-5',
         harness: 'claude-code',
-        model: 'claude-opus-5',
-        configuration_id: 'subscription',
-      };
-      const starts: Array<Record<string, unknown> | undefined> = [];
-      let defaultMoved = false;
-      const base = handlerWithPin(() => null, 'claude-sonnet-5');
-      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
-        if (cmd === 'list_llm_pairs') {
-          return pairsListing('claude-opus-5', 'subscription', { reason, by_policy: false });
-        }
-        if (cmd !== 'start_chat') return base(cmd);
-        starts.push(args);
-        if (defaultMoved && args?.['selection']) throw reason;
-        return undefined;
-      };
-      store.chooseSelection(selection);
-      await store.init();
-      await settle();
-      defaultMoved = true;
-
-      store.resetForNewConversation();
-      await store.init();
-      await settle();
-
-      expect(store.pairError()).toBe(`This tab is back on the default for new chats: ${reason}`);
-      expect(starts.at(-1)).toEqual({
-        project: 'test',
-        tabId: 'test-tab-id',
-        model: 'claude-sonnet-5',
+        providerId: 'subscription',
+        kind: 'anthropic_oauth',
       });
-      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
-    });
-
-    it('returns a tab to the model of the default pair when a policy forbids the model the tab was set to', async () => {
-      const reason =
-        "the policy of your organization sets the model of this project to 'claude-sonnet-5', so a session cannot start on another one";
-      const starts: Array<Record<string, unknown> | undefined> = [];
-      const base = handlerWithPin(() => null, 'claude-sonnet-5');
-      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
-        if (cmd === 'list_llm_pairs') {
-          return pairsListing('claude-haiku-5', 'anthropic', { reason, by_policy: true });
-        }
-        if (cmd !== 'start_chat') return base(cmd);
-        starts.push(args);
-        if (args?.['model'] !== 'claude-sonnet-5') throw reason;
-        return undefined;
-      };
-      setTabModel('claude-haiku-5');
-
-      await store.init();
       await settle();
+      listed = [choice(OAUTH), choice(haiku, reason)];
+      refuse = (_, model) => (model === 'claude-haiku-4-5' ? reason : null);
 
+      await startNewChat();
+
+      expect(argsOf('start_chat').at(-1)).toMatchObject({ model: null, selection: OAUTH });
       expect(store.pairError()).toContain(reason);
-      expect(starts.map((start) => start?.['model'])).toEqual([
-        'claude-haiku-5',
-        'claude-sonnet-5',
-      ]);
       expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
     });
 
-    it('resumes the conversation on the default pair when the pinned pair of the tab became unavailable', async () => {
-      const reason =
-        "a session starts on 'subscription' only while it is the default configuration";
-      const resumes: Array<Record<string, unknown> | undefined> = [];
-      const base = handlerWithPin(() => null, 'claude-sonnet-5');
-      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
-        if (cmd === 'list_llm_pairs') {
-          return pairsListing('claude-opus-5', 'subscription', { reason, by_policy: false });
+    describe('decides what the tab asks the session', () => {
+      let contextUsage: ReturnType<typeof vi.spyOn>;
+      let planUsage: ReturnType<typeof vi.spyOn>;
+
+      beforeEach(() => {
+        contextUsage = vi.spyOn(TestBed.inject(ClaudeControlService), 'contextUsage');
+        planUsage = vi.spyOn(TestBed.inject(PlanUsageService), 'refresh');
+      });
+
+      it('asks an Anthropic session while the project default is routed', async () => {
+        store.chooseSelection(OAUTH);
+        await store.init();
+        await settle();
+
+        await store.refreshControlData();
+
+        expect(contextUsage).toHaveBeenCalledWith('test', 'test-tab-id');
+        expect(planUsage).toHaveBeenCalledWith('test', 'test-tab-id');
+      });
+
+      it('asks a routed session nothing while the project default is Anthropic', async () => {
+        byDefault = OAUTH;
+        store.chooseSelection(QWEN);
+        await store.init();
+        await settle();
+
+        await store.refreshControlData();
+
+        expect(contextUsage).not.toHaveBeenCalled();
+        expect(planUsage).not.toHaveBeenCalled();
+      });
+
+      it('names the credentials of its own configuration in an error', async () => {
+        store.chooseSelection(OAUTH);
+        await store.init();
+        await settle();
+
+        store.handleStreamChunk({ chunk_type: 'Error', data: { content: 'Not logged in' } });
+
+        expect(store.messages.at(-1)?.blocks).toEqual([
+          { type: 'error', content: 'Your claude.ai session expired. Sign in again in Settings.' },
+        ]);
+      });
+
+      it('takes the context window of its own configuration', async () => {
+        await store.init();
+        await settle();
+        await converse('session-1');
+
+        expect(store.sessionStats?.context_window_size).toBe(128_000);
+      });
+    });
+
+    it('ignores an answer that a newer one overtook', async () => {
+      const slow = createDeferred<unknown>();
+      const base = mockTauri.invokeHandler;
+      let first = true;
+      mockTauri.invokeHandler = async (cmd, args) => {
+        if (cmd === 'get_chat_pair' && first) {
+          first = false;
+          return slow.promise;
         }
-        if (cmd === 'get_conversation') return { messages: [] };
-        if (cmd !== 'resume_conversation') return base(cmd);
-        resumes.push(args);
-        if (args?.['selection']) throw reason;
+        return base(cmd, args);
+      };
+      const stale = store.refreshChatPair();
+      await store.refreshChatPair();
+      slow.resolve(null);
+      await stale;
+
+      expect(store.chatPair()?.configuration_id).toBe('openrouter');
+    });
+
+    it('keeps the known pair and logs no value when it cannot be read', async () => {
+      await store.refreshChatPair();
+      mockTauri.invokeHandler = async (cmd) => {
+        if (cmd === 'get_chat_pair') throw new Error('SENTINEL-997-pair');
         return undefined;
       };
-      store.chooseSelection({
-        harness: 'claude-code',
-        model: 'claude-opus-5',
-        configuration_id: 'subscription',
-      });
-      await store.init();
-      await settle();
 
-      const resumed = await store.resumeConversation('session-1');
+      await store.refreshChatPair();
 
-      expect(resumed).toBe(true);
-      expect(resumes).toHaveLength(2);
-      expect(resumes[1]).toEqual({
-        project: 'test',
-        sessionId: 'session-1',
-        tabId: 'test-tab-id',
-        model: 'claude-sonnet-5',
-      });
-      expect(store.pairError()).toContain(reason);
-    });
-
-    it('ends on the default pair when a pick is refused and the earlier pair became unavailable too', async () => {
-      const reason =
-        "a session starts on 'subscription' only while it is the default configuration";
-      const models: unknown[] = [];
-      let refusesPairs = false;
-      const base = handlerWithPin(() => null, 'claude-sonnet-5');
-      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
-        if (cmd === 'list_llm_pairs') {
-          return pairsListing('claude-opus-5', 'subscription', { reason, by_policy: false });
-        }
-        if (cmd !== 'start_chat') return base(cmd);
-        models.push(args?.['model']);
-        if (refusesPairs && args?.['selection']) throw reason;
-        return undefined;
-      };
-      store.chooseSelection({
-        harness: 'claude-code',
-        model: 'claude-opus-5',
-        configuration_id: 'subscription',
-      });
-      await store.init();
-      await settle();
-      refusesPairs = true;
-
-      store.chooseSelection({ harness: 'claude-code', model: 'qwen', configuration_id: 'local' });
-      store.resetForNewConversation();
-      await store.init();
-      await settle();
-
-      expect(models).toEqual(['claude-opus-5', 'qwen', 'claude-opus-5', 'claude-sonnet-5']);
-      expect(store.pairError()).toBe(`This tab is back on the default for new chats: ${reason}`);
-      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
-    });
-
-    it('keeps a pair picked while the refusal of the earlier one is looked up', async () => {
-      const earlier = {
-        harness: 'claude-code',
-        model: 'claude-opus-5',
-        configuration_id: 'subscription',
-      };
-      const later = { harness: 'claude-code', model: 'qwen', configuration_id: 'local' };
-      const listing = createDeferred<unknown>();
-      const starts: Array<Record<string, unknown> | undefined> = [];
-      let refusesEarlier = false;
-      const base = handlerWithPin(() => null, 'claude-sonnet-5');
-      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
-        if (cmd === 'list_llm_pairs') return listing.promise;
-        if (cmd !== 'start_chat') return base(cmd);
-        starts.push(args);
-        if (refusesEarlier && args?.['model'] === 'claude-opus-5') throw 'refused';
-        return undefined;
-      };
-      store.chooseSelection(earlier);
-      await store.init();
-      await settle();
-      refusesEarlier = true;
-      store.resetForNewConversation();
-      await store.init();
-      await settle();
-
-      store.chooseSelection(later);
-      store.resetForNewConversation();
-      await store.init();
-      listing.resolve(
-        pairsListing('claude-opus-5', 'subscription', { reason: 'refused', by_policy: false })
-      );
-      await settle();
-
-      expect(starts.at(-1)).toMatchObject({ model: 'qwen', selection: later });
-      expect(store.pairError()).toBe('');
-      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
-    });
-
-    it('fails the start once when the default pair itself cannot start', async () => {
-      const reason = 'the project does not route through the proxy';
-      let starts = 0;
-      const base = handlerWithPin(() => null, 'claude-sonnet-5');
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'list_llm_pairs') {
-          return pairsListing('claude-sonnet-5', 'anthropic', { reason, by_policy: false });
-        }
-        if (cmd !== 'start_chat') return base(cmd);
-        starts += 1;
-        throw reason;
-      };
-
-      await store.init();
-      await settle();
-
-      expect(starts).toBe(1);
-      expect(store.pairError()).toBe('');
-      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('error');
-    });
-
-    it('starts on the account default when the picked pair names no model', async () => {
-      const spy = vi.spyOn(mockTauri, 'invoke');
-      mockTauri.invokeHandler = handlerWithPin(() => null);
-      setTabModel('claude-haiku-5');
-      const selection = { harness: 'claude-code', model: null, configuration_id: 'anthropic-2' };
-
-      store.chooseSelection(selection);
-      await store.init();
-      await settle();
-
-      expect(spy).toHaveBeenCalledWith('start_chat', {
-        project: 'test',
-        tabId: 'test-tab-id',
-        model: 'default',
-        selection,
-      });
-    });
-
-    it('records the account default when the project has no pin', async () => {
-      mockTauri.invokeHandler = handlerWithPin(() => null);
-
-      await store.init();
-      await settle();
-
-      expect(store.launchModel()).toBe(DEFAULT_ALIAS);
-    });
-
-    it('records the tab override without reading the pin', async () => {
-      const spy = vi.spyOn(mockTauri, 'invoke');
-      mockTauri.invokeHandler = handlerWithPin(() => 'claude-opus-5-5[1m]');
-      setTabModel('claude-sonnet-5');
-
-      await store.init();
-      await settle();
-
-      expect(store.launchModel()).toBe('claude-sonnet-5');
-      expect(spy).not.toHaveBeenCalledWith('get_model_pin', expect.anything());
-    });
-
-    it('keeps the pin it launched with when the project default changes afterwards', async () => {
-      let pin: string | null = 'claude-sonnet-5';
-      mockTauri.invokeHandler = handlerWithPin(() => pin);
-
-      await store.init();
-      await settle();
-      pin = 'claude-opus-5-5[1m]';
-      await settle();
-
-      expect(store.launchModel()).toBe('claude-sonnet-5');
-    });
-
-    it('stays unset and logs at debug when the pin cannot be read', async () => {
-      mockTauri.invokeHandler = handlerWithPin(() => {
-        throw new Error('config unreadable');
-      });
-
-      await store.init();
-      await settle();
-
-      expect(store.launchModel()).toBeNull();
-      expect(mockLogger.debug).toHaveBeenCalledWith(
-        expect.stringContaining('get_model_pin failed: Error: config unreadable')
-      );
+      expect(store.providerKind()).toBe('open_router');
+      expect(JSON.stringify(mockLogger.warn.mock.calls)).not.toContain('SENTINEL-997');
+      expect(mockLogger.warn).toHaveBeenCalled();
     });
   });
 
@@ -1428,6 +1753,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-haiku-4-5',
         wireId: 'claude-haiku-4-5',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -2958,8 +3284,9 @@ describe('ChatSessionStore', () => {
     });
 
     it('local provider suppresses the live CC cost preview (no $0.00x flicker)', async () => {
-      vi.spyOn(mockTauri, 'invoke').mockResolvedValue(undefined);
-      (store as unknown as { _currentProvider: string | null })._currentProvider = 'local';
+      vi.spyOn(mockTauri, 'invoke').mockResolvedValue(makeChatPair('local'));
+      await store.refreshChatPair();
+      vi.mocked(mockTauri.invoke).mockResolvedValue(undefined);
       store.handleStreamChunk({ chunk_type: 'Text', data: { content: 'a' } });
       store.handleStreamChunk({
         chunk_type: 'Result',
@@ -3534,6 +3861,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-haiku-4-5',
         wireId: 'claude-haiku-4-5',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -3610,6 +3938,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-haiku-4-5',
         wireId: 'claude-haiku-4-5',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -3921,7 +4250,7 @@ describe('ChatSessionStore', () => {
           project: 'test',
           sessionId: LIVE,
           tabId: store.tabId,
-          model: DEFAULT_ALIAS,
+          model: null,
         });
         expect(store.deferredEffort()).toBeNull();
         expect(store.lastKnownSessionId).toBe(LIVE);
@@ -4162,6 +4491,7 @@ describe('ChatSessionStore', () => {
         await store.applyModelSelection({
           catalogId: 'claude-haiku-4-5',
           wireId: 'claude-haiku-4-5',
+          harness: 'claude-code',
           providerId: 'anthropic',
           kind: 'anthropic_oauth',
           isDefault: false,
@@ -4197,9 +4527,10 @@ describe('ChatSessionStore', () => {
         expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'apply_chat_effort')).toBe(-1);
       });
 
-      const haikuPick = {
+      const haikuPick: ModelSelectionInput = {
         catalogId: 'claude-haiku-4-5',
         wireId: 'claude-haiku-4-5',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -4315,7 +4646,7 @@ describe('ChatSessionStore', () => {
         expect(store.pendingModelOverride()).toBeNull();
       });
 
-      it('a routed model pick made while a fresh session starts re-renders the containers and respawns once the start completes', async () => {
+      it('a routed model pick made while a fresh session starts respawns on it once the start completes', async () => {
         const invokeSpy = vi.spyOn(mockTauri, 'invoke');
         const { started, starting } = freshStart();
         await vi.waitFor(() => {
@@ -4327,6 +4658,7 @@ describe('ChatSessionStore', () => {
         await store.applyModelSelection({
           catalogId: 'llama4',
           wireId: 'my-ollama/llama4',
+          harness: 'claude-code',
           providerId: 'my-ollama',
           kind: 'local',
           isDefault: false,
@@ -4340,10 +4672,10 @@ describe('ChatSessionStore', () => {
           expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'start_chat')).toHaveLength(2);
         });
         const calls = invokeSpy.mock.calls;
-        const rerender = indexOfCall(calls, (cmd) => cmd === 'apply_pending_changes');
-        const starts = calls.flatMap(([cmd], i) => (cmd === 'start_chat' ? [i] : []));
-        expect(rerender).toBeGreaterThan(starts[0]);
-        expect(starts[1]).toBeGreaterThan(rerender);
+        expect(calls.filter(([cmd]) => cmd === 'start_chat')[1][1]).toMatchObject({
+          selection: { configuration_id: 'my-ollama', model: 'llama4' },
+        });
+        expect(indexOfCall(calls, (cmd) => cmd === 'apply_pending_changes')).toBe(-1);
         expect(indexOfCall(calls, switchedModel)).toBe(-1);
         expect(store.pendingModelOverride()).toBeNull();
       });
@@ -4649,54 +4981,25 @@ describe('ChatSessionStore', () => {
         expect(pin()).toBe('claude-sonnet-5');
       });
 
-      it('a routed pick refused after a kept resume leaves the provider on the model the session runs', async () => {
+      it('a routed pick refused after a kept resume leaves the tab on the model the session runs', async () => {
         liveConversation();
-        await Promise.resolve();
-        const provider: { model: string; contextTokens: number | null } = {
-          model: 'qwen3',
-          contextTokens: 8192,
-        };
-        const base = mockTauri.invokeHandler;
-        mockTauri.invokeHandler = async (cmd, args) => {
-          if (cmd === 'get_llm_config') {
-            return {
-              provider: 'my-ollama',
-              model: provider.model,
-              base_url: null,
-              default_base_url: null,
-              providers: [
-                {
-                  id: 'my-ollama',
-                  kind: 'local',
-                  model: provider.model,
-                  context_tokens: provider.contextTokens,
-                },
-              ],
-            };
-          }
-          if (cmd === 'set_provider_model') {
-            const written = args as { model: string; contextTokens: number | null };
-            provider.model = written.model;
-            provider.contextTokens = written.contextTokens;
-            return undefined;
-          }
-          return base(cmd, args);
-        };
+        const qwen = makeChatPair('local', { model: 'qwen3', context_tokens: 8192 });
+        await runOn(qwen);
         store.isStreaming = true;
         await store.applyModelSelection({
           catalogId: 'llama4',
-          wireId: 'my-ollama/llama4',
-          providerId: 'my-ollama',
+          wireId: 'local/llama4',
+          harness: 'claude-code',
+          providerId: 'local',
           kind: 'local',
           isDefault: false,
           contextTokens: 262_144,
         });
         const { resumed, resuming } = resumeStarting();
-        await vi.waitFor(() => expect(provider.model).toBe('llama4'));
 
         resumed.reject(new Error(`${SESSION_KEPT_MARKER}: container images are still building`));
         await resuming;
-        await vi.waitFor(() => expect(provider).toEqual({ model: 'qwen3', contextTokens: 8192 }));
+        await vi.waitFor(() => expect(store.card().pair?.model).toBe('qwen3'));
         overrideInvoke('switch_chat_model', async () => ({
           outcome: 'refused',
           reason: 'model is still loading',
@@ -4708,7 +5011,13 @@ describe('ChatSessionStore', () => {
             modelSwitchRefused(TestBed.inject(HarnessService).name(), 'model is still loading')
           );
         });
-        expect(provider).toEqual({ model: 'qwen3', contextTokens: 8192 });
+        expect(store.card().pair).toMatchObject({ model: 'qwen3', context_tokens: 8192 });
+        const invokeSpy = vi.spyOn(mockTauri, 'invoke').mockClear();
+        overrideInvoke('resume_conversation', async () => undefined);
+        await store.resumeConversation(LIVE);
+        expect(
+          invokeSpy.mock.calls.find(([cmd]) => cmd === 'resume_conversation')?.[1]
+        ).toMatchObject({ selection: { model: 'qwen3' } });
       });
 
       it('a resume that fails after the running session stopped drops the queued picks', async () => {
@@ -4803,7 +5112,7 @@ describe('ChatSessionStore', () => {
             -1
           );
         });
-        const restarting = projectState.applyChanges('test', null, true);
+        const restarting = projectState.applyChanges('test', 'plan-1', true);
         stopped.resolve();
         await stopping;
         await new Promise((r) => setTimeout(r, 0));
@@ -4842,7 +5151,7 @@ describe('ChatSessionStore', () => {
 
         const resuming = store.resumeConversation('sess-older');
         await vi.waitFor(() => expect(called('stop_chat')).toBeGreaterThan(-1));
-        const restarting = projectState.applyChanges('test', null, true);
+        const restarting = projectState.applyChanges('test', 'plan-1', true);
         stopped.resolve();
         await new Promise((r) => setTimeout(r, 0));
         expect(called('resume_conversation')).toBe(-1);
@@ -4887,7 +5196,7 @@ describe('ChatSessionStore', () => {
           deferredEffort: 'high',
           pendingModelPick: {
             wireId: haikuPick.wireId,
-            routed: false,
+            pair: null,
             project: 'test',
             mark: 0,
             request: 1,
@@ -4896,6 +5205,7 @@ describe('ChatSessionStore', () => {
           },
           pendingEffort: { level: 'max', project: 'test', mark: 0, request: 1 },
           confirmedModel: 'claude-sonnet-5',
+          pair: { harness: 'claude-code', model: 'qwen3', configuration_id: 'local' },
           subagentRuns: new Map([['a1', { activities: [], state: 'running', summary: '' }]]),
           workflowRuns: new Map([['w1', { state: 'running', phases: [], agents: [] }]]),
         };
@@ -4919,34 +5229,25 @@ describe('ChatSessionStore', () => {
         overrideInvoke('switch_chat_model', () =>
           ++switches === 1 ? olderSwitch.promise : Promise.resolve({ outcome: 'confirmed' })
         );
-        overrideInvoke('set_provider_model', rejected('config.json is locked'));
+        overrideInvoke('set_model_pin', rejected('settings.json is locked'));
         const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-        const routed = {
-          ...haikuPick,
-          providerId: 'my-ollama',
-          kind: 'local',
-        };
 
-        const older = store.applyModelSelection({
-          ...routed,
-          catalogId: 'llama4',
-          wireId: 'my-ollama/llama4',
-        });
+        const older = store.applyModelSelection(haikuPick);
         await vi.waitFor(() => expect(switches).toBe(1));
         const newer = store.applyModelSelection({
-          ...routed,
-          catalogId: 'qwen3',
-          wireId: 'my-ollama/qwen3',
+          ...haikuPick,
+          catalogId: 'claude-sonnet-5',
+          wireId: 'claude-sonnet-5',
         });
         olderSwitch.reject(new Error('chat session is busy'));
         await older;
         await newer;
 
         const saved = invokeSpy.mock.calls
-          .filter(([cmd]) => cmd === 'set_provider_model')
+          .filter(([cmd]) => cmd === 'set_model_pin')
           .map(([, args]) => (args as { model: string }).model);
-        expect(saved).toEqual(['qwen3']);
-        expect(store.modelSelectionError()).toContain('config.json is locked');
+        expect(saved).toEqual(['claude-sonnet-5']);
+        expect(store.modelSelectionError()).toContain('settings.json is locked');
       });
 
       it("an older model pick's failed switch shows no error once a newer pick waits behind it", async () => {
@@ -5072,13 +5373,14 @@ describe('ChatSessionStore', () => {
         expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'apply_chat_effort')).toBe(-1);
       });
 
-      it('a routed pick in a chat with messages but no session id re-renders and respawns it', async () => {
+      it('a routed pick in a chat with messages but no session id respawns it', async () => {
         failedFirstSend();
         const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
         await store.applyModelSelection({
           catalogId: 'llama4',
           wireId: 'my-ollama/llama4',
+          harness: 'claude-code',
           providerId: 'my-ollama',
           kind: 'local',
           isDefault: false,
@@ -5087,9 +5389,9 @@ describe('ChatSessionStore', () => {
         await new Promise((r) => setTimeout(r, 0));
 
         const calls = invokeSpy.mock.calls;
-        const rerender = indexOfCall(calls, (cmd) => cmd === 'apply_pending_changes');
-        expect(rerender).toBeGreaterThan(-1);
-        expect(indexOfCall(calls, (cmd) => cmd === 'start_chat')).toBeGreaterThan(rerender);
+        expect(calls.find(([cmd]) => cmd === 'start_chat')?.[1]).toMatchObject({
+          selection: { configuration_id: 'my-ollama', model: 'llama4' },
+        });
         expect(indexOfCall(calls, switchedModel)).toBe(-1);
       });
 
@@ -5273,21 +5575,19 @@ describe('ChatSessionStore', () => {
             'switch_chat_model',
             answered({ outcome: 'refused', reason: 'model not found' })
           );
-          const setProviderModel = vi.spyOn(
-            TestBed.inject(AnthropicModelsService),
-            'setProviderModel'
-          );
+          await runOn(makeChatPair('local', { model: 'qwen3' }));
 
           await store.applyModelSelection({
             catalogId: 'llama4',
             wireId: 'my-ollama/llama4',
+            harness: 'claude-code',
             providerId: 'my-ollama',
             kind: 'local',
             isDefault: false,
             contextTokens: null,
           });
 
-          expect(setProviderModel).not.toHaveBeenCalled();
+          expect(store.card().pair?.model).toBe('qwen3');
           expect(store.modelSelectionError()).toBe(
             modelSwitchRefused(TestBed.inject(HarnessService).name(), 'model not found')
           );
@@ -5497,6 +5797,7 @@ describe('ChatSessionStore', () => {
         await store.applyModelSelection({
           catalogId: 'claude-haiku-4-5',
           wireId: 'claude-haiku-4-5',
+          harness: 'claude-code',
           providerId: 'anthropic',
           kind: 'anthropic_oauth',
           isDefault: false,
@@ -5537,6 +5838,7 @@ describe('ChatSessionStore', () => {
         await store.applyModelSelection({
           catalogId: 'claude-haiku-4-5',
           wireId: 'claude-haiku-4-5',
+          harness: 'claude-code',
           providerId: 'anthropic',
           kind: 'anthropic_oauth',
           isDefault: false,
@@ -5563,6 +5865,7 @@ describe('ChatSessionStore', () => {
         await store.applyModelSelection({
           catalogId: 'claude-haiku-4-5',
           wireId: 'claude-haiku-4-5',
+          harness: 'claude-code',
           providerId: 'anthropic',
           kind: 'anthropic_oauth',
           isDefault: false,
@@ -5588,6 +5891,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-sonnet-5',
         wireId: 'claude-sonnet-5',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -5624,6 +5928,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-opus-5',
         wireId: 'claude-opus-5[1m]',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: true,
@@ -5650,6 +5955,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-opus-5',
         wireId: 'claude-opus-5[1m]',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: true,
@@ -5659,12 +5965,13 @@ describe('ChatSessionStore', () => {
       expect(store.pendingModelOverride()).toBe(DEFAULT_ALIAS);
     });
 
-    it('a Default flag on a proxy-routed pick is ignored: the provider model is still written', async () => {
+    it('a Default flag on a proxy-routed pick is ignored: the tab is pinned to its model', async () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
       await store.applyModelSelection({
         catalogId: 'qwen3',
         wireId: 'local/qwen3',
+        harness: 'claude-code',
         providerId: 'local',
         kind: 'local',
         isDefault: true,
@@ -5672,7 +5979,7 @@ describe('ChatSessionStore', () => {
       });
 
       const commands = invokeSpy.mock.calls.map(([cmd]) => cmd);
-      expect(commands).toContain('set_provider_model');
+      expect(store.card().pair?.model).toBe('qwen3');
       expect(commands).not.toContain('clear_model_pin');
     });
 
@@ -5688,6 +5995,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-opus-5',
         wireId: 'claude-opus-5[1m]',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -5720,6 +6028,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-sonnet-5',
         wireId: 'claude-sonnet-5',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: true,
@@ -5747,6 +6056,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-opus-5',
         wireId: 'claude-opus-5[1m]',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -5770,6 +6080,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-haiku-4-5',
         wireId: 'claude-haiku-4-5',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -5791,6 +6102,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-haiku-4-5',
         wireId: 'claude-haiku-4-5',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -5828,6 +6140,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-haiku-4-5',
         wireId: 'claude-haiku-4-5',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -7683,174 +7996,72 @@ describe('ChatSessionStore', () => {
     });
   });
 
-  describe('refreshLlmConfigCache', () => {
-    it('updates the persisted context_tokens cache from the backend', async () => {
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_llm_config') return { context_tokens: 32_768 };
-        return undefined;
-      };
-      await store.refreshLlmConfigCache();
-      const internal = store as unknown as { _persistedContextTokens: number | null };
-      expect(internal._persistedContextTokens).toBe(32_768);
+  describe('context window of a finished turn', () => {
+    async function windowAfterTurn(
+      pair: ChatPair | null,
+      reported?: number
+    ): Promise<number | null | undefined> {
+      await runOn(pair);
+      store.handleStreamChunk({
+        chunk_type: 'Result',
+        data: { session_id: 'sess', context_window_size: reported },
+      } as never);
+      return store.sessionStats?.context_window_size;
+    }
+
+    it.each([
+      [
+        'OpenRouter without a known window gets the default',
+        'open_router',
+        null,
+        undefined,
+        200_000,
+      ],
+      ['the value of the stream wins', 'open_router', 16_384, 500_000, 500_000],
+      ['the window of the pair stands in for a missing value', 'local', 32_768, undefined, 32_768],
+      ['a local model without a known window gets none', 'local', null, undefined, null],
+      ['an Anthropic session gets no invented window', 'anthropic_oauth', null, undefined, null],
+      [
+        'an Anthropic session takes the reported one',
+        'anthropic_oauth',
+        null,
+        1_000_000,
+        1_000_000,
+      ],
+    ] as const)('%s', async (_, kind, contextTokens, reported, expected) => {
+      const pair = makeChatPair(kind, { model: 'm', context_tokens: contextTokens });
+
+      expect(await windowAfterTurn(pair, reported)).toBe(expected);
     });
 
-    it('clears the cache when the backend reports null context_tokens', async () => {
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_llm_config') return { context_tokens: null };
-        return undefined;
-      };
-      const internal = store as unknown as { _persistedContextTokens: number | null };
-      internal._persistedContextTokens = 99;
-      await store.refreshLlmConfigCache();
-      expect(internal._persistedContextTokens).toBeNull();
+    it('takes the window stored with the configuration for its stored model only', async () => {
+      const stored = { model: 'qwen', context_tokens: 32_768 };
+
+      expect(await windowAfterTurn(makeChatPair('local', { model: 'qwen' }, stored))).toBe(32_768);
     });
 
-    it('logs at debug level on backend failure without throwing', async () => {
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_llm_config') throw new Error('backend gone');
-        return undefined;
-      };
-      await expect(store.refreshLlmConfigCache()).resolves.toBeUndefined();
-      expect(mockLogger.debug).toHaveBeenCalled();
+    it('takes no window stored for another model', async () => {
+      const stored = { model: 'qwen', context_tokens: 32_768 };
+
+      expect(await windowAfterTurn(makeChatPair('local', { model: 'llama' }, stored))).toBeNull();
     });
 
-    it('does not dedupe — every call hits the backend', async () => {
-      let calls = 0;
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_llm_config') {
-          calls++;
-          return { context_tokens: 1_000_000 };
-        }
-        return undefined;
-      };
-      await store.refreshLlmConfigCache();
-      await store.refreshLlmConfigCache();
-      await store.refreshLlmConfigCache();
-      expect(calls).toBe(3);
-    });
-  });
-
-  describe('resolveContextWindow priority chain', () => {
-    type Internal = {
-      resolveContextWindow: (live: number | undefined) => number | null;
-      _persistedContextTokens: number | null;
-      _contextWindowSize: number | null;
-      _currentProvider: string | null;
-      _activeKind: string | null;
-      _contextSnapshot: { max_tokens: number } | null;
-    };
-
-    it('an Anthropic kind keeps the Claude Code path and invents no default', () => {
-      const internal = store as unknown as Internal;
-      internal._currentProvider = 'anthropic';
-      internal._activeKind = 'anthropic_oauth';
-      internal._persistedContextTokens = null;
-      internal._contextWindowSize = null;
-      expect(internal.resolveContextWindow(undefined)).toBeNull();
-      internal._contextSnapshot = { max_tokens: 200_000 };
-      expect(internal.resolveContextWindow(1_000_000)).toBe(200_000);
+    it('invents none before the pair of the tab is known', async () => {
+      expect(await windowAfterTurn(null)).toBeNull();
     });
 
-    it('OpenRouter keeps the DEFAULT_CONTEXT_TOKENS fallback although its legacy provider reads "anthropic"', () => {
-      const internal = store as unknown as Internal;
-      internal._currentProvider = 'anthropic';
-      internal._activeKind = 'open_router';
-      internal._persistedContextTokens = null;
-      internal._contextWindowSize = null;
-      expect(internal.resolveContextWindow(undefined)).toBe(DEFAULT_CONTEXT_TOKENS);
-      expect(internal.resolveContextWindow(128_000)).toBe(128_000);
-    });
+    it('keeps the earlier window when neither the turn nor the pair names one', async () => {
+      const pair = makeChatPair('open_router', { model: 'm' });
+      await windowAfterTurn(pair, 65_536);
 
-    it('prefers the live stream value over every fallback for a routed provider', () => {
-      const internal = store as unknown as Internal;
-      internal._currentProvider = 'anthropic';
-      internal._activeKind = 'open_router';
-      internal._persistedContextTokens = 16_384;
-      internal._contextWindowSize = 8_192;
-      expect(internal.resolveContextWindow(500_000)).toBe(500_000);
-    });
-
-    it('falls back to persisted context_tokens when the live value is absent', () => {
-      const internal = store as unknown as Internal;
-      internal._currentProvider = 'local';
-      internal._activeKind = 'local';
-      internal._persistedContextTokens = 32_768;
-      internal._contextWindowSize = 8_192;
-      expect(internal.resolveContextWindow(undefined)).toBe(32_768);
-    });
-
-    it('falls back to previous _contextWindowSize when persisted is also absent', () => {
-      const internal = store as unknown as Internal;
-      internal._currentProvider = 'anthropic';
-      internal._activeKind = 'open_router';
-      internal._persistedContextTokens = null;
-      internal._contextWindowSize = 65_536;
-      expect(internal.resolveContextWindow(undefined)).toBe(65_536);
-    });
-
-    it('falls back to DEFAULT_CONTEXT_TOKENS as the last resort for OpenRouter only', () => {
-      const internal = store as unknown as Internal;
-      internal._currentProvider = 'anthropic';
-      internal._activeKind = 'open_router';
-      internal._persistedContextTokens = null;
-      internal._contextWindowSize = 0;
-      expect(internal.resolveContextWindow(undefined)).toBe(DEFAULT_CONTEXT_TOKENS);
-    });
-
-    it('never invents a window for a local model or before the provider is known', () => {
-      const internal = store as unknown as Internal;
-      internal._persistedContextTokens = null;
-      internal._contextWindowSize = null;
-      internal._currentProvider = 'local';
-      internal._activeKind = 'local';
-      expect(internal.resolveContextWindow(undefined)).toBeNull();
-      internal._currentProvider = null;
-      internal._activeKind = null;
-      expect(internal.resolveContextWindow(undefined)).toBeNull();
-    });
-
-    it("Anthropic: Claude Code's maxTokens wins over the result stream and no default exists", () => {
-      const internal = store as unknown as Internal;
-      internal._currentProvider = 'anthropic';
-      internal._persistedContextTokens = 32_768;
-      internal._contextWindowSize = null;
-      expect(internal.resolveContextWindow(undefined)).toBeNull();
-      expect(internal.resolveContextWindow(1_000_000)).toBe(1_000_000);
-      internal._contextSnapshot = { max_tokens: 200_000 };
-      expect(internal.resolveContextWindow(1_000_000)).toBe(200_000);
+      expect(await windowAfterTurn(pair)).toBe(65_536);
     });
   });
 
-  describe('context window for OpenRouter as get_llm_config reports it', () => {
-    beforeEach(() => {
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_llm_config') {
-          return {
-            provider: 'anthropic',
-            model: null,
-            base_url: null,
-            context_tokens: null,
-            default_base_url: null,
-            active: { provider_id: 'openrouter', model: 'openai/gpt-4o-mini' },
-            providers: [
-              { id: 'anthropic', kind: 'anthropic_oauth', model: null, context_tokens: null },
-              { id: 'local', kind: 'local', model: 'qwen3-coder-30b', context_tokens: null },
-              {
-                id: 'openrouter',
-                kind: 'open_router',
-                model: 'openai/gpt-4o-mini',
-                context_tokens: null,
-              },
-            ],
-          };
-        }
-        return undefined;
-      };
-    });
+  describe('context window of an OpenRouter session', () => {
+    beforeEach(() => runOn(makeChatPair('open_router', { model: 'openai/gpt-4o-mini' })));
 
     it('gives the session stats the default window after a turn that reports none', async () => {
-      await store.refreshLlmConfigCache();
-
       store.handleStreamChunk({
         chunk_type: 'Result',
         data: { session_id: 'sess-or', usage: { input_tokens: 2_835, output_tokens: 2 } },
@@ -7860,7 +8071,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('keeps the window across a /model control chip', async () => {
-      await store.refreshLlmConfigCache();
       store.handleStreamChunk({
         chunk_type: 'Result',
         data: { session_id: 'sess-or', usage: { input_tokens: 2_835, output_tokens: 2 } },
@@ -7904,18 +8114,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('Anthropic: a result without a window shows no max instead of the catalog window or 200k', async () => {
-      mockTauri.invokeHandler = async (cmd: string) =>
-        cmd === 'get_llm_config'
-          ? {
-              provider: 'anthropic',
-              model: null,
-              base_url: null,
-              default_base_url: null,
-              providers: [{ id: 'anthropic', kind: 'anthropic_oauth' }],
-              active: { provider_id: 'anthropic' },
-            }
-          : undefined;
-      await store.refreshLlmConfigCache();
+      await runOn(makeChatPair('anthropic_oauth'));
 
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -8081,22 +8280,16 @@ describe('ChatSessionStore', () => {
     let projectState: ProjectStateService;
     let invoked: string[];
 
-    function answerWith(authStatus: object, providerKind = 'anthropic_oauth'): void {
+    function answerWith(
+      authStatus: object,
+      providerKind: ConfigurationKind = 'anthropic_oauth'
+    ): void {
       invoked = [];
       mockTauri.invokeHandler = async (cmd: string) => {
         invoked.push(cmd);
         if (cmd === 'get_auth_status') return authStatus;
         if (cmd === 'get_pending_changes') return SETTLED_PENDING_CHANGES;
-        if (cmd === 'get_llm_config') {
-          return {
-            provider: 'anthropic',
-            model: null,
-            base_url: null,
-            default_base_url: null,
-            providers: [{ id: 'p1', kind: providerKind }],
-            active: { provider_id: 'p1' },
-          };
-        }
+        if (cmd === 'get_chat_pair') return makeChatPair(providerKind);
         return undefined;
       };
     }
@@ -8116,7 +8309,7 @@ describe('ChatSessionStore', () => {
 
     it('re-checks the login and turns a confirmed expiry into an auth_required block', async () => {
       answerWith(AUTH_REQUIRED_STATUS);
-      await store.refreshLlmConfigCache();
+      await store.refreshChatPair();
 
       store.handleStreamChunk(AUTH_ERROR);
       await vi.waitFor(() => expect(lastErrorBlock()?.kind).toBe('auth_required'));
@@ -8132,7 +8325,7 @@ describe('ChatSessionStore', () => {
 
     it('shows the auth_required kind in the rendered state tree', async () => {
       answerWith(AUTH_REQUIRED_STATUS);
-      await store.refreshLlmConfigCache();
+      await store.refreshChatPair();
 
       store.handleStreamChunk(AUTH_ERROR);
       await vi.waitFor(() => expect(store.authFailed()).toBe(true));
@@ -8145,7 +8338,7 @@ describe('ChatSessionStore', () => {
 
     it('words the message for a provider other than claude.ai', async () => {
       answerWith(AUTH_REQUIRED_STATUS, 'anthropic_api_key');
-      await store.refreshLlmConfigCache();
+      await store.refreshChatPair();
 
       store.handleStreamChunk(AUTH_ERROR);
       await vi.waitFor(() => expect(lastErrorBlock()?.kind).toBe('auth_required'));
@@ -8368,7 +8561,6 @@ describe('ChatSessionStore', () => {
       const projectless = new ChatSessionStore('projectless-tab', '', {
         tauri: mockTauri,
         projectState,
-        anthropicModels: TestBed.inject(AnthropicModelsService),
         control: TestBed.inject(ClaudeControlService),
         planUsage: TestBed.inject(PlanUsageService),
         harness: TestBed.inject(HarnessService),
@@ -8915,55 +9107,6 @@ describe('ChatSessionStore', () => {
       const blocks = [{ type: 'turn_origin' as const, origin: 'task_notification' as const }];
       expect(stateBlocksToMessageBlocks(messageBlocksToState(blocks))).toEqual(blocks);
     });
-
-    it('writes a live routed pick through only after Claude Code accepted the switch', async () => {
-      const anthropicModels = TestBed.inject(AnthropicModelsService);
-      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-      const calls: string[] = [];
-      let resolveSet!: () => void;
-      vi.spyOn(anthropicModels, 'setProviderModel').mockImplementation(
-        () =>
-          new Promise<void>((r) => {
-            calls.push('setProviderModel-start');
-            resolveSet = () => {
-              calls.push('setProviderModel-resolved');
-              r();
-            };
-          })
-      );
-      const handler = mockTauri.invokeHandler;
-      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
-        if (cmd === 'switch_chat_model') calls.push('switch_chat_model');
-        return handler(cmd, args);
-      };
-      store.handleStreamChunk({
-        chunk_type: 'SystemInit',
-        data: { model: 'my-or/anthropic/claude-sonnet-5', session_id: 'sess-1' },
-      });
-
-      const pending = store.applyModelSelection({
-        catalogId: 'anthropic/claude-haiku-4-5',
-        wireId: 'my-or/anthropic/claude-haiku-4-5',
-        providerId: 'my-or',
-        kind: 'open_router',
-        isDefault: false,
-        contextTokens: null,
-      });
-      await vi.waitFor(() =>
-        expect(calls).toEqual(['switch_chat_model', 'setProviderModel-start'])
-      );
-      resolveSet();
-      await pending;
-      expect(calls).toEqual([
-        'switch_chat_model',
-        'setProviderModel-start',
-        'setProviderModel-resolved',
-      ]);
-      expect(invokeSpy).not.toHaveBeenCalledWith('set_model_pin', expect.anything());
-      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'apply_pending_changes')).toHaveLength(
-        0
-      );
-    });
   });
 
   describe('applyModelSelection', () => {
@@ -9041,30 +9184,13 @@ describe('ChatSessionStore', () => {
       return target.applyModelSelection({
         catalogId: 'claude-haiku-4-5',
         wireId: 'claude-haiku-4-5',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
         contextTokens: null,
       });
     }
-
-    it('does not send the wire command when setProviderModel rejects', async () => {
-      const anthropicModels = TestBed.inject(AnthropicModelsService);
-      vi.spyOn(anthropicModels, 'setProviderModel').mockRejectedValue(new Error('locked config'));
-      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-      await store.applyModelSelection({
-        catalogId: 'anthropic/claude-haiku-4-5',
-        wireId: 'my-or/anthropic/claude-haiku-4-5',
-        providerId: 'my-or',
-        kind: 'open_router',
-        isDefault: false,
-        contextTokens: null,
-      });
-
-      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'switch_chat_model')).toHaveLength(0);
-      expect(store.modelSelectionError()).toContain('locked config');
-    });
 
     it('a mid-stream pick on a live session waits unsaved for the turn end, then switches and saves the pin', async () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -9079,6 +9205,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-haiku-4-5',
         wireId: 'claude-haiku-4-5',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -9114,6 +9241,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-sonnet-5',
         wireId: 'claude-sonnet-5',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -9145,34 +9273,7 @@ describe('ChatSessionStore', () => {
       expect(store.pendingModelOverride()).toBeNull();
     });
 
-    it('reports a routed model write that fails after the live session switched', async () => {
-      const switched: string[] = [];
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'set_provider_model') throw new Error('unknown provider model');
-        if (cmd === 'switch_chat_model') switched.push(cmd);
-        return undefined;
-      };
-      store.handleStreamChunk({
-        chunk_type: 'SystemInit',
-        data: { model: 'my-ollama/qwen3', session_id: 'sess-3' },
-      });
-
-      await store.applyModelSelection({
-        catalogId: 'llama4',
-        wireId: 'my-ollama/llama4',
-        providerId: 'my-ollama',
-        kind: 'local',
-        isDefault: false,
-        contextTokens: null,
-      });
-
-      expect(switched).toEqual(['switch_chat_model']);
-      expect(store.modelSelectionError()).toContain('unknown provider model');
-    });
-
     it('records the tab model only after Claude Code accepted the live switch', async () => {
-      const anthropicModels = TestBed.inject(AnthropicModelsService);
-      const setProviderModelSpy = vi.spyOn(anthropicModels, 'setProviderModel');
       const calls: string[] = [];
       let answer!: () => void;
       vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
@@ -9192,6 +9293,7 @@ describe('ChatSessionStore', () => {
       const pending = store.applyModelSelection({
         catalogId: 'claude-opus-4-8',
         wireId: 'claude-opus-4-8',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -9202,13 +9304,10 @@ describe('ChatSessionStore', () => {
       answer();
       await pending;
       expect(store.tabModel()).toBe('claude-opus-4-8');
-      expect(calls).toEqual(['switch_chat_model', 'set_model_pin']);
-      expect(setProviderModelSpy).not.toHaveBeenCalled();
+      expect(calls).toEqual(['switch_chat_model', 'set_model_pin', 'get_chat_pair']);
     });
 
     it('a live anthropic selection switches with set_model and persists the project default once confirmed', async () => {
-      const anthropicModels = TestBed.inject(AnthropicModelsService);
-      const setProviderModelSpy = vi.spyOn(anthropicModels, 'setProviderModel');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       const sent: string[] = [];
       vi.spyOn(store, 'sendMessage').mockImplementation(async (input) => {
@@ -9222,6 +9321,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-opus-4-8',
         wireId: 'claude-opus-4-8',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -9239,7 +9339,6 @@ describe('ChatSessionStore', () => {
         projectId: 'test',
         model: 'claude-opus-4-8',
       });
-      expect(setProviderModelSpy).not.toHaveBeenCalled();
     });
 
     it('records the tab model, persists the project default, and sends no live switch when the tab has no session', async () => {
@@ -9248,6 +9347,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-opus-4-8',
         wireId: 'claude-opus-4-8',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -9273,6 +9373,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-sonnet-5',
         wireId: 'claude-sonnet-5',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -9304,6 +9405,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'claude-sonnet-5',
         wireId: 'claude-sonnet-5',
+        harness: 'claude-code',
         providerId: 'anthropic',
         kind: 'anthropic_oauth',
         isDefault: false,
@@ -9320,97 +9422,7 @@ describe('ChatSessionStore', () => {
       });
     });
 
-    it('a no-session routed pick re-renders the compose and respawns, so the next turn runs on it', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      await store.init();
-      await new Promise((r) => setTimeout(r, 0));
-      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-      await store.applyModelSelection({
-        catalogId: 'llama4',
-        wireId: 'my-ollama/llama4',
-        providerId: 'my-ollama',
-        kind: 'local',
-        isDefault: false,
-        contextTokens: 262_144,
-      });
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(invokeSpy).toHaveBeenCalledWith('set_provider_model', {
-        projectId: 'test',
-        providerId: 'my-ollama',
-        model: 'llama4',
-        contextTokens: 262_144,
-      });
-      const commands = invokeSpy.mock.calls.map(([cmd]) => cmd);
-      const writeIdx = commands.indexOf('set_provider_model');
-      const restartIdx = commands.indexOf('apply_pending_changes');
-      expect(restartIdx).toBeGreaterThan(writeIdx);
-      expect(commands.lastIndexOf('start_chat')).toBeGreaterThan(restartIdx);
-      expect(commands).not.toContain('switch_chat_model');
-      expect(store.modelSelectionError()).toBe('');
-      expect(store.pendingModelOverride()).toBeNull();
-    });
-
-    it('surfaces a failed re-render for a routed pick and leaves the session unspawned', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      await store.init();
-      await new Promise((r) => setTimeout(r, 0));
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'apply_pending_changes') throw new Error('compose render failed');
-        return undefined;
-      };
-      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-      await store.applyModelSelection({
-        catalogId: 'llama4',
-        wireId: 'my-ollama/llama4',
-        providerId: 'my-ollama',
-        kind: 'local',
-        isDefault: false,
-        contextTokens: null,
-      });
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(store.modelSelectionError()).toContain('compose render failed');
-      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'start_chat')).toHaveLength(0);
-    });
-
-    it('tells the user to pick again when a restart is already running', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      await store.init();
-      await new Promise((r) => setTimeout(r, 0));
-      projectState.restartProject = 'test';
-      projectState.restarting = true;
-      projectState.restartError = 'a failure from an older restart';
-      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-      await store.applyModelSelection({
-        catalogId: 'llama4',
-        wireId: 'my-ollama/llama4',
-        providerId: 'my-ollama',
-        kind: 'local',
-        isDefault: false,
-        contextTokens: null,
-      });
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(invokeSpy).toHaveBeenCalledWith('set_provider_model', {
-        projectId: 'test',
-        providerId: 'my-ollama',
-        model: 'llama4',
-        contextTokens: null,
-      });
-      expect(store.modelSelectionError()).toBe(MODEL_SWITCH_NOT_APPLIED);
-      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'start_chat')).toHaveLength(0);
-    });
-
     it('a mid-stream routed pick on a live session queues the wire switch and leaves containers alone', async () => {
-      const anthropicModels = TestBed.inject(AnthropicModelsService);
-      vi.spyOn(anthropicModels, 'setProviderModel').mockResolvedValue(undefined);
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
         data: { model: 'my-or/anthropic/claude-sonnet-5', session_id: 'sess-routed' },
@@ -9422,6 +9434,7 @@ describe('ChatSessionStore', () => {
       await store.applyModelSelection({
         catalogId: 'anthropic/claude-haiku-4-5',
         wireId: 'my-or/anthropic/claude-haiku-4-5',
+        harness: 'claude-code',
         providerId: 'my-or',
         kind: 'open_router',
         isDefault: false,
@@ -9434,20 +9447,20 @@ describe('ChatSessionStore', () => {
       );
     });
 
-    it('a still-session-less streaming routed pick leaves the running turn alone, and at its end switches, then writes through', async () => {
+    it('a still-session-less streaming routed pick leaves the running turn alone, and at its end switches', async () => {
       store.isStreaming = true;
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
       await store.applyModelSelection({
         catalogId: 'llama4',
         wireId: 'my-ollama/llama4',
+        harness: 'claude-code',
         providerId: 'my-ollama',
         kind: 'local',
         isDefault: false,
         contextTokens: null,
       });
 
-      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'set_provider_model')).toHaveLength(0);
       expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'apply_pending_changes')).toHaveLength(
         0
       );
@@ -9458,31 +9471,26 @@ describe('ChatSessionStore', () => {
         chunk_type: 'Result',
         data: { session_id: 'sess-first' },
       } as never);
-      await vi.waitFor(() => {
-        expect(invokeSpy).toHaveBeenCalledWith('set_provider_model', {
-          projectId: 'test',
-          providerId: 'my-ollama',
-          model: 'llama4',
-          contextTokens: null,
-        });
-      });
+      await vi.waitFor(() => expect(store.pendingModelOverride()).toBeNull());
       expect(invokeSpy).toHaveBeenCalledWith('switch_chat_model', {
         project: 'test',
         tabId: store.tabId,
         model: 'my-ollama/llama4',
+        contextTokens: null,
       });
       expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'apply_pending_changes')).toHaveLength(
         0
       );
     });
 
-    describe('when the chat is claimed while the routed re-render runs', () => {
+    describe('when the chat is claimed while a routed respawn waits for an earlier save', () => {
       let calls: string[];
-      let pendingRestart: Deferred<typeof APPLIED>;
+      let pinSaved: Deferred<void>;
 
       const routedPick = {
         catalogId: 'llama4',
         wireId: 'my-ollama/llama4',
+        harness: 'claude-code',
         providerId: 'my-ollama',
         kind: 'local' as const,
         isDefault: false,
@@ -9490,218 +9498,49 @@ describe('ChatSessionStore', () => {
       };
 
       beforeEach(async () => {
-        const projectState = TestBed.inject(ProjectStateService);
-        await projectState.init();
+        await TestBed.inject(ProjectStateService).init();
         await store.init();
         await new Promise((r) => setTimeout(r, 0));
         calls = [];
-        pendingRestart = createDeferred<typeof APPLIED>();
-        mockTauri.invokeHandler = (cmd: string) => {
+        pinSaved = createDeferred<void>();
+        mockTauri.invokeHandler = async (cmd: string) => {
           calls.push(cmd);
-          if (cmd === 'apply_pending_changes') return pendingRestart.promise;
-          return Promise.resolve(cmd === 'apply_pending_changes' ? APPLIED : undefined);
+          if (cmd === 'set_model_pin') await pinSaved.promise;
+          return undefined;
         };
+        void store.applyModelSelection({
+          ...routedPick,
+          catalogId: 'claude-haiku-4-5',
+          wireId: 'claude-haiku-4-5',
+          kind: 'anthropic_oauth',
+        });
+        await vi.waitFor(() => expect(calls).toContain('set_model_pin'));
       });
-
-      function callsAfterRestart(): string[] {
-        return calls.slice(calls.indexOf('apply_pending_changes') + 1);
-      }
 
       it('a conversation resumed meanwhile keeps the chat: no fresh respawn replaces it', async () => {
         const pick = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
-
         const resume = store.resumeConversation('sess-resumed');
-        pendingRestart.resolve(APPLIED);
+        pinSaved.resolve();
         await pick;
         await resume;
         await new Promise((r) => setTimeout(r, 0));
 
-        expect(callsAfterRestart()).toContain('resume_conversation');
-        expect(callsAfterRestart()).not.toContain('start_chat');
+        expect(calls).toContain('resume_conversation');
+        expect(calls).not.toContain('start_chat');
         expect(store.lastKnownSessionId).toBe('sess-resumed');
       });
 
       it('a turn sent meanwhile keeps its messages: the respawn does not reset them', async () => {
         const pick = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
-
         void store.sendMessage('what number did I give you?');
         await vi.waitFor(() => expect(calls).toContain('send_message'));
-        pendingRestart.resolve(APPLIED);
+        pinSaved.resolve();
         await pick;
         await new Promise((r) => setTimeout(r, 0));
 
         expect(store.isStreaming).toBe(true);
         expect(store.messages.map((m) => m.role)).toEqual(['user']);
-        expect(callsAfterRestart()).not.toContain('start_chat');
-      });
-
-      it('an idle routed pick restarts the containers of its own project, then respawns', async () => {
-        everyCommandAnswers();
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-        await store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(count('start_chat')).toBe(1));
-
-        expect(invokeSpy).toHaveBeenCalledWith('apply_pending_changes', {
-          project: 'test',
-          expected: null,
-        });
-        expect(calls.indexOf('start_chat')).toBeGreaterThan(calls.indexOf('apply_pending_changes'));
-      });
-
-      it('a routed pick that respawns after a newer pick leaves no record: its repeat re-renders', async () => {
-        const first = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
-        await store.applyModelSelection(otherRoutedPick);
-        expect(store.modelSelectionError()).toBe(MODEL_SWITCH_NOT_APPLIED);
-        pendingRestart.resolve(APPLIED);
-        await first;
-        await vi.waitFor(() => expect(count('start_chat')).toBe(1));
-        everyCommandAnswers();
-
-        await store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(count('start_chat')).toBe(2));
-
-        expect(count('apply_pending_changes')).toBe(2);
-      });
-
-      it('a routed pick after a live switch and a New chat re-renders again: the new process launched with another model', async () => {
-        everyCommandAnswers();
-        await store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(count('start_chat')).toBe(1));
-        store.seedSessionId('sess-routed');
-        await store.applyModelSelection(otherRoutedPick);
-        expect(count('switch_chat_model')).toBe(1);
-
-        store.resetForNewConversation();
-        await store.init();
-        await vi.waitFor(() => expect(count('start_chat')).toBe(2));
-        await store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(count('start_chat')).toBe(3));
-
-        expect(count('apply_pending_changes')).toBe(2);
-        expect(calls.lastIndexOf('start_chat')).toBeGreaterThan(
-          calls.lastIndexOf('apply_pending_changes')
-        );
-      });
-
-      it('a direct repeat of a routed pick right after its respawn restarts nothing again', async () => {
-        everyCommandAnswers();
-        await store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(count('start_chat')).toBe(1));
-
-        await store.applyModelSelection(routedPick);
-        await new Promise((r) => setTimeout(r, 0));
-
-        expect(count('apply_pending_changes')).toBe(1);
-        expect(count('start_chat')).toBe(1);
-        expect(calls).not.toContain('switch_chat_model');
-      });
-
-      it("an older routed pick's failed re-render is reported when the newest pick could not be saved", async () => {
-        let saves = 0;
-        vi.spyOn(TestBed.inject(AnthropicModelsService), 'setProviderModel').mockImplementation(
-          async () => {
-            if (++saves === 2) throw new Error('config is locked');
-          }
-        );
-        const first = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
-        await store.applyModelSelection(otherRoutedPick);
-        expect(store.modelSelectionError()).toContain('config is locked');
-
-        pendingRestart.reject(new Error('compose failed'));
-        await first;
-
-        expect(store.modelSelectionError()).toContain('compose failed');
-      });
-
-      it('a routed pick whose respawn fails to start is re-rendered when it is picked again', async () => {
-        let starts = 0;
-        mockTauri.invokeHandler = (cmd: string) => {
-          calls.push(cmd);
-          if (cmd === 'start_chat' && ++starts === 1) {
-            return Promise.reject(new Error('failed to spawn claude'));
-          }
-          return Promise.resolve(cmd === 'apply_pending_changes' ? APPLIED : undefined);
-        };
-        await store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(count('start_chat')).toBe(1));
-        await new Promise((r) => setTimeout(r, 0));
-
-        await store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(count('start_chat')).toBe(2));
-
-        expect(count('apply_pending_changes')).toBe(2);
-      });
-
-      const otherRoutedPick = {
-        ...routedPick,
-        catalogId: 'qwen3',
-        wireId: 'my-ollama/qwen3',
-      };
-
-      function count(cmd: string): number {
-        return calls.filter((c) => c === cmd).length;
-      }
-
-      function everyCommandAnswers(): void {
-        mockTauri.invokeHandler = (cmd: string) => {
-          calls.push(cmd);
-          return Promise.resolve(cmd === 'apply_pending_changes' ? APPLIED : undefined);
-        };
-      }
-
-      it('a repeat of the pick whose re-render the fresh start follows restarts nothing again', async () => {
-        const pendingStart = createDeferred();
-        mockTauri.invokeHandler = (cmd: string) => {
-          calls.push(cmd);
-          if (cmd === 'apply_pending_changes') return pendingRestart.promise;
-          if (cmd === 'start_chat') return pendingStart.promise;
-          return Promise.resolve(cmd === 'apply_pending_changes' ? APPLIED : undefined);
-        };
-
-        const first = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
-        pendingRestart.resolve(APPLIED);
-        await vi.waitFor(() => expect(callsAfterRestart()).toContain('start_chat'));
-        const repeat = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(store.pendingModelOverride()).toBe(routedPick.wireId));
-        pendingStart.resolve();
-        await first;
-        await repeat;
-        await new Promise((r) => setTimeout(r, 0));
-
-        expect(calls.filter((c) => c === 'apply_pending_changes')).toHaveLength(1);
-        expect(callsAfterRestart().filter((c) => c === 'start_chat')).toHaveLength(1);
-        expect(calls).not.toContain('switch_chat_model');
-        expect(store.pendingModelOverride()).toBeNull();
-      });
-
-      it('a start that begins when the re-render ends keeps the chat: no second start', async () => {
-        const pendingStart = createDeferred();
-        mockTauri.invokeHandler = (cmd: string) => {
-          calls.push(cmd);
-          if (cmd === 'apply_pending_changes') return pendingRestart.promise;
-          if (cmd === 'start_chat') return pendingStart.promise;
-          return Promise.resolve(cmd === 'apply_pending_changes' ? APPLIED : undefined);
-        };
-        const projectState = TestBed.inject(ProjectStateService);
-        const unsubscribe = projectState.onProjectReady(() => {
-          unsubscribe();
-          void (store as unknown as { startChatSession(): Promise<unknown> }).startChatSession();
-        });
-
-        const pick = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
-        pendingRestart.resolve(APPLIED);
-        await pick;
-        pendingStart.resolve();
-        await new Promise((r) => setTimeout(r, 0));
-
-        expect(callsAfterRestart().filter((c) => c === 'start_chat')).toHaveLength(1);
+        expect(calls).not.toContain('start_chat');
       });
     });
   });

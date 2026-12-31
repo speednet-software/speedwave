@@ -17,7 +17,6 @@ import {
   tabOwningTranscript,
 } from './tauri-commands.generated';
 import { ProjectStateService, type ProjectStatus } from './project-state.service';
-import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
 import { HarnessService } from './harness.service';
 import { PlanUsageService } from './plan-usage.service';
@@ -76,7 +75,6 @@ export type {
 
 export {
   MAX_CHAT_TABS,
-  MODEL_SWITCH_NOT_APPLIED,
   MODEL_SWITCH_UNCONFIRMED,
   NEW_CONVERSATION_BUSY,
   NEW_CONVERSATION_STREAMING,
@@ -105,7 +103,6 @@ const UNSEEN_MARK_DWELL_MS = 500;
 export class ChatStateService {
   private tauri = inject(TauriService);
   private projectState = inject(ProjectStateService);
-  private anthropicModels = inject(AnthropicModelsService);
   private control = inject(ClaudeControlService);
   private planUsage = inject(PlanUsageService);
   private harness = inject(HarnessService);
@@ -188,7 +185,6 @@ export class ChatStateService {
     this.deps = {
       tauri: this.tauri,
       projectState: this.projectState,
-      anthropicModels: this.anthropicModels,
       control: this.control,
       planUsage: this.planUsage,
       harness: this.harness,
@@ -207,9 +203,9 @@ export class ChatStateService {
     });
 
     effect(() => {
-      const project = this.activeTabProject();
-      if (!project || this.control.sessionInfoState(project).state !== 'ready') return;
-      untracked(() => void this.activeStore().refreshControlData());
+      const store = this.activeStore();
+      const ready = this.control.sessionInfoState(store.tabId).state === 'ready';
+      if (ready && store.providerKind() !== null) untracked(() => void store.refreshControlData());
     });
 
     effect(() => {
@@ -228,12 +224,13 @@ export class ChatStateService {
   private openCardsSnapshot(): OpenCards | null {
     if (!this._savingCards()) return null;
     const cards: OpenCard[] = Array.from(this._tabs().values(), (store) => {
-      const { sessionId, turnInProgress } = store.card();
+      const { sessionId, turnInProgress, pair } = store.card();
       return {
         card_id: store.tabId,
         project: store.project,
         session_id: sessionId,
         turn_in_progress: turnInProgress,
+        pair,
       };
     });
     return { cards, active_card_id: this._activeTabId() };
@@ -483,9 +480,6 @@ export class ChatStateService {
     return this.activeStore().refreshChatPair();
   }
 
-  /** Model the active tab's process launched with (override or project pin); null for neither. */
-  readonly launchModel: Signal<string | null> = computed(() => this.activeStore().launchModel());
-
   /**
    * Takes a composer model pick for the active tab only (ADR-092).
    * @param sel - Selected model triad emitted by the model selector.
@@ -623,7 +617,7 @@ export class ChatStateService {
       await this.setupTitleChangedListener();
       this.setupProjectStateListeners();
       this.setupRestartResumeListeners();
-      void this.refreshLlmConfigCacheAll();
+      void this.refreshChatPairs();
     })().catch((err: unknown) => {
       this.listenerSetup = null;
       throw err;
@@ -737,6 +731,7 @@ export class ChatStateService {
   }
 
   private async restoreCard(store: ChatSessionStore, card: OpenCard): Promise<void> {
+    store.restorePair(card.session_id, card.pair ?? null);
     if (card.session_id === null) {
       await store.init();
     } else {
@@ -995,17 +990,9 @@ export class ChatStateService {
     return new ChatSessionStore(crypto.randomUUID(), project, this.deps);
   }
 
-  /** Re-reads `get_llm_config()` and updates the chat fallback-chain cache. */
-  refreshLlmConfigCache(): Promise<void> {
-    return this.activeStore().refreshLlmConfigCache();
-  }
-
-  /**
-   * Re-reads `get_llm_config()` into every open tab's fallback-chain cache, since a provider
-   * config save is project-level.
-   */
-  async refreshLlmConfigCacheAll(): Promise<void> {
-    await Promise.all(Array.from(this._tabs().values(), (store) => store.refreshLlmConfigCache()));
+  /** Reads the pair of every open tab. */
+  async refreshChatPairs(): Promise<void> {
+    await Promise.all(Array.from(this._tabs().values(), (store) => store.refreshChatPair()));
   }
 
   private setupProjectStateListeners(): void {
@@ -1026,7 +1013,7 @@ export class ChatStateService {
       for (const store of this._tabs().values()) {
         if (store.project !== project) continue;
         store.releaseAuthFailure();
-        void store.refreshLlmConfigCache();
+        void store.refreshChatPair();
       }
       void this.resumeHeldCards(project);
     });

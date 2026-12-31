@@ -98,7 +98,7 @@ describe('ControlChipComponent', () => {
   });
 
   it('names a model the catalog lacks the way Claude Code lists it', async () => {
-    await TestBed.inject(ModelPickerService).refresh('acme');
+    await TestBed.inject(ModelPickerService).refresh('acme', 'anthropic', 'tab');
 
     expect(chipText('model', 'claude-nova-1[1m]')).toBe('model -> Nova 1');
   });
@@ -107,7 +107,7 @@ describe('ControlChipComponent', () => {
     expect(chipText('model', 'default')).toBe('model -> default');
 
     await TestBed.inject(AnthropicModelsService).list();
-    await TestBed.inject(ModelPickerService).refresh('acme');
+    await TestBed.inject(ModelPickerService).refresh('acme', 'anthropic', 'tab');
     fixture.detectChanges();
 
     expect(chipText('model', 'default')).toBe('model -> Opus 5');

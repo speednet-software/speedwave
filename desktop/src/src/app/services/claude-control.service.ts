@@ -6,7 +6,6 @@ import {
   CLAUDE_SESSION_INFO_EVENT,
   type ClaudeContextUsage,
   type ClaudePlanUsage,
-  type ClaudeSessionInfo,
   type ClaudeSessionInfoEvent,
   type ClaudeSessionInfoState,
 } from '../models/claude-control';
@@ -32,52 +31,45 @@ export class ClaudeControlService {
   private async listen(): Promise<void> {
     try {
       await this.tauri.listen<ClaudeSessionInfoEvent>(CLAUDE_SESSION_INFO_EVENT, (event) => {
-        const { project, status } = event.payload;
-        this.pushes.set(project, this.pushCount(project) + 1);
-        this.apply(project, status);
+        const { tab_id, status } = event.payload;
+        this.pushes.set(tab_id, this.pushCount(tab_id) + 1);
+        this.apply(tab_id, status);
       });
     } catch {}
   }
 
-  private pushCount(project: string): number {
-    return this.pushes.get(project) ?? 0;
+  private pushCount(tabId: string): number {
+    return this.pushes.get(tabId) ?? 0;
   }
 
-  private apply(project: string, status: ClaudeSessionInfoState): void {
+  private apply(tabId: string, status: ClaudeSessionInfoState): void {
     const next = new Map(this.states());
-    next.set(project, status);
+    next.set(tabId, status);
     this.states.set(next);
   }
 
   /**
-   * Session-info state of a project (signal read); `unavailable` until the backend reports one.
-   * @param project - Project the chat session belongs to.
+   * Session-info state of a tab (signal read); `unavailable` until the backend reports one.
+   * @param tabId - Tab of the chat session.
    */
-  sessionInfoState(project: string): ClaudeSessionInfoState {
-    return this.states().get(project) ?? UNAVAILABLE;
-  }
-
-  /**
-   * Parsed `initialize` result of a project's session (signal read), or `null` when not ready.
-   * @param project - Project the chat session belongs to.
-   */
-  sessionInfo(project: string): ClaudeSessionInfo | null {
-    const status = this.sessionInfoState(project);
-    return status.state === 'ready' ? status.info : null;
+  sessionInfoState(tabId: string): ClaudeSessionInfoState {
+    return this.states().get(tabId) ?? UNAVAILABLE;
   }
 
   /**
    * Pulls the current session-info state, for a consumer created after the event fired; an event
    * that arrives while the pull runs is newer, so the pulled state is then dropped.
    * @param project - Project the chat session belongs to.
+   * @param tabId - Tab of the chat session.
    */
-  async refreshSessionInfo(project: string): Promise<void> {
-    const pushed = this.pushCount(project);
+  async refreshSessionInfo(project: string, tabId: string): Promise<void> {
+    const pushed = this.pushCount(tabId);
     try {
       const status = await getChatSessionInfo<ClaudeSessionInfoState>(this.tauri, {
         project,
+        tabId,
       });
-      if (this.pushCount(project) === pushed) this.apply(project, status);
+      if (this.pushCount(tabId) === pushed) this.apply(tabId, status);
     } catch (e: unknown) {
       this.log.debug(`get_chat_session_info failed: ${describe(e)}`);
     }
@@ -86,10 +78,11 @@ export class ClaudeControlService {
   /**
    * Plan usage windows behind Claude Code's `/usage`; `null` on any failure.
    * @param project - Project the chat session belongs to.
+   * @param tabId - Tab whose session answers.
    */
-  async planUsage(project: string): Promise<ClaudePlanUsage | null> {
+  async planUsage(project: string, tabId: string): Promise<ClaudePlanUsage | null> {
     try {
-      return await getPlanUsage<ClaudePlanUsage>(this.tauri, { project });
+      return await getPlanUsage<ClaudePlanUsage>(this.tauri, { project, tabId });
     } catch (e: unknown) {
       this.log.debug(`get_plan_usage failed: ${describe(e)}`);
       return null;

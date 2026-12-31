@@ -12,9 +12,9 @@ import {
   getChatPair,
   getDefaultLlmPair,
   getEffortPin,
-  getLlmConfig,
   getModelPin,
   getUsageForResponse,
+  listLlmConfigurations,
   listLlmPairs,
   queueMessage,
   restoreModelPin,
@@ -30,7 +30,6 @@ import {
 } from './tauri-commands.generated';
 import { isTabWorking } from './tab-working';
 import { ProjectStateService, type ProjectStart } from './project-state.service';
-import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
 import { HarnessService } from './harness.service';
 import { PlanUsageService } from './plan-usage.service';
@@ -43,6 +42,8 @@ import type { CardState } from '../models/chat-cards';
 import type {
   ChatPair,
   ChatSelection,
+  ConfigurationKind,
+  ConfigurationList,
   DefaultPair,
   HarnessChoice,
   ModelChoice,
@@ -57,10 +58,7 @@ import { DEFAULT_FIND_STATE, escapeRegExp, type ChatFindState } from '../chat/fi
 import {
   DEFAULT_CONTEXT_TOKENS,
   isAnthropicKind,
-  isLocalProvider,
   isTerminalCostSource,
-  type LlmConfigResponse,
-  type LlmProviderKind,
   type ResponseUsage,
 } from '../models/llm';
 import {
@@ -130,6 +128,7 @@ interface ConversationView extends LegacyStateSnapshot {
   pendingModelPick: ModelPick | null;
   pendingEffort: EffortPick | null;
   confirmedModel: string | null;
+  pair: ChatSelection | null;
 }
 
 function emptyConversationView(): ConversationView {
@@ -153,6 +152,7 @@ function emptyConversationView(): ConversationView {
     pendingModelPick: null,
     pendingEffort: null,
     confirmedModel: null,
+    pair: null,
   };
 }
 
@@ -167,14 +167,27 @@ interface EffortPick extends ProjectPick {
 
 interface ModelPick extends ProjectPick {
   wireId: string;
-  routed: boolean;
+  pair: ChatSelection | null;
   sel: ModelSelectionInput;
   clearsPin: boolean;
 }
 
-type SavedSelection =
-  | { routed: false; model: string | null; pin: string | null }
-  | { routed: true; model: string; contextTokens: number | null };
+interface TabChoice {
+  pick: ChatSelection | null;
+  tabModel: string | null;
+  conversationPair: ChatSelection | null;
+}
+
+interface SavedSelection {
+  pick: ChatSelection | null;
+  tabModel: string | null;
+  unrun: UnrunPair | null;
+  pin: string | null;
+}
+
+interface UnrunPair {
+  earlier: TabChoice | null;
+}
 
 interface DroppedPickSave {
   pick: ModelPick;
@@ -208,9 +221,6 @@ const TURN_CUT_OFF_MESSAGE = 'The response was interrupted when Speedwave stoppe
 function withoutSessionKeptMarker(message: string): string {
   return message.replace(`${SESSION_KEPT_MARKER}: `, '');
 }
-
-export const MODEL_SWITCH_NOT_APPLIED =
-  'The containers were not restarted, so the model is not in use yet. Pick it again in a moment.';
 
 export const MODEL_SWITCH_UNCONFIRMED =
   'The session did not confirm the model switch in time. The model is kept for the next sessions of this tab and may still apply to this one.';
@@ -254,16 +264,19 @@ const CREDENTIALS_REJECTED_MESSAGE =
 /**
  * Claude Code's own message points at `/login`, which doesn't apply here.
  * @param raw - Raw error message from the backend.
- * @param provider - Kind of the active provider.
+ * @param provider - Kind of the configuration the session runs on.
  */
-export function mapNotLoggedInError(raw: string, provider: LlmProviderKind | null): string | null {
+export function mapNotLoggedInError(
+  raw: string,
+  provider: ConfigurationKind | null
+): string | null {
   if (/not logged in/i.test(raw) || /not authenticated/i.test(raw)) {
     return rejectedCredentialsMessage(provider);
   }
   return null;
 }
 
-function rejectedCredentialsMessage(provider: LlmProviderKind | null): string {
+function rejectedCredentialsMessage(provider: ConfigurationKind | null): string {
   return provider === 'anthropic_oauth' ? SESSION_EXPIRED_MESSAGE : CREDENTIALS_REJECTED_MESSAGE;
 }
 
@@ -280,8 +293,9 @@ export function isNotAuthenticatedError(msg: string): boolean {
 export interface ModelSelectionInput {
   catalogId: string;
   wireId: string;
+  harness: string;
   providerId: string;
-  kind: string;
+  kind: ConfigurationKind;
   isDefault: boolean;
   contextTokens: number | null;
 }
@@ -317,7 +331,6 @@ const CHUNK_ACCEPTED_OUTSIDE_TURN: Record<StreamChunk['chunk_type'], boolean> = 
 export interface ChatStoreDeps {
   tauri: TauriService;
   projectState: ProjectStateService;
-  anthropicModels: AnthropicModelsService;
   control: ClaudeControlService;
   planUsage: PlanUsageService;
   harness: HarnessService;
@@ -376,12 +389,10 @@ export class ChatSessionStore {
   private _effortSave: Promise<void> = Promise.resolve();
   private _effortApply: Promise<void> = Promise.resolve();
   private _modelRequest = 0;
-  private _savedModelRequest = 0;
   private _modelSaves = 0;
   private _modelSave: Promise<void> = Promise.resolve();
   private _modelApply: Promise<void> = Promise.resolve();
   private readonly _modelWork = new Set<Promise<unknown>>();
-  private _launchedFor: { wireId: string; generation: number } | null = null;
   private _interruptedForRestart = false;
   private _confirmedModel: { catalogId: string; generation: number } | null = null;
   readonly pendingModelOverride: Signal<string | null> = computed(
@@ -419,9 +430,9 @@ export class ChatSessionStore {
     if (!pick) return Promise.resolve(null);
     this._pendingModelPick.set(null);
     let dropped: DroppedPickSave | null = null;
-    const saving = this.persistModelPick(pick, async () => {
+    const saving = this.persistModelPick(pick, this._lastKnownSessionId, async () => {
       const before = await this.readSavedSelection(pick);
-      dropped = before && { pick, before, savesAfter: this._modelSaves + 1 };
+      dropped = { pick, before, savesAfter: this._modelSaves + 1 };
     });
     return saving.then((saved) => (saved ? dropped : null));
   }
@@ -438,57 +449,29 @@ export class ChatSessionStore {
     this.restoreConversationView(view);
   }
 
-  private async readSavedSelection(pick: ModelPick): Promise<SavedSelection | null> {
-    if (!pick.routed) {
-      let pin: string | null = null;
+  private async readSavedSelection(pick: ModelPick): Promise<SavedSelection> {
+    let pin: string | null = null;
+    if (pick.pair === null) {
       try {
         pin =
-          (await getModelPin<string | null>(this.deps.tauri, {
-            projectId: pick.project,
-          })) ?? null;
+          (await getModelPin<string | null>(this.deps.tauri, { projectId: pick.project })) ?? null;
       } catch (e: unknown) {
         this.deps.log.warn(`[chat-state] reading the saved model pin failed: ${String(e)}`);
       }
-      return { routed: false, model: this._tabModel(), pin };
     }
-    try {
-      const config = await getLlmConfig<LlmConfigResponse>(this.deps.tauri, {
-        project: pick.project,
-      });
-      const entry = config.providers?.find((p) => p.id === pick.sel.providerId);
-      return entry?.model
-        ? { routed: true, model: entry.model, contextTokens: entry.context_tokens ?? null }
-        : null;
-    } catch (e: unknown) {
-      this.deps.log.warn(`[chat-state] reading the saved model selection failed: ${String(e)}`);
-      return null;
-    }
+    return { pick: this._pick(), tabModel: this._tabModel(), unrun: this.unrun, pin };
   }
 
   private async writeSavedSelection(pick: ModelPick, saved: SavedSelection): Promise<void> {
-    if (!saved.routed) {
-      this._tabModel.set(saved.model);
+    this._pick.set(saved.pick);
+    this._tabModel.set(saved.tabModel);
+    this.unrun = saved.unrun;
+    if (pick.pair === null) {
       try {
-        await restoreModelPin(this.deps.tauri, {
-          projectId: pick.project,
-          model: saved.pin,
-        });
+        await restoreModelPin(this.deps.tauri, { projectId: pick.project, model: saved.pin });
       } catch (e: unknown) {
         this.deps.log.warn(`[chat-state] restoring the saved model pin failed: ${String(e)}`);
       }
-      return;
-    }
-    try {
-      await this.deps.anthropicModels.setProviderModel(
-        pick.project,
-        pick.sel.providerId,
-        saved.model,
-        saved.contextTokens
-      );
-    } catch (e: unknown) {
-      this.deps.log.warn(
-        `[chat-state] writing back the saved model selection failed: ${String(e)}`
-      );
     }
   }
 
@@ -562,24 +545,10 @@ export class ChatSessionStore {
     }
   }
 
-  private async respawnIdleSession(launchedFor: string | null = null): Promise<void> {
+  private async respawnIdleSession(): Promise<void> {
     this.resetForNewConversation();
-    const generation = this._sessionGeneration;
-    this._launchedFor = launchedFor === null ? null : { wireId: launchedFor, generation };
     this.initialized = true;
-    const outcome = await this.startChatSession();
-    if (outcome !== 'started' && this._launchedFor?.generation === generation) {
-      this._launchedFor = null;
-    }
-  }
-
-  private launchedFor(wireId: string): boolean {
-    const launched = this._launchedFor;
-    return (
-      launched !== null &&
-      launched.wireId === wireId &&
-      launched.generation === this._sessionGeneration
-    );
+    await this.startChatSession();
   }
 
   private isNewestOf(pick: ProjectPick, newest: number): boolean {
@@ -588,10 +557,6 @@ export class ChatSessionStore {
 
   private isNewestModelPick(pick: ModelPick): boolean {
     return this.isNewestOf(pick, this._modelRequest);
-  }
-
-  private isNewestSavedModelPick(pick: ModelPick): boolean {
-    return this.isNewestOf(pick, this._savedModelRequest);
   }
 
   private async saveEffortPin(project: string | null, level: string): Promise<PinSave> {
@@ -668,27 +633,23 @@ export class ChatSessionStore {
   readonly modelSelectionError: Signal<string> = this._modelSelectionError.asReadonly();
 
   private readonly _tabModel = signal<string | null>(null);
-  /** Anthropic wire id this tab's spawns launch with; null = the project default. */
   readonly tabModel: Signal<string | null> = this._tabModel.asReadonly();
 
   private readonly _pickedModel = signal('');
   /** Catalog id of this tab's last composer pick (optimistic badge source). */
   readonly pickedModel: Signal<string> = this._pickedModel.asReadonly();
 
-  private readonly _launchModel = signal<string | null>(null);
-  /**
-   * Model this tab's latest spawn launched with (override, else project pin, else `DEFAULT_ALIAS`);
-   * null before the first spawn. Badge source until the session reports its model.
-   */
-  readonly launchModel: Signal<string | null> = this._launchModel.asReadonly();
-
-  private readonly _selection = signal<ChatSelection | null>(null);
-  private unconfirmedPick: { selection: ChatSelection | null; tabModel: string | null } | null =
-    null;
+  private readonly _pick = signal<ChatSelection | null>(null);
+  private readonly _conversationPair = signal<ChatSelection | null>(null);
+  private unrun: UnrunPair | null = null;
   private readonly _chatPair = signal<ChatPair | null>(null);
+  private _pairRequest = 0;
   private readonly _pairError = signal('');
 
   readonly chatPair: Signal<ChatPair | null> = this._chatPair.asReadonly();
+  readonly providerKind: Signal<ConfigurationKind | null> = computed(
+    () => this._chatPair()?.configuration?.kind ?? null
+  );
   readonly pairError: Signal<string> = this._pairError.asReadonly();
 
   /**
@@ -696,44 +657,107 @@ export class ChatSessionStore {
    * @param selection - the pair.
    */
   chooseSelection(selection: ChatSelection): void {
-    this.unconfirmedPick ??= { selection: this._selection(), tabModel: this._tabModel() };
     this._pairError.set('');
-    this._selection.set(selection);
-    this._tabModel.set(selection.model ?? DEFAULT_ALIAS);
+    this.namePair(selection, null);
     this._pickedModel.set('');
+  }
+
+  /**
+   * Takes over the conversation and the pair of a saved card.
+   * @param sessionId - Session of the card; null for a card without a conversation.
+   * @param pair - Pair of the card; null when none was saved.
+   */
+  restorePair(sessionId: string | null, pair: ChatSelection | null): void {
+    this._lastKnownSessionId = sessionId;
+    if (pair) {
+      (sessionId === null ? this._pick : this._conversationPair).set(pair);
+      this.unrun = { earlier: null };
+    }
   }
 
   /** Reads the pair of this tab. */
   async refreshChatPair(): Promise<void> {
-    const project = this.project;
+    const { project, tabId } = this;
     if (!project) return;
+    const request = ++this._pairRequest;
+    const generation = this._sessionGeneration;
+    const named = this.unrun ? this.nextPair() : null;
     try {
-      this._chatPair.set(
-        await getChatPair<ChatPair | null>(this.deps.tauri, { project, tabId: this.tabId })
-      );
+      const pair = named
+        ? await this.describePair(named)
+        : ((await getChatPair<ChatPair | null>(this.deps.tauri, { project, tabId })) ?? null);
+      if (request === this._pairRequest && !this._disposed) {
+        this._chatPair.set(pair);
+        const settled =
+          generation === this._sessionGeneration && !this.sessionStartInFlightFromState();
+        if (settled) this.takeSettledPair(pair);
+      }
     } catch (err) {
       this.deps.log.warn(
-        `[chat-state] getChatPair failed: ${err instanceof Error ? err.name : 'error'}`
+        `[chat-state] reading the pair of the tab failed: ${err instanceof Error ? err.name : 'error'}`
       );
     }
   }
 
+  private namePair(pair: ChatSelection, sessionId: string | null): void {
+    this.unrun = {
+      earlier: this.unrun?.earlier ?? {
+        pick: this._pick(),
+        tabModel: this._tabModel(),
+        conversationPair: this._conversationPair(),
+      },
+    };
+    this._pick.set(pair);
+    this._tabModel.set(null);
+    if (sessionId !== null && sessionId === this._lastKnownSessionId) {
+      this._conversationPair.set(pair);
+    }
+  }
+
+  private nextPair(): ChatSelection | null {
+    return this.hasLiveSession() ? this._conversationPair() : this._pick();
+  }
+
+  private async describePair(pair: ChatSelection): Promise<ChatPair> {
+    const list = await listLlmConfigurations<ConfigurationList | undefined>(this.deps.tauri, {
+      project: this.project,
+    });
+    return {
+      harness: pair.harness,
+      model: pair.model ?? null,
+      configuration_id: pair.configuration_id,
+      context_tokens: pair.context_tokens ?? null,
+      of_session: false,
+      configuration: list?.configurations.find((c) => c.id === pair.configuration_id) ?? null,
+    };
+  }
+
+  private takeSettledPair(pair: ChatPair | null): void {
+    if (pair?.of_session) this._conversationPair.set(selectionOf(pair));
+    const window = this.configuredWindow();
+    if (window && !this._sessionStats()?.usage) this._contextWindowSize = window;
+  }
+
+  private configuredWindow(): number | null {
+    const pair = this._chatPair();
+    const stored =
+      pair?.configuration?.model === pair?.model ? pair?.configuration?.context_tokens : null;
+    return pair?.context_tokens ?? stored ?? null;
+  }
+
   /**
-   * Takes a composer model pick for this tab only (ADR-092): `set_model` on a live session, queued
-   * while busy, else recorded for the respawn; routed picks keep the config write-through. The
-   * Default row tracks the `default` alias and clears the project pin instead of writing it.
+   * Takes a composer model pick for this tab only (ADR-092).
    * @param sel - Selected model triad emitted by the model selector.
    */
   async applyModelSelection(sel: ModelSelectionInput): Promise<void> {
     this._modelSelectionError.set('');
     this._pairError.set('');
-    const project = this.project;
-    const isAnthropic = sel.kind === 'anthropic_oauth' || sel.kind === 'anthropic_api_key';
+    const isAnthropic = isAnthropicKind(sel.kind);
     const clearsPin = isAnthropic && sel.isDefault;
     const pick: ModelPick = {
       wireId: clearsPin ? DEFAULT_ALIAS : sel.wireId,
-      routed: !isAnthropic,
-      project,
+      pair: isAnthropic ? null : pairOf(sel),
+      project: this.project,
       request: ++this._modelRequest,
       sel,
       clearsPin,
@@ -742,61 +766,25 @@ export class ChatSessionStore {
     await this.takeModelPick(pick, false);
   }
 
-  private async resolveLaunchModel(): Promise<string | null> {
-    if (this._tabModel() === null) {
-      const project = this.project;
-      if (project) {
-        try {
-          const { model } = await this.readProjectDefault(project);
-          if (this._tabModel() === null) this._tabModel.set(model);
-        } catch (err) {
-          this.deps.log.debug(`[chat-state] launch model: get_model_pin failed: ${String(err)}`);
-        }
-      }
-    }
-    const model = this._tabModel();
-    this._launchModel.set(model);
-    return model;
-  }
-
-  private async readProjectDefault(
-    project: string
-  ): Promise<{ pair: DefaultPair | null; model: string }> {
-    const [pair, pin] = await Promise.all([
-      getDefaultLlmPair<DefaultPair | null>(this.deps.tauri, { project }),
-      getModelPin<string | null>(this.deps.tauri, { projectId: project }),
-    ]);
-    return { pair, model: pair?.model ?? pin ?? DEFAULT_ALIAS };
-  }
-
   private async persistModelPick(
     pick: ModelPick,
+    sessionId: string | null = this._lastKnownSessionId,
     beforeSave?: () => Promise<void>
   ): Promise<boolean> {
     const outcome = await this.chainModelSave(async () => {
       await beforeSave?.();
-      return this.saveModelPick(pick);
+      return this.saveModelPick(pick, sessionId);
     });
-    if (outcome.saved) {
-      this._savedModelRequest = Math.max(this._savedModelRequest, pick.request);
-      return true;
-    }
-    if (this.isNewestModelPick(pick)) {
+    if (!outcome.saved && this.isNewestModelPick(pick)) {
       this.reportSelectionFailure('model selection persist', outcome.error);
     }
-    return false;
+    return outcome.saved;
   }
 
-  private async saveModelPick(pick: ModelPick): Promise<PinSave> {
-    const sel = pick.sel;
+  private async saveModelPick(pick: ModelPick, sessionId: string | null): Promise<PinSave> {
     try {
-      if (pick.routed) {
-        await this.deps.anthropicModels.setProviderModel(
-          pick.project,
-          sel.providerId,
-          sel.catalogId,
-          sel.contextTokens
-        );
+      if (pick.pair) {
+        this.namePair(pick.pair, sessionId);
       } else {
         this._tabModel.set(pick.wireId);
         await this.persistProjectDefault(pick);
@@ -823,16 +811,14 @@ export class ChatSessionStore {
       return;
     }
     this._pendingModelPick.set(null);
-    const toRunningProcess = released && (!pick.routed || this.hasConversation());
+    const toRunningProcess = released && (pick.pair === null || this.hasConversation());
     if (this.hasLiveSession() || toRunningProcess) {
       await this.switchLiveModel(pick);
       return;
     }
-    if (pick.routed && this.launchedFor(pick.wireId)) return;
     if (!(await this.persistModelPick(pick))) return;
-    if (pick.routed && !(await this.rerenderContainersForModel(pick))) return;
     if (this.chatBusy() || this.hasLiveSession()) return;
-    await this.respawnIdleSession(pick.routed && this.isNewestModelPick(pick) ? pick.wireId : null);
+    await this.respawnIdleSession();
   }
 
   private switchLiveModel(pick: ModelPick): Promise<void> {
@@ -847,17 +833,19 @@ export class ChatSessionStore {
     if (!this.isNewestModelPick(pick)) return;
     const generation = this._sessionGeneration;
     const sameConversation = (): boolean => generation === this._sessionGeneration;
-    this._launchedFor = null;
+    const conversation = (): string | null =>
+      sameConversation() ? this._lastKnownSessionId : null;
     let answer: ModelSwitchOutcome;
     try {
       answer = await switchChatModel<ModelSwitchOutcome>(this.deps.tauri, {
         project: pick.project,
         tabId: this.tabId,
         model: pick.wireId,
+        ...(pick.pair ? { contextTokens: pick.sel.contextTokens } : {}),
       });
     } catch (e: unknown) {
       if (!this.isNewestModelPick(pick)) return;
-      const saved = await this.persistModelPick(pick);
+      const saved = await this.persistModelPick(pick, conversation());
       if (saved && sameConversation() && this.isNewestModelPick(pick)) {
         this.reportSelectionFailure('model switch', e);
       }
@@ -868,8 +856,10 @@ export class ChatSessionStore {
       if (sameConversation()) this.takeBackRefusedPick(pick, answer.reason);
       return;
     }
-    const saved = await this.persistModelPick(pick);
+    const saved = await this.persistModelPick(pick, conversation());
+    if (pick.pair) this.unrun = null;
     if (!sameConversation()) return;
+    void this.refreshChatPair();
     if (answer.outcome === 'confirmed') {
       this._confirmedModel = { catalogId: pick.sel.catalogId, generation };
       this.appendControlChip('model', pick.wireId);
@@ -911,24 +901,6 @@ export class ChatSessionStore {
     this._modelSelectionError.set(msg);
   }
 
-  private async rerenderContainersForModel(pick: ModelPick): Promise<boolean> {
-    const outcome = await this.deps.projectState.applyChanges(pick.project, null, true);
-    if (outcome === 'applied') return true;
-    if (outcome === 'failed') {
-      if (this.isNewestSavedModelPick(pick)) {
-        this.reportSelectionFailure(
-          'compose re-render for the picked model',
-          this.deps.projectState.restartError
-        );
-      }
-      return false;
-    }
-    if (this.isNewestSavedModelPick(pick)) {
-      this._modelSelectionError.set(MODEL_SWITCH_NOT_APPLIED);
-    }
-    return false;
-  }
-
   private hasLiveSession(): boolean {
     return this._lastKnownSessionId !== null;
   }
@@ -950,10 +922,6 @@ export class ChatSessionStore {
   private _lastContextTokens: number | null = null;
   private _contextWindowSize: number | null = null;
   private _contextSnapshot: ClaudeContextUsage | null = null;
-  private _currentProvider: string | null = null;
-  private _activeKind: LlmProviderKind | null = null;
-
-  private _persistedContextTokens: number | null = null;
 
   private _turnId = 0;
   /** Test-only read access. */
@@ -1177,20 +1145,21 @@ export class ChatSessionStore {
 
   /** Re-reads plan limits and context usage from the live session's control channel. */
   async refreshControlData(): Promise<void> {
-    if (this._activeKind === null) await this.refreshLlmConfigCache();
+    const kind = await this.knownProviderKind();
     const project = this.project;
     if (project) {
-      if (this._activeKind === 'anthropic_oauth' && this.deps.harness.reports('plan_limits')) {
-        void this.deps.planUsage.refresh(project);
+      if (kind === 'anthropic_oauth' && this.deps.harness.reports('plan_limits')) {
+        void this.deps.planUsage.refresh(project, this.tabId);
       }
-      if (
-        this._activeKind &&
-        isAnthropicKind(this._activeKind) &&
-        this.deps.harness.reports('control_channel')
-      ) {
+      if (kind && isAnthropicKind(kind) && this.deps.harness.reports('control_channel')) {
         void this.refreshContextUsage(project);
       }
     }
+  }
+
+  private async knownProviderKind(): Promise<ConfigurationKind | null> {
+    if (this.providerKind() === null) await this.refreshChatPair();
+    return this.providerKind();
   }
 
   private async refreshContextUsage(project: string): Promise<void> {
@@ -1214,19 +1183,15 @@ export class ChatSessionStore {
   }
 
   private usesAnthropic(): boolean {
-    if (this._activeKind !== null) return isAnthropicKind(this._activeKind);
-    return this._currentProvider === 'anthropic';
+    const kind = this.providerKind();
+    return kind !== null && isAnthropicKind(kind);
   }
 
   private async recordRateLimit(info: RateLimitInfo): Promise<void> {
-    if (this._activeKind === null) await this.refreshLlmConfigCache();
+    const kind = await this.knownProviderKind();
     const project = this.project;
-    if (
-      project &&
-      this._activeKind === 'anthropic_oauth' &&
-      this.deps.harness.reports('plan_limits')
-    ) {
-      this.deps.planUsage.recordSignal(project, info);
+    if (project && kind === 'anthropic_oauth' && this.deps.harness.reports('plan_limits')) {
+      this.deps.planUsage.recordSignal(project, this.tabId, info);
     }
   }
 
@@ -1240,11 +1205,13 @@ export class ChatSessionStore {
     () => {
       const sessionId = this.lastKnownSessionIdSignal();
       const cutOff = sessionId !== null && sessionId === this._turnCutOffSession();
-      return { sessionId, turnInProgress: this.isStreamingFromState() || cutOff };
+      return {
+        sessionId,
+        turnInProgress: this.isStreamingFromState() || cutOff,
+        pair: this.nextPair(),
+      };
     },
-    {
-      equal: (a, b) => a.sessionId === b.sessionId && a.turnInProgress === b.turnInProgress,
-    }
+    { equal: (a, b) => JSON.stringify(a) === JSON.stringify(b) }
   );
 
   readonly hasConversation: Signal<boolean> = computed(() => this._state().entries.length > 0);
@@ -1484,11 +1451,12 @@ export class ChatSessionStore {
       let outcome: StartOutcome = 'failed';
       try {
         if (this._modelWork.size > 0) await this.modelPicksSettled();
-        await this.launchOnTabPair(project, gen, (pair) =>
+        const newestPick = this._modelRequest;
+        await this.launchOnTabPair(gen, this._pick, (pair) =>
           startChat(this.deps.tauri, { project, tabId: this.tabId, ...pair })
         );
         this.deps.log.debug('[chat-state] startChatSession: success');
-        void this.refreshChatPair();
+        void this.showLaunchedPair(newestPick);
         outcome = current(gen) && !this._disposed ? 'started' : 'skipped';
       } catch (err) {
         if (!current(gen) || this._disposed) {
@@ -1527,63 +1495,111 @@ export class ChatSessionStore {
   }
 
   private async launchOnTabPair(
-    project: string,
     generation: number,
+    pair: Signal<ChatSelection | null>,
     launch: (pair: LaunchPair) => Promise<unknown>
   ): Promise<void> {
+    if (this.unrun) void this.refreshChatPair();
+    let next: LaunchPair | null = launchPairOf(pair(), this._tabModel());
+    while (next !== null) next = await this.tryLaunch(generation, pair, next, launch);
+  }
+
+  private async tryLaunch(
+    generation: number,
+    pair: Signal<ChatSelection | null>,
+    launched: LaunchPair,
+    launch: (pair: LaunchPair) => Promise<unknown>
+  ): Promise<LaunchPair | null> {
     const current = (): boolean => generation === this._sessionGeneration && !this._disposed;
+    let next: LaunchPair | null = null;
     try {
-      const model = await this.resolveLaunchModel();
-      const selection = this._selection();
-      await launch(selection ? { model, selection } : { model });
-      if (current()) this.unconfirmedPick = null;
+      await launch(launched);
+      if (current()) this.unrun = null;
     } catch (err) {
-      const reason = current() ? await this.reasonToLeavePair(project, String(err)) : null;
-      if (reason === null || !current()) throw err;
-      this.leaveRefusedPair(reason);
-      await this.launchOnTabPair(project, generation, launch);
+      const refusal = String(err);
+      if (current() && !isNotAuthenticatedError(refusal)) {
+        const earlier = this.unrun?.earlier;
+        if (earlier) {
+          this.leaveRefusedPair(earlier, pairNotSwitched(withoutSessionKeptMarker(refusal)));
+          next = launchPairOf(pair(), this._tabModel());
+        } else {
+          next = await this.defaultInsteadOf(launched, current);
+        }
+      }
+      if (next === null) throw err;
     }
+    return next;
   }
 
-  private async reasonToLeavePair(project: string, refusal: string): Promise<string | null> {
-    if (isNotAuthenticatedError(refusal)) return null;
-    return this.unconfirmedPick
-      ? pairNotSwitched(withoutSessionKeptMarker(refusal))
-      : this.reasonToLeaveConfirmedPair(project);
-  }
-
-  private async reasonToLeaveConfirmedPair(project: string): Promise<string | null> {
-    const selection = this._selection();
-    const tabModel = this._tabModel();
-    let reason: string | null = null;
+  private async defaultInsteadOf(
+    launched: LaunchPair,
+    current: () => boolean
+  ): Promise<LaunchPair | null> {
+    const project = this.project;
+    let next: LaunchPair | null = null;
     try {
-      const projectDefault = await this.readProjectDefault(project);
-      const pair = selection ?? projectDefault.pair;
-      const offDefault =
-        selection !== null || (tabModel !== null && tabModel !== projectDefault.model);
-      if (pair && offDefault) {
-        const harnesses = await listLlmPairs<HarnessChoice[]>(this.deps.tauri, { project });
-        const pinned = selection ? choicesNamed(harnesses, pair, selection.model ?? null) : [];
-        const launched = choicesNamed(harnesses, pair, tabModel);
-        const refused = [...pinned, ...launched].find((choice) => choice.unavailable);
-        if (refused?.unavailable) reason = backOnDefaultPair(refused.unavailable.reason);
-        else if (selection && pinned.length === 0) reason = PAIR_NO_LONGER_AVAILABLE;
+      const [byDefault, harnesses] = await Promise.all([
+        getDefaultLlmPair<DefaultPair | null>(this.deps.tauri, { project }),
+        listLlmPairs<HarnessChoice[]>(this.deps.tauri, { project }),
+      ]);
+      const reason = byDefault && this.reasonToLeave(launched, byDefault, harnesses);
+      if (reason && current()) {
+        this.leaveRefusedPair(
+          { pick: null, tabModel: null, conversationPair: byDefault },
+          backOnDefaultPair(reason)
+        );
+        next = { model: null, selection: byDefault };
       }
     } catch (err) {
       this.deps.log.warn(
         `[chat-state] reading the pairs of the project failed: ${err instanceof Error ? err.name : 'error'}`
       );
     }
+    return next;
+  }
+
+  private reasonToLeave(
+    launched: LaunchPair,
+    byDefault: DefaultPair,
+    harnesses: HarnessChoice[]
+  ): string | null {
+    const pair = launched.selection ?? byDefault;
+    const model = launched.model ?? pair.model ?? null;
+    let reason: string | null = null;
+    if (!samePair({ ...pair, model }, byDefault)) {
+      const models = harnesses.find((harness) => harness.slug === pair.harness)?.models ?? [];
+      const own = models.filter((choice) => choice.configuration_id === pair.configuration_id);
+      const named = own.filter((choice) => namesModel(choice, pair.model ?? null));
+      const refused = [...named, ...own.filter((choice) => namesModel(choice, model))].find(
+        (choice) => choice.unavailable
+      );
+      const ofAll = own.every((choice) => choice.unavailable)
+        ? own[0]
+        : models.find((choice) => choice.unavailable?.by_policy);
+      const unlisted = named.length === 0;
+      if (refused) reason = refused.unavailable?.reason ?? null;
+      else if (own.length === 0 || (unlisted && this.usesAnthropic()))
+        reason = PAIR_NO_LONGER_AVAILABLE;
+      else if (unlisted) reason = ofAll?.unavailable?.reason ?? null;
+    }
     return reason;
   }
 
-  private leaveRefusedPair(reason: string): void {
-    const pick = this.unconfirmedPick;
-    this.unconfirmedPick = null;
-    this._selection.set(pick?.selection ?? null);
-    this._tabModel.set(pick?.tabModel ?? null);
+  private leaveRefusedPair(to: TabChoice, reason: string): void {
+    this.unrun = { earlier: null };
+    this._pick.set(to.pick);
+    this._tabModel.set(to.tabModel);
+    if (this.hasLiveSession()) this._conversationPair.set(to.conversationPair);
     this._pickedModel.set('');
     this._pairError.set(reason);
+    void this.refreshChatPair();
+  }
+
+  private async showLaunchedPair(newestPick: number): Promise<void> {
+    await this.refreshChatPair();
+    if (this._chatPair()?.of_session && newestPick === this._modelRequest) {
+      this._pickedModel.set('');
+    }
   }
 
   private async replaceConversation(): Promise<void> {
@@ -1603,6 +1619,7 @@ export class ChatSessionStore {
     if (gen === this._sessionGeneration) {
       this.initialized = false;
       this._lastKnownSessionId = prior.lastKnownSessionId;
+      this._conversationPair.set(prior.pair);
       this._deferredEffort.set(prior.deferredEffort);
     }
     if (outcome === 'auth') throw new Error(NEW_CONVERSATION_AUTH);
@@ -1697,9 +1714,10 @@ export class ChatSessionStore {
           this._deferredEffort.set(null);
           try {
             if (this._modelWork.size > 0) await this.modelPicksSettled();
-            await this.launchOnTabPair(project, generation, (pair) =>
+            await this.launchOnTabPair(generation, this._pick, (pair) =>
               startChat(this.deps.tauri, { project, tabId: this.tabId, ...pair })
             );
+            void this.refreshChatPair();
           } finally {
             if (generation === this._sessionGeneration) this.startingSession = false;
           }
@@ -2050,11 +2068,7 @@ export class ChatSessionStore {
           }
         }
         const resolvedModel = chunk.data.model ?? (this._model || undefined);
-        const meta = buildEntryMeta(
-          chunk.data,
-          resolvedModel,
-          isLocalProvider(this._currentProvider)
-        );
+        const meta = buildEntryMeta(chunk.data, resolvedModel, this.providerKind() === 'local');
         if (this._currentBlocks.length > 0) {
           const assistantUuid = chunk.data.assistant_uuid;
           const assistantEntry: ChatMessage = {
@@ -2076,7 +2090,7 @@ export class ChatSessionStore {
         }
         this._contextWindowSize = this.resolveContextWindow(chunk.data.context_window_size);
         const livePreviewCost =
-          !isLocalProvider(this._currentProvider) &&
+          this.providerKind() !== 'local' &&
           typeof chunk.data.total_cost === 'number' &&
           Number.isFinite(chunk.data.total_cost)
             ? chunk.data.total_cost
@@ -2126,7 +2140,7 @@ export class ChatSessionStore {
       case 'Error': {
         const errContent =
           mapContextOverflowError(chunk.data.content) ??
-          mapNotLoggedInError(chunk.data.content, this._activeKind) ??
+          mapNotLoggedInError(chunk.data.content, this.providerKind()) ??
           chunk.data.content;
         const watchdogKind = watchdogErrorKind(errContent);
         this._currentBlocks = [
@@ -2211,11 +2225,11 @@ export class ChatSessionStore {
       this._authFailure.set(null);
       return;
     }
-    if (this._activeKind === null) await this.refreshLlmConfigCache();
+    const kind = await this.knownProviderKind();
     this._authFailure.set('confirmed');
     const authBlock: MessageBlock = {
       type: 'error',
-      content: rejectedCredentialsMessage(this._activeKind),
+      content: rejectedCredentialsMessage(kind),
       kind: 'auth_required',
     };
     this._messages = this._messages.map((m) =>
@@ -2278,6 +2292,7 @@ export class ChatSessionStore {
         this._confirmedModel?.generation === this._sessionGeneration
           ? this._confirmedModel.catalogId
           : null,
+      pair: this._conversationPair(),
     };
   }
 
@@ -2298,6 +2313,7 @@ export class ChatSessionStore {
     this._lastKnownSessionId = view.lastKnownSessionId;
     this._optimisticSessionId = view.optimisticSessionId;
     this._deferredEffort.set(view.deferredEffort);
+    this._conversationPair.set(view.pair);
     this._pendingModelPick.set(this._pendingModelPick() ?? view.pendingModelPick);
     this._pendingEffort ??= view.pendingEffort;
     this._confirmedModel =
@@ -2487,8 +2503,9 @@ export class ChatSessionStore {
         sessionId,
         userUuid,
         tabId: this.tabId,
-        model: await this.resolveLaunchModel(),
+        model: this._tabModel(),
       });
+      void this.refreshChatPair();
     } catch (err) {
       this.deps.log.error(`[chat-state] retryLastAssistant: invoke failed: ${String(err)}`);
       this._messages = [
@@ -2505,9 +2522,8 @@ export class ChatSessionStore {
     }
   }
 
-  /** A container restart began: forgets the routed launch marker and interrupts a streaming turn. */
+  /** A container restart began: interrupts a streaming turn. */
   async interruptForRestart(): Promise<void> {
-    this._launchedFor = null;
     const streaming = this.isStreaming;
     await this.interruptTurn();
     this._interruptedForRestart = streaming;
@@ -2537,10 +2553,10 @@ export class ChatSessionStore {
   }
 
   private async resumeAfterRestart(id: string): Promise<void> {
-    await this.refreshLlmConfigCache();
+    await this.refreshChatPair();
     if (this._lastKnownSessionId !== id) return;
     const historyTokens = this._lastContextTokens;
-    const windowTokens = this._persistedContextTokens;
+    const windowTokens = this.configuredWindow();
     const fits = historyFitsTarget(historyTokens, windowTokens);
     this.deps.log.info(
       `[chat-state] restart resume decision: history_tokens=${historyTokens ?? 'unknown'} window_tokens=${windowTokens ?? 'unknown'} fits=${fits} decider=${this._resumeDecider !== null}`
@@ -2596,6 +2612,7 @@ export class ChatSessionStore {
     const gen = this._sessionGeneration;
     this._optimisticSessionId = sessionId;
     this._lastKnownSessionId = sessionId;
+    if (prior.lastKnownSessionId === sessionId) this._conversationPair.set(prior.pair);
 
     let outcome: StartOutcome = 'started';
     let sessionKept = false;
@@ -2606,7 +2623,8 @@ export class ChatSessionStore {
       }
 
       if (this._modelWork.size > 0) await this.modelPicksSettled();
-      await this.launchOnTabPair(project, gen, (pair) =>
+      const newestPick = this._modelRequest;
+      await this.launchOnTabPair(gen, this._conversationPair, (pair) =>
         resumeConversation(this.deps.tauri, { project, sessionId, tabId: this.tabId, ...pair })
       );
       if (gen !== this._sessionGeneration) return false;
@@ -2640,7 +2658,7 @@ export class ChatSessionStore {
       }
       this.seedSessionId(sessionId);
       this.seedContextFromTranscript();
-      void this.refreshChatPair();
+      void this.showLaunchedPair(newestPick);
     } catch (err) {
       this._optimisticSessionId = null;
       if (gen !== this._sessionGeneration || this._disposed) {
@@ -2793,10 +2811,11 @@ export class ChatSessionStore {
       return this._contextSnapshot?.max_tokens ?? liveValue ?? this._contextWindowSize;
     }
     if (liveValue) return liveValue;
-    if (this._persistedContextTokens) return this._persistedContextTokens;
+    const configured = this.configuredWindow();
+    if (configured) return configured;
     if (this._contextWindowSize) return this._contextWindowSize;
-    if (this._currentProvider === null || isLocalProvider(this._currentProvider)) return null;
-    return DEFAULT_CONTEXT_TOKENS;
+    const kind = this.providerKind();
+    return kind === null || kind === 'local' ? null : DEFAULT_CONTEXT_TOKENS;
   }
 
   /**
@@ -2812,29 +2831,6 @@ export class ChatSessionStore {
         timestamp: Date.now(),
       },
     ]);
-  }
-
-  /** Re-reads `get_llm_config()` and updates the chat fallback-chain cache. */
-  async refreshLlmConfigCache(): Promise<void> {
-    try {
-      const config = await getLlmConfig<LlmConfigResponse>(this.deps.tauri, {
-        project: this.project,
-      });
-      this._persistedContextTokens = config.context_tokens ?? null;
-      this._currentProvider = config.provider;
-      const kind = config.providers?.find((p) => p.id === config.active?.provider_id)?.kind ?? null;
-      const project = this.project;
-      if (project && this._activeKind === 'anthropic_oauth' && kind !== 'anthropic_oauth') {
-        this.deps.planUsage.drop(project);
-      }
-      this._activeKind = kind;
-      if (this._persistedContextTokens && !this._sessionStats()?.usage) {
-        this._contextWindowSize = this._persistedContextTokens;
-      }
-      this.notifyChange();
-    } catch (err) {
-      this.deps.log.debug(`[chat-state] refreshLlmConfigCache failed: ${String(err)}`);
-    }
   }
 
   /**
@@ -2853,7 +2849,6 @@ export class ChatSessionStore {
    */
   dispose(): void {
     this._disposed = true;
-    this._launchedFor = null;
     this.dropPendingPicks();
     this.setResumeDecider(null);
     this.deps.slash.clearSession(this.tabId);
@@ -3029,18 +3024,40 @@ function completeToolBlock(
   return updateToolBlock(blocks, data.tool_id, (t) => finishedTool(t, data.content, data.is_error));
 }
 
-function choicesNamed(
-  harnesses: HarnessChoice[],
-  pair: DefaultPair,
-  model: string | null
-): ModelChoice[] {
-  const anyModel = model === null || model === DEFAULT_ALIAS;
-  const models = harnesses.find((harness) => harness.slug === pair.harness)?.models ?? [];
-  return models.filter(
-    (choice) =>
-      choice.configuration_id === pair.configuration_id &&
-      (anyModel || choice.model === model || choice.model === canonicalModelId(model))
+function pairOf(sel: ModelSelectionInput): ChatSelection {
+  return {
+    harness: sel.harness,
+    model: sel.catalogId,
+    configuration_id: sel.providerId,
+    context_tokens: sel.contextTokens,
+  };
+}
+
+function selectionOf(pair: ChatPair): ChatSelection {
+  return {
+    harness: pair.harness,
+    model: pair.model,
+    configuration_id: pair.configuration_id,
+    context_tokens: pair.context_tokens,
+  };
+}
+
+function launchPairOf(selection: ChatSelection | null, tabModel: string | null): LaunchPair {
+  if (selection === null) return { model: tabModel };
+  return { model: tabModel ?? (selection.model ? null : DEFAULT_ALIAS), selection };
+}
+
+function samePair(a: DefaultPair, b: DefaultPair): boolean {
+  return (
+    a.harness === b.harness &&
+    a.configuration_id === b.configuration_id &&
+    canonicalModelId(a.model ?? DEFAULT_ALIAS) === canonicalModelId(b.model ?? DEFAULT_ALIAS)
   );
+}
+
+function namesModel(choice: ModelChoice, model: string | null): boolean {
+  const anyModel = model === null || model === DEFAULT_ALIAS;
+  return anyModel || choice.model === model || choice.model === canonicalModelId(model);
 }
 
 function finishedTool(

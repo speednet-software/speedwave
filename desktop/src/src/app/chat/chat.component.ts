@@ -125,12 +125,15 @@ export class ChatComponent implements OnInit, OnDestroy {
   });
 
   readonly usageClock = signal(Date.now());
+  private readonly planProject = computed(() =>
+    this.chat.activeStore().providerKind() === 'anthropic_oauth'
+      ? this.chat.activeTabProject()
+      : null
+  );
   readonly planLimits = computed(() =>
-    this.planUsage.limits(this.chat.activeTabProject(), this.usageClock())
+    this.planUsage.limits(this.planProject(), this.usageClock())
   );
-  readonly planLimitSignal = computed(() =>
-    this.planUsage.lastSignal(this.chat.activeTabProject())
-  );
+  readonly planLimitSignal = computed(() => this.planUsage.lastSignal(this.planProject()));
 
   protected readonly llmPath = computed(() =>
     projectSectionPath(this.chat.activeTabProject(), 'llm')
@@ -160,7 +163,6 @@ export class ChatComponent implements OnInit, OnDestroy {
   private pendingSelection: ChatSelection | null = null;
 
   protected readonly chatPair = computed(() => this.chat.chatPair());
-  protected readonly configurationName = computed(() => this.chatPair()?.configuration?.name ?? '');
   private readonly harnessModels = computed<ModelChoice[]>(() => {
     const project = this.chat.activeTabProject();
     const harnesses = project ? this.pairs.choices(project) : [];
@@ -682,7 +684,7 @@ export class ChatComponent implements OnInit, OnDestroy {
       this.requestPairChange(
         { harness: pair.harness, model: choice.model, configuration_id: choice.configuration_id },
         choice.configuration_name,
-        `${runsOn(this.configurationName())}A chat keeps its configuration, so ${choice.configuration_name} starts a new chat in this tab.`
+        `${runsOn(pair.configuration?.name ?? '')}A chat keeps its configuration, so ${choice.configuration_name} starts a new chat in this tab.`
       );
     }
   }

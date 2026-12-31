@@ -14,6 +14,7 @@ import { ImagePreprocessorService } from '../../services/image-preprocessor.serv
 import type { StagedAttachment } from '../../models/chat';
 import { MockTauriService } from '../../testing/mock-tauri.service';
 import { makeMockLogger } from '../../testing/mock-logger';
+import { makeChatPair } from '../../testing/chat-pair';
 import { makeStagedFile, makeStagedImage } from '../../testing/attachments';
 import { makeDragEvent, makePasteEvent } from '../../testing/drag-events';
 import { createDeferred } from '../../testing/deferred';
@@ -884,14 +885,17 @@ describe('ComposerComponent', () => {
       expect(selector.componentInstance.sessionAwaited()).toBe(true);
     });
 
-    it('forwards launchModel() to the model selector', () => {
-      const selector = fixture.debugElement.query(By.css('app-model-selector'));
-      expect(selector.componentInstance.launchModel()).toBeNull();
-
-      fixture.componentRef.setInput('launchModel', 'claude-opus-5-5[1m]');
+    it('forwards the tab and its pair to the model selector and the harness to the harness selector', () => {
+      const pair = makeChatPair('local', { harness: 'claude-code', model: 'qwen' });
+      fixture.componentRef.setInput('tabId', 'tab-1');
+      fixture.componentRef.setInput('pair', pair);
       fixture.detectChanges();
 
-      expect(selector.componentInstance.launchModel()).toBe('claude-opus-5-5[1m]');
+      const selector = fixture.debugElement.query(By.css('app-model-selector'));
+      expect(selector.componentInstance.tabId()).toBe('tab-1');
+      expect(selector.componentInstance.pair()).toEqual(pair);
+      const harness = fixture.debugElement.query(By.css('app-harness-selector'));
+      expect(harness.componentInstance.harness()).toBe('claude-code');
     });
 
     it('forwards streaming() to the model selector', () => {

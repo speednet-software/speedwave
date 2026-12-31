@@ -1,21 +1,23 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { ModelSelectorComponent } from './model-selector.component';
+import { ModelSelectorComponent, type ModelSelection } from './model-selector.component';
 import { TauriService } from '../../../services/tauri.service';
 import type { ModelChoice } from '../../../models/llm-configuration';
+import type { ModelPickerRow } from '../../../models/model-picker';
+import { makeChatPair } from '../../../testing/chat-pair';
 
 describe('ModelSelectorComponent with configurations', () => {
   let fixture: ComponentFixture<ModelSelectorComponent>;
   let discoveryFails: boolean;
 
-  const summary = {
-    provider_id: 'local',
-    kind: 'local',
-    model: 'qwen',
-    base_url: 'http://host.docker.internal:4000',
-    effort_levels: ['low', 'high'],
-  };
+  const localPair = makeChatPair('local', { model: 'qwen' }, { name: 'Local server' });
+  const subscriptionPair = makeChatPair(
+    'anthropic_oauth',
+    { model: 'claude-opus-5-5' },
+    { name: 'Anthropic subscription' }
+  );
+  let invoke: ReturnType<typeof vi.fn>;
 
   const others: ModelChoice[] = [
     {
@@ -47,8 +49,8 @@ describe('ModelSelectorComponent with configurations', () => {
 
   beforeEach(async () => {
     discoveryFails = false;
-    const invoke = vi.fn(async (cmd: string) => {
-      if (cmd === 'get_active_provider_summary') return summary;
+    invoke = vi.fn(async (cmd: string) => {
+      if (cmd === 'get_active_provider_summary') return { effort_levels: ['low', 'high'] };
       if (cmd === 'get_effort_pin') return null;
       if (cmd === 'get_model_pin') return null;
       if (cmd === 'get_chat_session_info') return { state: 'unavailable' };
@@ -57,7 +59,7 @@ describe('ModelSelectorComponent with configurations', () => {
         return { models: [{ id: 'qwen' }, { id: 'llama' }] };
       }
       if (cmd === 'list_anthropic_models') return [];
-      if (cmd === 'list_model_picker') return null;
+      if (cmd === 'list_model_picker') return { rows: [pickerRow('claude-opus-5-5')] };
       throw new Error(`unexpected invoke: ${cmd}`);
     });
     await TestBed.configureTestingModule({
@@ -66,10 +68,99 @@ describe('ModelSelectorComponent with configurations', () => {
     }).compileComponents();
     fixture = TestBed.createComponent(ModelSelectorComponent);
     fixture.componentRef.setInput('projectId', 'proj');
-    fixture.componentRef.setInput('configurationName', 'Local server');
+    fixture.componentRef.setInput('tabId', 'tab-1');
+    fixture.componentRef.setInput('pair', localPair);
     fixture.componentRef.setInput('otherChoices', others);
     fixture.detectChanges();
     await settle();
+  });
+
+  function pickerRow(id: string): ModelPickerRow {
+    return {
+      id,
+      wire_id: `${id}[1m]`,
+      is_default: true,
+      display_name: null,
+      description: null,
+      requires_usage_credits: false,
+      effort_levels: ['high'],
+      default_effort: 'high',
+    };
+  }
+
+  function openList(): Promise<void> {
+    fixture.debugElement
+      .query(By.css('[data-testid="composer-model-badge"]'))
+      .nativeElement.click();
+    return settle();
+  }
+
+  function optionIds(): string[] {
+    return fixture.debugElement
+      .queryAll(By.css('[data-testid^="model-selector-option-"]'))
+      .map((option) => option.nativeElement.getAttribute('data-testid') as string);
+  }
+
+  it('asks the server of the configuration with the key stored in the project', async () => {
+    await openList();
+
+    expect(invoke).toHaveBeenCalledWith('discover_llm_models', {
+      args: { provider: 'local', baseUrl: 'http://host.docker.internal:4000', project: 'proj' },
+    });
+  });
+
+  it('emits a routed pick with the harness and the configuration of the tab', async () => {
+    const picks: ModelSelection[] = [];
+    fixture.componentInstance.modelSelected.subscribe((pick) => picks.push(pick));
+    await openList();
+    fixture.debugElement
+      .query(By.css('[data-testid="model-selector-option-llama"]'))
+      .nativeElement.click();
+
+    expect(picks).toEqual([
+      {
+        catalogId: 'llama',
+        wireId: 'local/llama',
+        harness: 'claude-code',
+        providerId: 'local',
+        kind: 'local',
+        isDefault: false,
+        contextTokens: null,
+      },
+    ]);
+  });
+
+  it('shows the rows, the stops and the name of the next pair in an open list', async () => {
+    await openList();
+    expect(optionIds()).toEqual(['model-selector-option-qwen', 'model-selector-option-llama']);
+
+    fixture.componentRef.setInput('tabId', 'tab-2');
+    fixture.componentRef.setInput('pair', subscriptionPair);
+    fixture.detectChanges();
+    await settle();
+
+    expect(optionIds()).toEqual(['model-selector-option-claude-opus-5-5']);
+    expect(text('composer-model-badge')).toContain('Anthropic subscription');
+    expect(invoke).toHaveBeenCalledWith('list_model_picker', { project: 'proj', tabId: 'tab-2' });
+    expect(invoke).toHaveBeenCalledWith('get_chat_session_info', {
+      project: 'proj',
+      tabId: 'tab-2',
+    });
+
+    fixture.componentRef.setInput('tabId', 'tab-1');
+    fixture.componentRef.setInput('pair', localPair);
+    fixture.detectChanges();
+    await settle();
+    expect(optionIds()).toEqual(['model-selector-option-qwen', 'model-selector-option-llama']);
+  });
+
+  it('shows no rows and no effort before the pair of the tab is known', async () => {
+    fixture.componentRef.setInput('pair', null);
+    fixture.detectChanges();
+    await openList();
+
+    expect(optionIds()).toEqual([]);
+    expect(fixture.debugElement.query(By.css('[data-testid="effort-segment"]'))).toBeNull();
   });
 
   it('shows the configuration name next to the model in the badge', () => {
@@ -101,13 +192,6 @@ describe('ModelSelectorComponent with configurations', () => {
 
     expect(picked).toEqual([others[0]]);
   });
-
-  async function openList(): Promise<void> {
-    fixture.debugElement
-      .query(By.css('[data-testid="composer-model-badge"]'))
-      .nativeElement.click();
-    await settle();
-  }
 
   function row(testid: string): HTMLButtonElement {
     return fixture.debugElement.query(By.css(`[data-testid="${testid}"]`)).nativeElement;

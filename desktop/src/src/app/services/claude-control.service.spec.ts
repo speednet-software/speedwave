@@ -67,8 +67,8 @@ describe('ClaudeControlService', () => {
     }
   }
 
-  function emit(project: string, status: ClaudeSessionInfoState): void {
-    mockTauri.dispatchEvent(CLAUDE_SESSION_INFO_EVENT, { project, status });
+  function emit(tabId: string, status: ClaudeSessionInfoState): void {
+    mockTauri.dispatchEvent(CLAUDE_SESSION_INFO_EVENT, { project: 'acme', tab_id: tabId, status });
   }
 
   beforeEach(() => {
@@ -85,7 +85,7 @@ describe('ClaudeControlService', () => {
     const service = createService();
     await awaitListener();
 
-    const pulling = service.refreshSessionInfo('p');
+    const pulling = service.refreshSessionInfo('acme', 'p');
     emit('p', { state: 'ready', info: INFO });
     answer({ state: 'pending' });
     await pulling;
@@ -93,7 +93,7 @@ describe('ClaudeControlService', () => {
     expect(service.sessionInfoState('p')).toEqual({ state: 'ready', info: INFO });
   });
 
-  it('applies a pull when only another project reported meanwhile', async () => {
+  it('applies a pull when only another tab reported meanwhile', async () => {
     let answer: (status: ClaudeSessionInfoState) => void = () => undefined;
     mockTauri.invokeHandler = (cmd: string) =>
       cmd === 'get_chat_session_info'
@@ -102,7 +102,7 @@ describe('ClaudeControlService', () => {
     const service = createService();
     await awaitListener();
 
-    const pulling = service.refreshSessionInfo('p');
+    const pulling = service.refreshSessionInfo('acme', 'p');
     emit('q', { state: 'pending' });
     answer({ state: 'ready', info: INFO });
     await pulling;
@@ -111,55 +111,52 @@ describe('ClaudeControlService', () => {
     expect(service.sessionInfoState('q')).toEqual({ state: 'pending' });
   });
 
-  it('reports unavailable for a project it has heard nothing about', async () => {
+  it('reports unavailable for a tab it has heard nothing about', async () => {
     const service = createService();
     await awaitListener();
 
-    expect(service.sessionInfoState('acme')).toEqual({ state: 'unavailable' });
-    expect(service.sessionInfo('acme')).toBeNull();
+    expect(service.sessionInfoState('tab-1')).toEqual({ state: 'unavailable' });
   });
 
   it('stores the ready state pushed by the backend', async () => {
     const service = createService();
     await awaitListener();
 
-    emit('acme', { state: 'ready', info: INFO });
+    emit('tab-1', { state: 'ready', info: INFO });
 
-    expect(service.sessionInfoState('acme').state).toBe('ready');
-    expect(service.sessionInfo('acme')).toEqual(INFO);
+    expect(service.sessionInfoState('tab-1').state).toBe('ready');
+    expect(service.sessionInfoState('tab-1')).toEqual({ state: 'ready', info: INFO });
   });
 
-  it('keeps each project on its own state', async () => {
+  it('keeps each tab of a project on its own state', async () => {
     const service = createService();
     await awaitListener();
 
-    emit('acme', { state: 'ready', info: INFO });
-    emit('other', { state: 'pending' });
+    emit('tab-1', { state: 'ready', info: INFO });
+    emit('tab-2', { state: 'pending' });
 
-    expect(service.sessionInfo('acme')).toEqual(INFO);
-    expect(service.sessionInfoState('other')).toEqual({ state: 'pending' });
+    expect(service.sessionInfoState('tab-1')).toEqual({ state: 'ready', info: INFO });
+    expect(service.sessionInfoState('tab-2')).toEqual({ state: 'pending' });
   });
 
   it('invalidates the ready list while a new session is pending', async () => {
     const service = createService();
     await awaitListener();
 
-    emit('acme', { state: 'ready', info: INFO });
-    emit('acme', { state: 'pending' });
+    emit('tab-1', { state: 'ready', info: INFO });
+    emit('tab-1', { state: 'pending' });
 
-    expect(service.sessionInfoState('acme')).toEqual({ state: 'pending' });
-    expect(service.sessionInfo('acme')).toBeNull();
+    expect(service.sessionInfoState('tab-1')).toEqual({ state: 'pending' });
   });
 
   it('drops the ready list when the new session reports unavailable', async () => {
     const service = createService();
     await awaitListener();
 
-    emit('acme', { state: 'ready', info: INFO });
-    emit('acme', { state: 'unavailable' });
+    emit('tab-1', { state: 'ready', info: INFO });
+    emit('tab-1', { state: 'unavailable' });
 
-    expect(service.sessionInfoState('acme')).toEqual({ state: 'unavailable' });
-    expect(service.sessionInfo('acme')).toBeNull();
+    expect(service.sessionInfoState('tab-1')).toEqual({ state: 'unavailable' });
   });
 
   it('pulls the state for a consumer created after the event', async () => {
@@ -171,10 +168,10 @@ describe('ClaudeControlService', () => {
     };
     const service = createService();
 
-    await service.refreshSessionInfo('acme');
+    await service.refreshSessionInfo('acme', 'tab-1');
 
-    expect(calls).toEqual([{ project: 'acme' }]);
-    expect(service.sessionInfo('acme')).toEqual(INFO);
+    expect(calls).toEqual([{ project: 'acme', tabId: 'tab-1' }]);
+    expect(service.sessionInfoState('tab-1')).toEqual({ state: 'ready', info: INFO });
   });
 
   it('leaves the state alone when the pull fails', async () => {
@@ -183,15 +180,15 @@ describe('ClaudeControlService', () => {
     };
     const service = createService();
     await awaitListener();
-    emit('acme', { state: 'ready', info: INFO });
+    emit('tab-1', { state: 'ready', info: INFO });
 
-    await service.refreshSessionInfo('acme');
+    await service.refreshSessionInfo('acme', 'tab-1');
 
-    expect(service.sessionInfo('acme')).toEqual(INFO);
+    expect(service.sessionInfoState('tab-1')).toEqual({ state: 'ready', info: INFO });
     expect(logger.debug).toHaveBeenCalledWith('get_chat_session_info failed: chat session is busy');
   });
 
-  it('returns the plan usage of the project', async () => {
+  it('returns the plan usage the tab reports', async () => {
     const calls: Array<Record<string, unknown> | undefined> = [];
     mockTauri.invokeHandler = async (cmd, args) => {
       if (cmd !== 'get_plan_usage') return undefined;
@@ -200,8 +197,8 @@ describe('ClaudeControlService', () => {
     };
     const service = createService();
 
-    expect(await service.planUsage('acme')).toEqual(USAGE);
-    expect(calls).toEqual([{ project: 'acme' }]);
+    expect(await service.planUsage('acme', 'tab-1')).toEqual(USAGE);
+    expect(calls).toEqual([{ project: 'acme', tabId: 'tab-1' }]);
   });
 
   it('degrades plan usage to null on any failure', async () => {
@@ -210,7 +207,7 @@ describe('ClaudeControlService', () => {
     };
     const service = createService();
 
-    expect(await service.planUsage('acme')).toBeNull();
+    expect(await service.planUsage('acme', 'tab-1')).toBeNull();
     expect(logger.debug).toHaveBeenCalledWith('get_plan_usage failed: control request timed out');
   });
 
@@ -244,7 +241,7 @@ describe('ClaudeControlService', () => {
     const service = createService();
     await Promise.resolve();
 
-    expect(service.sessionInfoState('acme')).toEqual({ state: 'unavailable' });
-    expect(await service.planUsage('acme')).toEqual(USAGE);
+    expect(service.sessionInfoState('tab-1')).toEqual({ state: 'unavailable' });
+    expect(await service.planUsage('acme', 'tab-1')).toEqual(USAGE);
   });
 });

@@ -1,3 +1,5 @@
+import type { ConfigurationKind } from './llm-configuration';
+
 /**
  * Frontend mirror of `speedwave_runtime::defaults::AnthropicModelInfo`,
  * returned by the `list_anthropic_models` Tauri command. Backend is the SSOT.
@@ -116,10 +118,10 @@ export interface ActiveProviderSummary {
 }
 
 /**
- * True for either Anthropic-backed `LlmProviderKind` wire value.
- * @param kind - Provider kind from `ActiveProviderSummary.kind`.
+ * True for either Anthropic-backed kind.
+ * @param kind - Kind of an LLM configuration.
  */
-export function isAnthropicKind(kind: LlmProviderKind): boolean {
+export function isAnthropicKind(kind: ConfigurationKind): boolean {
   return kind === 'anthropic_oauth' || kind === 'anthropic_api_key';
 }
 
