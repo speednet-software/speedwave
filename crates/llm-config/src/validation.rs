@@ -4,16 +4,13 @@ use std::collections::HashSet;
 
 const NAME_MAX_CHARS: usize = 64;
 
-/// The rules a list of configurations is checked against.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rules {
-    /// At most one configuration per kind.
-    pub one_entry_per_kind: bool,
+#[derive(Clone, Copy)]
+struct Rules {
+    one_entry_per_kind: bool,
 }
 
 impl Rules {
-    /// The rules in force.
-    pub const CURRENT: Rules = Rules {
+    const CURRENT: Rules = Rules {
         one_entry_per_kind: true,
     };
 }
@@ -29,6 +26,8 @@ pub enum ValidationError {
     DuplicateKind(Kind),
     /// A name is empty, too long, padded or holds a control character.
     InvalidName(String),
+    /// A model starts with `-` or holds a control character, so it could pass as a command-line flag.
+    InvalidModel(String),
     /// The default pair names a configuration that does not exist.
     UnknownDefault(String),
 }
@@ -42,6 +41,7 @@ impl std::fmt::Display for ValidationError {
                 write!(f, "a second configuration of kind {kind:?} is not allowed")
             }
             Self::InvalidName(id) => write!(f, "the name of configuration '{id}' is not valid"),
+            Self::InvalidModel(id) => write!(f, "the model of configuration '{id}' is not valid"),
             Self::UnknownDefault(id) => {
                 write!(f, "the default names the unknown configuration '{id}'")
             }
@@ -56,11 +56,7 @@ pub fn validate(configurations: &[Configuration]) -> Result<(), ValidationError>
     validate_with(configurations, Rules::CURRENT)
 }
 
-/// Checks the configurations against `rules`.
-pub fn validate_with(
-    configurations: &[Configuration],
-    rules: Rules,
-) -> Result<(), ValidationError> {
+fn validate_with(configurations: &[Configuration], rules: Rules) -> Result<(), ValidationError> {
     let mut ids = HashSet::new();
     let mut kinds = HashSet::new();
     configurations
@@ -97,11 +93,17 @@ fn check<'a>(
         Err(ValidationError::DuplicateId(configuration.id.clone()))
     } else if !is_valid_name(&configuration.name) {
         Err(ValidationError::InvalidName(configuration.id.clone()))
+    } else if !is_valid_model(configuration.model.as_deref()) {
+        Err(ValidationError::InvalidModel(configuration.id.clone()))
     } else if !kinds.insert(configuration.kind) && rules.one_entry_per_kind {
         Err(ValidationError::DuplicateKind(configuration.kind))
     } else {
         Ok(())
     }
+}
+
+fn is_valid_model(model: Option<&str>) -> bool {
+    model.is_none_or(|m| !m.starts_with('-') && !m.chars().any(char::is_control))
 }
 
 fn is_valid_name(name: &str) -> bool {
@@ -195,6 +197,29 @@ mod tests {
             validate_with(&list, rules),
             Err(ValidationError::DuplicateId("same".to_string()))
         );
+    }
+
+    #[test]
+    fn a_model_that_could_pass_as_a_flag_or_holds_a_control_character_is_refused() {
+        for model in ["-x", "--dangerous", "a\nb", "a\u{7}b"] {
+            let mut entry = config("one", Kind::OpenRouter);
+            entry.model = Some(model.to_string());
+
+            assert_eq!(
+                validate(&[entry]),
+                Err(ValidationError::InvalidModel("one".to_string())),
+                "{model:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_model_with_a_dash_inside_or_none_passes() {
+        let mut entry = config("one", Kind::OpenRouter);
+        entry.model = Some("vendor/model-1".to_string());
+
+        assert_eq!(validate(&[entry]), Ok(()));
+        assert_eq!(validate(&[config("two", Kind::OpenRouter)]), Ok(()));
     }
 
     #[test]

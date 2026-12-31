@@ -93,18 +93,6 @@
             "null"
           ]
         },
-        "llm": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LlmConfig"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "LLM configuration of an older release: read and lifted into `ProjectSettings::llm`, never written.",
-          "writeOnly": true
-        },
         "settings": {
           "description": "Patch merged into `~/.claude/settings.json`."
         }
@@ -712,14 +700,12 @@
           ]
         },
         "schema_version": {
+          "default": 1,
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         }
       },
-      "required": [
-        "schema_version"
-      ],
       "type": "object"
     },
     "ManagedMachine": {

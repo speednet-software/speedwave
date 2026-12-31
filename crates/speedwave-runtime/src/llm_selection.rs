@@ -3,8 +3,7 @@ use crate::feature_flags::Feature;
 use crate::harness::HarnessPlugin;
 use crate::settings::{self, LlmSettings, ProjectSettings};
 use speedwave_llm_config::{
-    Configuration, DefaultPair, EnabledHarnesses, HarnessChoice, HarnessDescription, Pair, Pairs,
-    ResolveError,
+    Configuration, DefaultPair, EnabledHarnesses, HarnessChoice, Pair, Pairs, ResolveError,
 };
 use std::path::Path;
 
@@ -15,47 +14,6 @@ const NOT_AVAILABLE: &str =
 
 const MODEL_FLAG: &str = "--model";
 
-/// What a session starts from: one harness on one configuration with an optional model.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LaunchSelection {
-    /// Slug of the harness plugin.
-    pub harness: String,
-    /// The model, or none for the account default.
-    pub model: Option<String>,
-    /// Id of the configuration the harness runs on.
-    pub configuration_id: String,
-}
-
-impl LaunchSelection {
-    fn to_default(&self) -> DefaultPair {
-        DefaultPair {
-            harness: self.harness.clone(),
-            model: self.model.clone(),
-            configuration_id: self.configuration_id.clone(),
-        }
-    }
-}
-
-impl From<&DefaultPair> for LaunchSelection {
-    fn from(pair: &DefaultPair) -> Self {
-        Self {
-            harness: pair.harness.clone(),
-            model: pair.model.clone(),
-            configuration_id: pair.configuration_id.clone(),
-        }
-    }
-}
-
-impl From<&Pair> for LaunchSelection {
-    fn from(pair: &Pair) -> Self {
-        Self {
-            harness: pair.harness.clone(),
-            model: pair.model.clone(),
-            configuration_id: pair.configuration_id.clone(),
-        }
-    }
-}
-
 /// Why a pair cannot be listed, resolved or stored.
 #[derive(Debug)]
 pub enum SelectionError {
@@ -63,8 +21,6 @@ pub enum SelectionError {
     Resolve(ResolveError),
     /// The pair is not one the project can start.
     NotAvailable,
-    /// The experimental flag hides the harness.
-    ExperimentalHarnessesOff(String),
     /// The request needs a default pair and the project has none.
     NoDefault,
     /// The project does not run on the configuration.
@@ -81,16 +37,12 @@ impl std::fmt::Display for SelectionError {
         match self {
             Self::Resolve(error) => write!(f, "{error}"),
             Self::NotAvailable => f.write_str(NOT_AVAILABLE),
-            Self::ExperimentalHarnessesOff(harness) => write!(
-                f,
-                "the harness '{harness}' is experimental and hidden until the feature experimental_harnesses is on"
-            ),
             Self::NoDefault => {
                 f.write_str("the project has no default pair that can be started")
             }
             Self::NotApplied { configuration } => write!(
                 f,
-                "the configuration '{configuration}' is not the one the project runs on"
+                "the configuration '{configuration}' is not the one the project runs on; a session starts only on the configuration of the default pair"
             ),
             Self::Settings(message) => f.write_str(message),
         }
@@ -104,40 +56,9 @@ pub fn available_pairs(project: &str) -> Result<Pairs, SelectionError> {
     available_pairs_in(crate::consts::data_dir(), project)
 }
 
-/// Like [`available_pairs`], for an explicit data directory.
-pub(crate) fn available_pairs_in(data_dir: &Path, project: &str) -> Result<Pairs, SelectionError> {
+fn available_pairs_in(data_dir: &Path, project: &str) -> Result<Pairs, SelectionError> {
     let settings = restricted_settings_in(data_dir, project)?;
     Ok(pairs_for(&settings, experimental_enabled_in(data_dir)?))
-}
-
-/// The one launch selection a harness and a model (or `model@configuration`) name.
-pub fn resolve_selection(
-    project: &str,
-    harness: &str,
-    model: &str,
-) -> Result<LaunchSelection, SelectionError> {
-    resolve_selection_in(crate::consts::data_dir(), project, harness, model)
-}
-
-/// Like [`resolve_selection`], for an explicit data directory.
-pub(crate) fn resolve_selection_in(
-    data_dir: &Path,
-    project: &str,
-    harness: &str,
-    model: &str,
-) -> Result<LaunchSelection, SelectionError> {
-    let pairs = available_pairs_in(data_dir, project)?;
-    let experimental = experimental_enabled_in(data_dir)?;
-    pairs
-        .resolve(harness, model)
-        .map(LaunchSelection::from)
-        .map_err(|error| {
-            refusal_of(
-                error,
-                &crate::harness::registered_descriptions(),
-                experimental,
-            )
-        })
 }
 
 /// The default pair of the project, when the project has one that can still be started.
@@ -145,11 +66,7 @@ pub fn default_pair(project: &str) -> Result<Option<DefaultPair>, SelectionError
     default_pair_in(crate::consts::data_dir(), project)
 }
 
-/// Like [`default_pair`], for an explicit data directory.
-pub(crate) fn default_pair_in(
-    data_dir: &Path,
-    project: &str,
-) -> Result<Option<DefaultPair>, SelectionError> {
+fn default_pair_in(data_dir: &Path, project: &str) -> Result<Option<DefaultPair>, SelectionError> {
     let pairs = available_pairs_in(data_dir, project)?;
     let settings = restricted_settings_in(data_dir, project)?;
     let stored = settings.llm.as_ref().and_then(LlmSettings::default_pair);
@@ -161,8 +78,7 @@ pub fn set_default_pair(project: &str, pair: &DefaultPair) -> Result<(), Selecti
     set_default_pair_in(crate::consts::data_dir(), project, pair)
 }
 
-/// Like [`set_default_pair`], for an explicit data directory.
-pub(crate) fn set_default_pair_in(
+fn set_default_pair_in(
     data_dir: &Path,
     project: &str,
     pair: &DefaultPair,
@@ -184,7 +100,7 @@ pub fn harness_choices(project: &str) -> Result<Vec<HarnessChoice>, SelectionErr
     harness_choices_in(crate::consts::data_dir(), project)
 }
 
-pub(crate) fn harness_choices_in(
+fn harness_choices_in(
     data_dir: &Path,
     project: &str,
 ) -> Result<Vec<HarnessChoice>, SelectionError> {
@@ -192,13 +108,13 @@ pub(crate) fn harness_choices_in(
     Ok(choices_for(&settings, experimental_enabled_in(data_dir)?))
 }
 
-/// The launch selection of a pair the project can start.
+/// The pair the project can start that a harness, a model and a configuration name.
 pub fn launch_selection(
     project: &str,
     harness: &str,
     model: Option<&str>,
     configuration_id: &str,
-) -> Result<LaunchSelection, SelectionError> {
+) -> Result<DefaultPair, SelectionError> {
     launch_selection_in(
         crate::consts::data_dir(),
         project,
@@ -208,19 +124,19 @@ pub fn launch_selection(
     )
 }
 
-pub(crate) fn launch_selection_in(
+fn launch_selection_in(
     data_dir: &Path,
     project: &str,
     harness: &str,
     model: Option<&str>,
     configuration_id: &str,
-) -> Result<LaunchSelection, SelectionError> {
-    let selection = LaunchSelection {
+) -> Result<DefaultPair, SelectionError> {
+    let selection = DefaultPair {
         harness: harness.to_string(),
         model: model.map(str::to_string),
         configuration_id: configuration_id.to_string(),
     };
-    if available_pairs_in(data_dir, project)?.contains(&selection.to_default()) {
+    if available_pairs_in(data_dir, project)?.contains(&selection) {
         Ok(selection)
     } else {
         Err(SelectionError::NotAvailable)
@@ -244,7 +160,7 @@ pub fn interactive_launch(
     interactive_launch_in(crate::consts::data_dir(), project, harness, model)
 }
 
-pub(crate) fn interactive_launch_in(
+fn interactive_launch_in(
     data_dir: &Path,
     project: &str,
     harness: Option<&str>,
@@ -252,7 +168,7 @@ pub(crate) fn interactive_launch_in(
 ) -> Result<InteractiveLaunch, SelectionError> {
     let default = default_pair_in(data_dir, project)?;
     let selection = match (harness, model) {
-        (None, None) => default.as_ref().map(LaunchSelection::from),
+        (None, None) => default.clone(),
         _ => Some(requested_selection_in(
             data_dir,
             project,
@@ -261,7 +177,8 @@ pub(crate) fn interactive_launch_in(
             model,
         )?),
     };
-    launch_of(selection, default.as_ref())
+    let configurations = configurations_of(&restricted_settings_in(data_dir, project)?);
+    launch_of(selection, default.as_ref(), &configurations)
 }
 
 /// The listed pair the default names.
@@ -269,10 +186,7 @@ pub fn default_choice(project: &str) -> Result<Option<Pair>, SelectionError> {
     default_choice_in(crate::consts::data_dir(), project)
 }
 
-pub(crate) fn default_choice_in(
-    data_dir: &Path,
-    project: &str,
-) -> Result<Option<Pair>, SelectionError> {
+fn default_choice_in(data_dir: &Path, project: &str) -> Result<Option<Pair>, SelectionError> {
     let pairs = available_pairs_in(data_dir, project)?;
     let default = default_pair_in(data_dir, project)?;
     Ok(default.and_then(|pair| {
@@ -288,19 +202,33 @@ pub fn set_default_selection(
     project: &str,
     harness: &str,
     model: &str,
-) -> Result<LaunchSelection, SelectionError> {
+) -> Result<DefaultPair, SelectionError> {
     set_default_selection_in(crate::consts::data_dir(), project, harness, model)
 }
 
-pub(crate) fn set_default_selection_in(
+fn set_default_selection_in(
     data_dir: &Path,
     project: &str,
     harness: &str,
     model: &str,
-) -> Result<LaunchSelection, SelectionError> {
+) -> Result<DefaultPair, SelectionError> {
     let selection = resolve_selection_in(data_dir, project, harness, model)?;
-    set_default_pair_in(data_dir, project, &selection.to_default())?;
+    set_default_pair_in(data_dir, project, &selection)?;
     Ok(selection)
+}
+
+fn resolve_selection_in(
+    data_dir: &Path,
+    project: &str,
+    harness: &str,
+    model: &str,
+) -> Result<DefaultPair, SelectionError> {
+    let pairs = available_pairs_in(data_dir, project)?;
+    let experimental = experimental_enabled_in(data_dir)?;
+    pairs
+        .resolve(harness, model)
+        .map(Pair::to_default)
+        .map_err(|error| refusal_of(error, experimental))
 }
 
 fn requested_selection_in(
@@ -309,47 +237,30 @@ fn requested_selection_in(
     default: Option<&DefaultPair>,
     harness: Option<&str>,
     model: Option<&str>,
-) -> Result<LaunchSelection, SelectionError> {
+) -> Result<DefaultPair, SelectionError> {
     let pairs = available_pairs_in(data_dir, project)?;
     let experimental = experimental_enabled_in(data_dir)?;
     let harness = harness
         .or(default.map(|pair| pair.harness.as_str()))
         .ok_or(SelectionError::NoDefault)?;
     let found = match (model, default) {
-        (Some(model), _) => pairs.resolve(harness, model).map(LaunchSelection::from),
-        (None, Some(default)) if default.harness == harness => Ok(LaunchSelection::from(default)),
-        (None, _) => pairs.first_of(harness).map(LaunchSelection::from),
+        (Some(model), _) => pairs.resolve(harness, model).map(Pair::to_default),
+        (None, Some(default)) if default.harness == harness => Ok(default.clone()),
+        (None, _) => pairs.first_of(harness).map(Pair::to_default),
     };
-    found.map_err(|error| {
-        refusal_of(
-            error,
-            &crate::harness::registered_descriptions(),
-            experimental,
-        )
-    })
+    found.map_err(|error| refusal_of(error, experimental))
 }
 
-fn refusal_of(
-    error: ResolveError,
-    descriptions: &[HarnessDescription],
-    experimental: bool,
-) -> SelectionError {
-    match error {
-        ResolveError::HarnessUnavailable(harness)
-            if !experimental
-                && descriptions
-                    .iter()
-                    .any(|d| d.slug == harness && d.experimental) =>
-        {
-            SelectionError::ExperimentalHarnessesOff(harness)
-        }
-        other => SelectionError::Resolve(other),
-    }
+fn refusal_of(error: ResolveError, experimental: bool) -> SelectionError {
+    SelectionError::Resolve(
+        error.naming_the_flag(&crate::harness::registered_descriptions(), experimental),
+    )
 }
 
 fn launch_of(
-    selection: Option<LaunchSelection>,
+    selection: Option<DefaultPair>,
     default: Option<&DefaultPair>,
+    configurations: &[Configuration],
 ) -> Result<InteractiveLaunch, SelectionError> {
     match selection {
         None => Ok(InteractiveLaunch {
@@ -364,21 +275,23 @@ fn launch_of(
                 })?;
             let plugin = crate::harness::registered_plugin(&selection.harness)
                 .ok_or(SelectionError::NotAvailable)?;
+            let kind = configurations
+                .iter()
+                .find(|c| c.id == selection.configuration_id)
+                .map(|c| c.kind)
+                .ok_or(SelectionError::NotAvailable)?;
             Ok(InteractiveLaunch {
                 plugin,
-                flags: model_flags(&selection, applied),
+                flags: model_flags(selection.model_to_pass(kind, applied)),
             })
         }
     }
 }
 
-fn model_flags(selection: &LaunchSelection, applied: &DefaultPair) -> Vec<String> {
-    match &selection.model {
-        Some(model) if selection.model != applied.model => {
-            vec![MODEL_FLAG.to_string(), model.clone()]
-        }
-        _ => Vec::new(),
-    }
+fn model_flags(model: Option<&str>) -> Vec<String> {
+    model
+        .map(|model| vec![MODEL_FLAG.to_string(), model.to_string()])
+        .unwrap_or_default()
 }
 
 fn restricted_settings_in(
@@ -763,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_model_asked_for_again_adds_no_flag() {
+    fn the_model_of_an_anthropic_default_pair_reaches_the_session_as_the_model_flag() {
         let dir = tempfile::tempdir().unwrap();
         migrated_project(dir.path());
         let first = first_anthropic_model();
@@ -773,11 +686,24 @@ mod tests {
             configuration_id: "anthropic".into(),
         };
         set_default_pair_in(dir.path(), "acme", &pair).unwrap();
+        let expected = ["--model".to_string(), first.to_string()];
 
-        assert!(started(dir.path(), None, Some(first)).flags.is_empty());
-        assert!(started(dir.path(), Some("claude-code"), None)
-            .flags
-            .is_empty());
+        assert_eq!(started(dir.path(), None, None).flags, expected);
+        assert_eq!(started(dir.path(), None, Some(first)).flags, expected);
+        assert_eq!(
+            started(dir.path(), Some("claude-code"), None).flags,
+            expected
+        );
+    }
+
+    #[test]
+    fn a_routed_default_pair_adds_no_flag_for_the_model_the_stack_already_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        set_default_selection_in(dir.path(), "acme", "claude-code", "vendor/x").unwrap();
+
+        assert!(started(dir.path(), None, None).flags.is_empty());
+        assert!(started(dir.path(), None, Some("vendor/x")).flags.is_empty());
     }
 
     #[test]
@@ -793,6 +719,9 @@ mod tests {
             matches!(&error, SelectionError::NotApplied { configuration } if configuration == "openrouter"),
             "{error:?}"
         );
+        assert!(error
+            .to_string()
+            .contains("only on the configuration of the default pair"));
     }
 
     #[test]
@@ -841,35 +770,6 @@ mod tests {
             harness,
             Err(SelectionError::Resolve(ResolveError::HarnessUnavailable(_)))
         ));
-    }
-
-    #[test]
-    fn a_harness_the_flag_hides_is_refused_with_the_flag_to_turn_on() {
-        let descriptions = vec![HarnessDescription {
-            slug: "codex".into(),
-            name: "Codex".into(),
-            accepted_access: Vec::new(),
-            accepted_wire_formats: Vec::new(),
-            preinstalled_trusted: true,
-            experimental: true,
-        }];
-        let unavailable = || ResolveError::HarnessUnavailable("codex".into());
-
-        let hidden = refusal_of(unavailable(), &descriptions, false);
-        let shown = refusal_of(unavailable(), &descriptions, true);
-        let unknown = refusal_of(
-            ResolveError::HarnessUnavailable("nope".into()),
-            &descriptions,
-            false,
-        );
-
-        assert!(matches!(&hidden, SelectionError::ExperimentalHarnessesOff(h) if h == "codex"));
-        assert!(
-            hidden.to_string().contains("experimental_harnesses"),
-            "{hidden}"
-        );
-        assert!(matches!(shown, SelectionError::Resolve(_)));
-        assert!(matches!(unknown, SelectionError::Resolve(_)));
     }
 
     #[test]

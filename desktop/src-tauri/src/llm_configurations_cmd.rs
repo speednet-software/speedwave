@@ -6,9 +6,8 @@ use speedwave_runtime::api::llm_configurations::{
     self, ConfigurationEdit, ConfigurationError, ConfigurationList, ConfigurationView,
     CredentialChange, Kind, KindOption, NewConfiguration,
 };
-use speedwave_runtime::api::llm_selection::{self, DefaultPair, HarnessChoice, LaunchSelection};
+use speedwave_runtime::api::llm_selection::{self, DefaultPair, HarnessChoice};
 
-const MSG_NO_TERMINAL_LOGIN: &str = "this subscription has no terminal sign-in in this build";
 const MSG_TEST_UNSUPPORTED: &str =
     "a connection test exists only for a server you run and for OpenRouter";
 
@@ -35,7 +34,7 @@ pub(crate) struct ChatSelection {
 }
 
 impl ChatSelection {
-    pub(crate) fn resolve(&self, project: &str) -> Result<LaunchSelection, String> {
+    pub(crate) fn resolve(&self, project: &str) -> Result<DefaultPair, String> {
         llm_selection::launch_selection(
             project,
             &self.harness,
@@ -134,39 +133,8 @@ pub(crate) async fn test_llm_configuration(
         move || llm_configurations::configuration(&project, &id).map_err(text)
     })
     .await?;
-    let provider = match view.kind {
-        Kind::LocalServer => "local",
-        Kind::OpenRouter => "openrouter",
-        _ => return Err(MSG_TEST_UNSUPPORTED.to_string()),
-    };
-    let base_url = match view.kind {
-        Kind::LocalServer => {
-            let url = view
-                .base_url
-                .ok_or_else(|| "the server has no address".to_string())?;
-            crate::llm_cmd::validate_llm_base_url(&url)?;
-            url
-        }
-        _ => String::new(),
-    };
+    let (provider, base_url) = probe_target(view.kind, view.base_url.as_deref())?;
     discover_llm_models_with_fallback(provider, &base_url, None, None, Some(&project)).await
-}
-
-#[tauri::command]
-pub(crate) async fn get_llm_sign_in_command(project: String, id: String) -> Result<String, String> {
-    check_project(&project)?;
-    blocking(move || {
-        let view = llm_configurations::configuration(&project, &id).map_err(text)?;
-        if view.kind != Kind::AnthropicSubscription || !view.can_sign_in {
-            return Err(MSG_NO_TERMINAL_LOGIN.to_string());
-        }
-        let (home, data_dir) = crate::auth_commands::resolve_login_dirs(&project)?;
-        crate::auth_commands::ensure_cli_installed()?;
-        Ok(crate::auth_commands::build_auth_command(
-            &project, &home, &data_dir,
-        ))
-    })
-    .await
 }
 
 #[tauri::command]
@@ -230,19 +198,24 @@ pub(crate) async fn get_chat_pair(
     .await
 }
 
+fn probe_target(kind: Kind, base_url: Option<&str>) -> Result<(&'static str, String), String> {
+    match kind {
+        Kind::LocalServer => {
+            let url = base_url.ok_or_else(|| "the server has no address".to_string())?;
+            crate::llm_cmd::validate_llm_base_url(url)?;
+            Ok(("local", url.to_string()))
+        }
+        Kind::OpenRouter => Ok(("openrouter", String::new())),
+        _ => Err(MSG_TEST_UNSUPPORTED.to_string()),
+    }
+}
+
 fn pair_for_tab(
-    pinned: Option<LaunchSelection>,
+    pinned: Option<DefaultPair>,
     default: Option<DefaultPair>,
 ) -> Option<(DefaultPair, bool)> {
     match pinned {
-        Some(selection) => Some((
-            DefaultPair {
-                harness: selection.harness,
-                model: selection.model,
-                configuration_id: selection.configuration_id,
-            },
-            true,
-        )),
+        Some(selection) => Some((selection, true)),
         None => default.map(|pair| (pair, false)),
     }
 }
@@ -325,8 +298,8 @@ async fn blocking<T: Send + 'static>(
 mod tests {
     use super::*;
 
-    fn selection() -> LaunchSelection {
-        LaunchSelection {
+    fn selection() -> DefaultPair {
+        DefaultPair {
             harness: "claude-code".into(),
             model: Some("opus".into()),
             configuration_id: "anthropic".into(),
@@ -361,6 +334,27 @@ mod tests {
     #[test]
     fn a_project_without_a_pair_shows_none() {
         assert!(pair_for_tab(None, None).is_none());
+    }
+
+    #[test]
+    fn a_connection_test_exists_for_a_local_server_with_an_address_and_for_openrouter() {
+        assert_eq!(
+            probe_target(Kind::LocalServer, Some("http://localhost:1234")),
+            Ok(("local", "http://localhost:1234".to_string()))
+        );
+        assert_eq!(
+            probe_target(Kind::OpenRouter, None),
+            Ok(("openrouter", String::new()))
+        );
+    }
+
+    #[test]
+    fn a_connection_test_is_refused_without_an_address_and_for_other_kinds() {
+        assert!(probe_target(Kind::LocalServer, None).is_err());
+        assert_eq!(
+            probe_target(Kind::ChatgptSubscription, None),
+            Err(MSG_TEST_UNSUPPORTED.to_string())
+        );
     }
 
     #[test]

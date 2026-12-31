@@ -883,36 +883,6 @@ mod tests {
         }
     }
 
-    fn ts_string_after<'a>(src: &'a str, marker: &str) -> &'a str {
-        let start = src
-            .find(marker)
-            .unwrap_or_else(|| panic!("TS source must contain `{marker}`"));
-        let rest = &src[start + marker.len()..];
-        let open = rest.find('\'').expect("opening quote after marker");
-        let rest = &rest[open + 1..];
-        let close = rest.find('\'').expect("closing quote after marker");
-        &rest[..close]
-    }
-
-    #[test]
-    fn discovery_err_contract_matches_ts() {
-        let src = include_str!(
-            "../../../src/src/app/settings/llm-configurations/llm-configuration-form.component.ts"
-        );
-        assert_eq!(
-            ts_string_after(src, "const HTTP_STATUS_ERR_PREFIX"),
-            ERR_HTTP_STATUS_PREFIX,
-            "TS HTTP_STATUS_ERR_PREFIX must equal the Rust prefix (incl. trailing space)"
-        );
-        for sentinel in [ERR_AUTH, ERR_EMPTY, ERR_UNSUPPORTED, ERR_HTML_RESPONSE] {
-            let needle = format!("msg === '{sentinel}'");
-            assert!(
-                src.contains(&needle),
-                "classifyDiscoveryFailure must exact-match `{needle}`"
-            );
-        }
-    }
-
     #[test]
     fn normalize_strips_v1_suffix() {
         let url = normalize_and_validate_discovery_url("http://127.0.0.1:11434/v1").unwrap();

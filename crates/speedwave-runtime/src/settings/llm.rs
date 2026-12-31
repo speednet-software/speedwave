@@ -4,8 +4,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use speedwave_llm_config::{
-    migrate_providers, validate, validate_default, Configuration, DefaultPair, Kind, LegacyActive,
-    LegacyProvider,
+    migrate_providers, validate, validate_default, Configuration, DefaultPair, EnabledHarnesses,
+    HarnessDescription, Kind, LegacyActive, LegacyProvider,
 };
 use speedwave_secret_store::{secret_exists_in, SecretName};
 
@@ -20,8 +20,9 @@ const CLAUDE_CODE_HARNESS: &str = "claude-code";
 const LLM_SETTINGS_VERSION: u32 = 1;
 
 /// The LLM configurations of a project and the default pair new chats start with.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
+#[derive(Serialize, Clone, Debug, PartialEq, JsonSchema)]
 pub struct LlmSettings {
+    #[serde(default = "current_version")]
     schema_version: u32,
     #[serde(default)]
     configurations: Vec<Configuration>,
@@ -31,8 +32,53 @@ pub struct LlmSettings {
     proxy_enabled: Option<bool>,
 }
 
+#[derive(Deserialize)]
+struct StoredLlmSettings {
+    #[serde(default = "current_version")]
+    schema_version: u32,
+    #[serde(default)]
+    configurations: Vec<Configuration>,
+    #[serde(default)]
+    default: Option<DefaultPair>,
+    #[serde(default)]
+    proxy_enabled: Option<bool>,
+}
+
+fn current_version() -> u32 {
+    LLM_SETTINGS_VERSION
+}
+
+impl<'de> Deserialize<'de> for LlmSettings {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        StoredLlmSettings::deserialize(deserializer).map(Self::from)
+    }
+}
+
+impl From<StoredLlmSettings> for LlmSettings {
+    fn from(stored: StoredLlmSettings) -> Self {
+        let (kept, dropped): (Vec<Configuration>, Vec<Configuration>) = stored
+            .configurations
+            .into_iter()
+            .partition(|c| crate::plugin::is_valid_slug(&c.id));
+        if !dropped.is_empty() {
+            log::warn!(
+                "ignoring {} LLM configuration(s) whose id is not a valid slug",
+                dropped.len()
+            );
+        }
+        let default = stored
+            .default
+            .filter(|pair| !dropped.iter().any(|c| c.id == pair.configuration_id));
+        Self {
+            schema_version: stored.schema_version,
+            configurations: kept,
+            default,
+            proxy_enabled: stored.proxy_enabled,
+        }
+    }
+}
+
 impl LlmSettings {
-    /// The settings a provider list becomes. `config` is migrated first (`migrate_llm`).
     pub(crate) fn from_config(config: &LlmConfig) -> Self {
         let providers: Vec<LegacyProvider> =
             config.providers.iter().map(legacy_provider_of).collect();
@@ -49,8 +95,7 @@ impl LlmSettings {
         }
     }
 
-    /// The single-provider view the compose and proxy renderers read.
-    pub(crate) fn to_config(&self) -> LlmConfig {
+    pub(super) fn to_config(&self) -> LlmConfig {
         let providers: Vec<LlmProviderEntry> =
             self.configurations.iter().filter_map(entry_of).collect();
         let active = self
@@ -73,8 +118,7 @@ impl LlmSettings {
         config
     }
 
-    /// Writes the single-provider view back. Configurations the view cannot hold stay as they are.
-    pub(crate) fn replace_view(&mut self, view: &LlmConfig) {
+    pub(super) fn replace_view(&mut self, view: &LlmConfig) {
         let kept: Vec<Configuration> = self
             .configurations
             .iter()
@@ -108,31 +152,33 @@ impl LlmSettings {
         }
     }
 
-    /// The configurations of the kinds the single-provider view cannot hold, with their key flags read from the store.
     pub(crate) fn responses_configurations_in(
         &self,
         data_dir: &Path,
         project: &str,
+        experimental: bool,
     ) -> Vec<Configuration> {
-        self.configurations
-            .iter()
-            .filter(|c| provider_kind_of(c.kind).is_none())
-            .cloned()
-            .map(|mut configuration| {
-                if let Ok(name) = SecretName::llm_provider_key(project, &configuration.id) {
-                    configuration.has_api_key = secret_exists_in(data_dir, &name);
-                }
-                configuration
-            })
-            .collect()
+        let descriptions = crate::harness::registered_descriptions();
+        responses_for_session(
+            &self.configurations,
+            self.default.as_ref(),
+            &descriptions,
+            experimental,
+        )
+        .into_iter()
+        .map(|mut configuration| {
+            if let Ok(name) = SecretName::llm_provider_key(project, &configuration.id) {
+                configuration.has_api_key = secret_exists_in(data_dir, &name);
+            }
+            configuration
+        })
+        .collect()
     }
 
-    /// The stored configurations.
     pub(crate) fn configurations(&self) -> &[Configuration] {
         &self.configurations
     }
 
-    /// Appends a configuration. The section stays as it was when the result would break the rules of [`LlmSettings::check`].
     pub(crate) fn add(&mut self, configuration: Configuration) -> Result<(), String> {
         let mut candidate = self.clone();
         candidate.configurations.push(configuration);
@@ -141,7 +187,6 @@ impl LlmSettings {
         Ok(())
     }
 
-    /// Swaps the configuration with the same id for `configuration`, keeping its place.
     pub(crate) fn replace(&mut self, configuration: Configuration) -> Result<(), String> {
         let mut candidate = self.clone();
         let slot = candidate
@@ -155,7 +200,6 @@ impl LlmSettings {
         Ok(())
     }
 
-    /// Takes a configuration out. A default pair that names it goes with it.
     pub(crate) fn remove(&mut self, id: &str) -> Option<Configuration> {
         let position = self.configurations.iter().position(|c| c.id == id)?;
         let removed = self.configurations.remove(position);
@@ -169,18 +213,15 @@ impl LlmSettings {
         Some(removed)
     }
 
-    /// The stored default pair.
     pub(crate) fn default_pair(&self) -> Option<&DefaultPair> {
         self.default.as_ref()
     }
 
-    /// Replaces the default pair.
     pub(crate) fn set_default_pair(&mut self, pair: DefaultPair) {
         self.default = Some(pair);
     }
 
-    /// Drops every configuration an organization gateway policy hides.
-    pub(crate) fn restrict_to_anthropic(&mut self) {
+    pub(super) fn restrict_to_anthropic(&mut self) {
         self.configurations.retain(|c| c.kind.is_anthropic());
         let default_survives = self.default.as_ref().is_some_and(|pair| {
             self.configurations
@@ -193,8 +234,7 @@ impl LlmSettings {
         self.proxy_enabled = None;
     }
 
-    /// Checks the rules a stored section must keep: ids, names, one entry per kind, the default.
-    pub(crate) fn check(&self) -> Result<(), String> {
+    pub(super) fn check(&self) -> Result<(), String> {
         if let Some(bad) = self
             .configurations
             .iter()
@@ -243,6 +283,23 @@ pub(super) fn lift_legacy_settings(settings: &mut ProjectSettings, data_dir: &Pa
         migrate_llm(&mut config, AnthropicEvidence::detect_in(data_dir, project));
         settings.llm = Some(LlmSettings::from_config(&config));
     }
+}
+
+fn responses_for_session(
+    configurations: &[Configuration],
+    default: Option<&DefaultPair>,
+    descriptions: &[HarnessDescription],
+    experimental: bool,
+) -> Vec<Configuration> {
+    let enabled = EnabledHarnesses::of(descriptions, experimental);
+    let session =
+        default.and_then(|pair| enabled.harnesses().iter().find(|h| h.slug == pair.harness));
+    configurations
+        .iter()
+        .filter(|c| provider_kind_of(c.kind).is_none())
+        .filter(|c| session.is_some_and(|harness| harness.accepts(c.kind)))
+        .cloned()
+        .collect()
 }
 
 fn legacy_provider_of(entry: &LlmProviderEntry) -> LegacyProvider {
@@ -471,6 +528,89 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_configuration_with_an_id_that_is_not_a_slug_is_dropped_when_read() {
+        let read: LlmSettings = serde_json::from_value(json!({
+            "schema_version": 1,
+            "configurations": [
+                {"id": "Bad Id", "kind": "open_router", "name": "x"},
+                {"id": "../escape", "kind": "local", "name": "y"},
+                {"id": "openrouter", "kind": "open_router", "name": "OpenRouter"}
+            ],
+            "default": {"harness": "claude-code", "configuration_id": "Bad Id"}
+        }))
+        .unwrap();
+
+        let ids: Vec<&str> = read
+            .configurations()
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(ids, ["openrouter"]);
+        assert!(read.default_pair().is_none());
+        assert!(read.check().is_ok());
+    }
+
+    #[test]
+    fn a_section_without_a_version_is_read_with_the_current_one() {
+        let read: LlmSettings = serde_json::from_value(json!({"proxy_enabled": true})).unwrap();
+
+        assert_eq!(read.schema_version, LLM_SETTINGS_VERSION);
+    }
+
+    fn description(
+        slug: &str,
+        wire: speedwave_llm_config::WireFormat,
+        experimental: bool,
+    ) -> HarnessDescription {
+        HarnessDescription {
+            slug: slug.into(),
+            name: slug.into(),
+            accepted_access: vec![
+                speedwave_llm_config::AccessClass::ProducerSubscription,
+                speedwave_llm_config::AccessClass::ApiKey,
+            ],
+            accepted_wire_formats: vec![wire],
+            preinstalled_trusted: true,
+            experimental,
+        }
+    }
+
+    fn pair_of(harness: &str) -> DefaultPair {
+        DefaultPair {
+            harness: harness.into(),
+            model: None,
+            configuration_id: "openai".into(),
+        }
+    }
+
+    fn ids_of(configurations: &[Configuration]) -> Vec<&str> {
+        configurations.iter().map(|c| c.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_responses_route_exists_only_for_the_enabled_harness_of_the_default_pair() {
+        use speedwave_llm_config::WireFormat;
+        let all = vec![
+            description("claude-code", WireFormat::AnthropicMessages, false),
+            description("codex", WireFormat::OpenAiResponses, true),
+        ];
+        let openai = [Configuration::new("openai", Kind::OpenAiApiKey)];
+
+        let session_is_codex_flag_on =
+            responses_for_session(&openai, Some(&pair_of("codex")), &all, true);
+        let session_is_codex_flag_off =
+            responses_for_session(&openai, Some(&pair_of("codex")), &all, false);
+        let session_is_claude_code =
+            responses_for_session(&openai, Some(&pair_of("claude-code")), &all, true);
+        let no_default = responses_for_session(&openai, None, &all, true);
+
+        assert_eq!(ids_of(&session_is_codex_flag_on), ["openai"]);
+        assert!(session_is_codex_flag_off.is_empty());
+        assert!(session_is_claude_code.is_empty());
+        assert!(no_default.is_empty());
+    }
+
+    #[test]
     fn a_valid_section_passes_the_check() {
         let settings = LlmSettings::from_config(&config(
             vec![
@@ -541,6 +681,69 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"configurations\""), "{text}");
         assert!(!text.contains("\"schema_version\": 3"), "{text}");
+    }
+
+    fn read_project_file(text: &str) -> crate::settings::ProjectSettings {
+        let dir = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        crate::settings::register_project_in(dir.path(), "acme", project.path().to_str().unwrap())
+            .unwrap();
+        let path = dir.path().join("projects/acme/settings.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        crate::settings::load_in(dir.path(), "acme")
+            .unwrap()
+            .settings
+    }
+
+    #[test]
+    fn a_project_file_holds_a_configuration_of_each_kind() {
+        let kinds = [
+            ("anthropic_oauth", Kind::AnthropicSubscription),
+            ("anthropic_api_key", Kind::AnthropicApiKey),
+            ("local", Kind::LocalServer),
+            ("open_router", Kind::OpenRouter),
+            ("chatgpt_oauth", Kind::ChatgptSubscription),
+            ("open_ai_api_key", Kind::OpenAiApiKey),
+        ];
+        for (name, kind) in kinds {
+            let text = format!(
+                r#"{{"llm":{{"schema_version":1,"configurations":[{{"id":"one","kind":"{name}","name":"One"}}]}}}}"#
+            );
+
+            let loaded = read_project_file(&text);
+
+            let found = loaded.llm.as_ref().map(|llm| llm.configurations().to_vec());
+            assert_eq!(
+                found.map(|list| list.iter().map(|c| c.kind).collect::<Vec<_>>()),
+                Some(vec![kind]),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_file_with_the_old_field_holds_each_legacy_kind() {
+        let kinds = [
+            ("anthropic_oauth", Kind::AnthropicSubscription),
+            ("anthropic_api_key", Kind::AnthropicApiKey),
+            ("local", Kind::LocalServer),
+            ("open_router", Kind::OpenRouter),
+        ];
+        for (name, kind) in kinds {
+            let text = format!(
+                r#"{{"claude":{{"llm":{{"schema_version":3,"providers":[{{"id":"one","kind":"{name}"}}],"active":{{"provider_id":"one"}}}}}}}}"#
+            );
+
+            let loaded = read_project_file(&text);
+
+            let found = loaded.llm.as_ref().map(|llm| llm.configurations().to_vec());
+            assert_eq!(
+                found.map(|list| list.iter().map(|c| c.kind).collect::<Vec<_>>()),
+                Some(vec![kind]),
+                "{name}"
+            );
+        }
     }
 
     #[test]

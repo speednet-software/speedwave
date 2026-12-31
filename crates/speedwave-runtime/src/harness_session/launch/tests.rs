@@ -6,7 +6,7 @@
 use super::super::session::{InstanceSlot, Resume, SessionRequest};
 use super::*;
 use crate::config::LlmProviderKind;
-use crate::llm_selection::LaunchSelection;
+use speedwave_llm_config::DefaultPair;
 
 fn provider(kind: LlmProviderKind) -> Provider {
     Provider {
@@ -164,8 +164,8 @@ fn a_message_id_to_resume_from_is_a_short_word_of_letters_digits_dash_and_unders
     assert!(validate_message_id(&"a".repeat(129)).is_err());
 }
 
-fn selection(harness: &str, model: Option<&str>, configuration: &str) -> LaunchSelection {
-    LaunchSelection {
+fn selection(harness: &str, model: Option<&str>, configuration: &str) -> DefaultPair {
+    DefaultPair {
         harness: harness.to_string(),
         model: model.map(str::to_string),
         configuration_id: configuration.to_string(),

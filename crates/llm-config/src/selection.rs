@@ -26,8 +26,7 @@ impl Pair {
         }
     }
 
-    /// The text that names the pair's model in the configuration: `model@configuration`.
-    pub fn selector(&self) -> String {
+    pub(crate) fn selector(&self) -> String {
         format!(
             "{}@{}",
             self.model.as_deref().unwrap_or_default(),
@@ -74,8 +73,10 @@ pub struct HarnessChoice {
 /// Why a request names no single pair.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolveError {
-    /// The harness is unknown or hidden behind the experimental flag.
+    /// The harness is unknown.
     HarnessUnavailable(String),
+    /// The harness exists and the experimental flag hides it.
+    HarnessBehindFlag(String),
     /// None of the project's configurations works with the harness.
     NoCompatibleConfiguration(String),
     /// The configuration is not one the harness works with.
@@ -107,6 +108,10 @@ impl std::fmt::Display for ResolveError {
             Self::HarnessUnavailable(harness) => {
                 write!(f, "the harness '{harness}' is not available")
             }
+            Self::HarnessBehindFlag(harness) => write!(
+                f,
+                "the harness '{harness}' is experimental and hidden until the feature experimental_harnesses is on"
+            ),
             Self::NoCompatibleConfiguration(harness) => write!(
                 f,
                 "none of the configurations of this project works with the harness '{harness}'"
@@ -136,6 +141,29 @@ impl std::fmt::Display for ResolveError {
 
 impl std::error::Error for ResolveError {}
 
+impl ResolveError {
+    /// The error with the experimental flag named as the reason when it hides the harness.
+    pub fn naming_the_flag(self, all: &[HarnessDescription], experimental: bool) -> Self {
+        match self {
+            Self::HarnessUnavailable(harness)
+                if !experimental && all.iter().any(|d| d.slug == harness && d.experimental) =>
+            {
+                Self::HarnessBehindFlag(harness)
+            }
+            other => other,
+        }
+    }
+}
+
+impl DefaultPair {
+    /// The model a session of this pair names explicitly on `kind`, given the pair `applied` to the project.
+    pub fn model_to_pass(&self, kind: Kind, applied: &DefaultPair) -> Option<&str> {
+        self.model
+            .as_deref()
+            .filter(|model| kind.is_anthropic() || applied.model.as_deref() != Some(model))
+    }
+}
+
 /// Every pair a project can start, for the enabled harnesses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pairs {
@@ -144,8 +172,7 @@ pub struct Pairs {
 }
 
 impl Pairs {
-    /// The pairs of `configurations` and the enabled harnesses. `models` lists the models a
-    /// harness offers on a configuration; an empty list gives one pair on the account default.
+    /// The pairs of the enabled harnesses on `configurations`.
     pub fn of(
         enabled: &EnabledHarnesses<'_>,
         configurations: &[Configuration],
@@ -179,8 +206,7 @@ impl Pairs {
         &self.pairs
     }
 
-    /// Whether the project can start `pair`. A pair without a model matches any model of its
-    /// harness and configuration.
+    /// Whether the project can start `pair`.
     pub fn contains(&self, pair: &DefaultPair) -> bool {
         self.matching(pair).is_some()
     }
@@ -223,28 +249,24 @@ impl Pairs {
     }
 
     /// The one pair a request names: the harness and `model`, or `model@configuration`.
-    pub fn resolve(&self, harness: &str, model: &str) -> Result<&Pair, ResolveError> {
-        let (model, configuration) = split_selector(model);
+    pub fn resolve(&self, harness: &str, text: &str) -> Result<&Pair, ResolveError> {
         let of_harness = self.of_harness(harness)?;
-        let in_configuration: Vec<&Pair> = match configuration {
-            Some(id) => of_harness
-                .iter()
-                .copied()
-                .filter(|pair| pair.configuration_id == id)
-                .collect(),
-            None => of_harness.clone(),
-        };
-        let matching: Vec<&Pair> = in_configuration
+        let (stem, suffix) = split_selector(text);
+        let configuration =
+            suffix.filter(|id| of_harness.iter().any(|pair| pair.configuration_id == *id));
+        let model = if configuration.is_some() { stem } else { text };
+        let matching: Vec<&Pair> = of_harness
             .iter()
             .copied()
+            .filter(|pair| configuration.is_none_or(|id| pair.configuration_id == id))
             .filter(|pair| pair.model.as_deref() == Some(model))
             .collect();
-        match (matching.as_slice(), configuration) {
+        match (matching.as_slice(), suffix) {
             ([pair], _) => Ok(pair),
-            ([], Some(configuration)) if in_configuration.is_empty() => {
+            ([], Some(unmatched)) if configuration.is_none() => {
                 Err(ResolveError::UnknownConfiguration {
                     harness: harness.to_string(),
-                    configuration: configuration.to_string(),
+                    configuration: unmatched.to_string(),
                 })
             }
             ([], _) => Err(ResolveError::UnknownModel {
@@ -626,6 +648,110 @@ mod tests {
                 model: Some("opus".to_string()),
                 configuration_id: "anthropic".to_string()
             }
+        );
+    }
+
+    fn with_model(id: &str, kind: Kind, model: &str) -> Configuration {
+        let mut configuration = Configuration::new(id, kind);
+        configuration.model = Some(model.to_string());
+        configuration
+    }
+
+    #[test]
+    fn a_model_id_with_an_at_sign_and_no_configuration_suffix_is_the_whole_model() {
+        let all = harnesses();
+        let routed = [with_model("openrouter", Kind::OpenRouter, "vendor/x@beta")];
+        let found = Pairs::of(&EnabledHarnesses::of(&all, false), &routed, offered);
+
+        let pair = found
+            .resolve("claude-code", "vendor/x@beta")
+            .expect("one pair");
+        let named = found
+            .resolve("claude-code", "vendor/x@beta@openrouter")
+            .expect("one pair");
+
+        assert_eq!(pair.selector(), "vendor/x@beta@openrouter");
+        assert_eq!(named.selector(), "vendor/x@beta@openrouter");
+    }
+
+    #[test]
+    fn a_suffix_that_names_no_configuration_and_a_model_that_is_not_listed_names_the_suffix() {
+        let found = pairs(false);
+
+        assert_eq!(
+            found
+                .resolve("claude-code", "opus@typo")
+                .map(Pair::selector),
+            Err(ResolveError::UnknownConfiguration {
+                harness: "claude-code".to_string(),
+                configuration: "typo".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn the_flag_is_named_only_when_it_is_what_hides_a_known_harness() {
+        let all = harnesses();
+        let unavailable = |slug: &str| ResolveError::HarnessUnavailable(slug.to_string());
+
+        assert_eq!(
+            unavailable("codex").naming_the_flag(&all, false),
+            ResolveError::HarnessBehindFlag("codex".to_string())
+        );
+        assert_eq!(
+            unavailable("codex").naming_the_flag(&all, true),
+            unavailable("codex")
+        );
+        assert_eq!(
+            unavailable("nope").naming_the_flag(&all, false),
+            unavailable("nope")
+        );
+        assert!(ResolveError::HarnessBehindFlag("codex".to_string())
+            .to_string()
+            .contains("experimental_harnesses"));
+    }
+
+    fn pair_of(model: Option<&str>) -> DefaultPair {
+        DefaultPair {
+            harness: "claude-code".to_string(),
+            model: model.map(str::to_string),
+            configuration_id: "any".to_string(),
+        }
+    }
+
+    #[test]
+    fn an_anthropic_pair_always_passes_its_model_because_the_stack_carries_none() {
+        let applied = pair_of(Some("opus"));
+
+        assert_eq!(
+            pair_of(Some("opus")).model_to_pass(Kind::AnthropicSubscription, &applied),
+            Some("opus")
+        );
+        assert_eq!(
+            pair_of(Some("sonnet")).model_to_pass(Kind::AnthropicApiKey, &applied),
+            Some("sonnet")
+        );
+    }
+
+    #[test]
+    fn a_routed_pair_passes_its_model_only_when_the_stack_runs_another() {
+        let applied = pair_of(Some("vendor/x"));
+
+        assert_eq!(
+            pair_of(Some("vendor/x")).model_to_pass(Kind::OpenRouter, &applied),
+            None
+        );
+        assert_eq!(
+            pair_of(Some("vendor/y")).model_to_pass(Kind::OpenRouter, &applied),
+            Some("vendor/y")
+        );
+    }
+
+    #[test]
+    fn a_pair_without_a_model_passes_none() {
+        assert_eq!(
+            pair_of(None).model_to_pass(Kind::AnthropicSubscription, &pair_of(None)),
+            None
         );
     }
 

@@ -3,9 +3,9 @@ use super::OpenError;
 use crate::config::{self, LlmProviderKind};
 use crate::defaults::{DEFAULT_FLAGS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS};
 use crate::harness::claude_code;
-use crate::llm_selection::LaunchSelection;
 use speedwave_claude_code_adapter::CONTAINER_PROJECT_DIR;
 use speedwave_harness_protocol::{CoreMessage, ResumeSnapshot};
+use speedwave_llm_config::DefaultPair;
 
 const MAX_MESSAGE_ID_LEN: usize = 128;
 
@@ -142,7 +142,7 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
     })
 }
 
-fn check_selection(selection: &LaunchSelection, provider: &Provider) -> Result<(), String> {
+fn check_selection(selection: &DefaultPair, provider: &Provider) -> Result<(), String> {
     if selection.harness != CLAUDE_CODE_SLUG {
         return Err(format!(
             "the harness '{}' cannot start sessions yet",

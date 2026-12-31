@@ -92,12 +92,22 @@ pub fn claude_code_version() -> &'static str {
     &claude_code().manifest.version_pin
 }
 
-/// The neutral description of every registered harness plugin.
-pub fn registered_descriptions() -> Vec<HarnessDescription> {
+pub(crate) fn registered_descriptions() -> Vec<HarnessDescription> {
     registered_plugins()
         .into_iter()
         .map(HarnessPlugin::description)
         .collect()
+}
+
+pub(crate) fn subscription_owner<'a>(
+    kind: speedwave_llm_config::Kind,
+    plugins: &[&'a HarnessPlugin],
+) -> Option<&'a HarnessPlugin> {
+    let owner = kind.subscription_owner()?;
+    plugins
+        .iter()
+        .copied()
+        .find(|plugin| plugin.manifest().slug == owner && plugin.grants_subscription_route())
 }
 
 pub(crate) fn registered_plugin(slug: &str) -> Option<&'static HarnessPlugin> {
@@ -202,6 +212,26 @@ mod tests {
                 Kind::LocalServer
             ]
         );
+    }
+
+    #[test]
+    fn a_subscription_belongs_to_the_preinstalled_plugin_of_its_slug_only() {
+        let impostor = test_support::plugin(
+            claude_code().manifest().clone(),
+            "speedwave-harness-from-another-image",
+        );
+
+        let trusted = subscription_owner(Kind::AnthropicSubscription, &[claude_code()]);
+        let declared_by_another_image =
+            subscription_owner(Kind::AnthropicSubscription, &[&impostor]);
+        let no_owner = subscription_owner(Kind::OpenRouter, &[claude_code()]);
+
+        assert_eq!(
+            trusted.map(|p| p.manifest().slug.as_str()),
+            Some("claude-code")
+        );
+        assert!(declared_by_another_image.is_none());
+        assert!(no_owner.is_none());
     }
 
     #[test]

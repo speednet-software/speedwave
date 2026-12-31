@@ -64,8 +64,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Every kind, in the order of the menu.
-    pub const ALL: [Kind; 6] = [
+    pub(crate) const ALL: [Kind; 6] = [
         Kind::AnthropicSubscription,
         Kind::ChatgptSubscription,
         Kind::AnthropicApiKey,
@@ -83,16 +82,14 @@ impl Kind {
         }
     }
 
-    /// What a harness must accept to use the kind.
-    pub fn access_class(self) -> AccessClass {
+    pub(crate) fn access_class(self) -> AccessClass {
         match self.group() {
             KindGroup::Subscription => AccessClass::ProducerSubscription,
             KindGroup::ApiKey | KindGroup::OwnServer => AccessClass::ApiKey,
         }
     }
 
-    /// The request format the kind speaks.
-    pub fn wire_format(self) -> WireFormat {
+    pub(crate) fn wire_format(self) -> WireFormat {
         match self {
             Self::AnthropicSubscription
             | Self::AnthropicApiKey
@@ -113,8 +110,7 @@ impl Kind {
         }
     }
 
-    /// The start of the id a configuration of the kind gets.
-    pub fn id_stem(self) -> &'static str {
+    pub(crate) fn id_stem(self) -> &'static str {
         match self {
             Self::AnthropicSubscription => "anthropic",
             Self::AnthropicApiKey => "anthropic-api-key",

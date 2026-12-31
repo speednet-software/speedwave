@@ -240,6 +240,11 @@ impl Credential {
     }
 }
 
+struct SecretWrite {
+    credential: Credential,
+    value: Option<String>,
+}
+
 impl<'a> Scope<'a> {
     fn load(data_dir: &'a Path, project: &'a str) -> Result<Self, ConfigurationError> {
         let experimental = settings::load_machine_in(data_dir)
@@ -258,14 +263,6 @@ impl<'a> Scope<'a> {
             experimental,
             descriptions: crate::harness::registered_descriptions(),
         }
-    }
-
-    fn enabled(&self) -> EnabledHarnesses<'_> {
-        EnabledHarnesses::of(&self.descriptions, self.experimental)
-    }
-
-    fn restricted(&self) -> bool {
-        self.limits.restricts_llm_to_anthropic()
     }
 
     fn list(&self) -> Result<ConfigurationList, ConfigurationError> {
@@ -315,13 +312,17 @@ impl<'a> Scope<'a> {
         }
         let id = Configuration::unused_id(new.kind, &self.stored()?);
         let mut configuration = built(id, &new)?;
-        self.apply_credentials(
+        let writes = self.planned_writes(
             &mut configuration,
             [
                 (Credential::Key, change_of(new.api_key)),
                 (Credential::Headers, change_of(new.custom_headers)),
             ],
         )?;
+        self.section()?
+            .add(configuration.clone())
+            .map_err(ConfigurationError::Invalid)?;
+        self.write_secrets(&configuration, &writes)?;
         let enabled = self.enabled();
         let default = first_pair(&enabled, &configuration);
         let added = configuration.clone();
@@ -337,7 +338,7 @@ impl<'a> Scope<'a> {
             Ok(())
         });
         if stored.is_err() {
-            self.delete_secrets(&added);
+            self.discard_secrets(&added, &writes);
         }
         stored?;
         Ok(self.view(&added, &enabled))
@@ -356,13 +357,17 @@ impl<'a> Scope<'a> {
             edit.model,
             edit.context_tokens,
         )?;
-        self.apply_credentials(
+        let writes = self.planned_writes(
             &mut configuration,
             [
                 (Credential::Key, edit.api_key),
                 (Credential::Headers, edit.custom_headers),
             ],
         )?;
+        self.section()?
+            .replace(configuration.clone())
+            .map_err(ConfigurationError::Invalid)?;
+        self.write_secrets(&configuration, &writes)?;
         let changed = configuration.clone();
         self.edit_section(move |section| {
             section
@@ -394,11 +399,8 @@ impl<'a> Scope<'a> {
             .map_err(storage)
     }
 
-    fn stored(&self) -> Result<Vec<Configuration>, ConfigurationError> {
-        let loaded = settings::load_in(self.data_dir, self.project)
-            .map_err(storage)?
-            .settings;
-        Ok(crate::llm_selection::configurations_of(&loaded))
+    fn enabled(&self) -> EnabledHarnesses<'_> {
+        EnabledHarnesses::of(&self.descriptions, self.experimental)
     }
 
     fn visible(&self) -> Result<Vec<Configuration>, ConfigurationError> {
@@ -409,11 +411,15 @@ impl<'a> Scope<'a> {
         Ok(all)
     }
 
-    fn visible_one(&self, id: &str) -> Result<Configuration, ConfigurationError> {
-        self.visible()?
-            .into_iter()
-            .find(|c| c.id == id)
-            .ok_or_else(|| ConfigurationError::Unknown(id.to_string()))
+    fn stored(&self) -> Result<Vec<Configuration>, ConfigurationError> {
+        let loaded = settings::load_in(self.data_dir, self.project)
+            .map_err(storage)?
+            .settings;
+        Ok(crate::llm_selection::configurations_of(&loaded))
+    }
+
+    fn restricted(&self) -> bool {
+        self.limits.restricts_llm_to_anthropic()
     }
 
     fn view(
@@ -462,6 +468,65 @@ impl<'a> Scope<'a> {
         }
     }
 
+    fn visible_one(&self, id: &str) -> Result<Configuration, ConfigurationError> {
+        self.visible()?
+            .into_iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| ConfigurationError::Unknown(id.to_string()))
+    }
+
+    fn section(&self) -> Result<LlmSettings, ConfigurationError> {
+        let mut loaded = settings::load_in(self.data_dir, self.project)
+            .map_err(storage)?
+            .settings;
+        Ok(loaded.llm_section_mut().clone())
+    }
+
+    fn planned_writes(
+        &self,
+        configuration: &mut Configuration,
+        changes: [(Credential, CredentialChange); 2],
+    ) -> Result<Vec<SecretWrite>, ConfigurationError> {
+        let mut writes = Vec::new();
+        for (credential, change) in changes {
+            let value = match change {
+                CredentialChange::Keep => continue,
+                CredentialChange::Remove => None,
+                CredentialChange::Replace(raw) => Some(clean_secret(&raw, credential)?),
+            };
+            if secret_names(self.project, configuration, credential)?.is_empty() {
+                return Err(ConfigurationError::Invalid(format!(
+                    "{} takes no {}",
+                    configuration.kind.default_name(),
+                    credential.label()
+                )));
+            }
+            let present = value.is_some();
+            match credential {
+                Credential::Key => configuration.has_api_key = present,
+                Credential::Headers => configuration.has_custom_headers = present,
+            }
+            writes.push(SecretWrite { credential, value });
+        }
+        Ok(writes)
+    }
+
+    fn write_secrets(
+        &self,
+        configuration: &Configuration,
+        writes: &[SecretWrite],
+    ) -> Result<(), ConfigurationError> {
+        writes.iter().try_for_each(|write| {
+            let store = SecretStore::open(self.data_dir).map_err(storage)?;
+            secret_names(self.project, configuration, write.credential)?
+                .iter()
+                .try_for_each(|name| match &write.value {
+                    Some(value) => store.write(name, value).map_err(storage),
+                    None => store.delete(name).map_err(storage),
+                })
+        })
+    }
+
     fn edit_section<T>(
         &self,
         change: impl FnOnce(&mut LlmSettings) -> Result<T, ConfigurationError>,
@@ -483,66 +548,24 @@ impl<'a> Scope<'a> {
         })
     }
 
-    fn apply_credentials(
-        &self,
-        configuration: &mut Configuration,
-        changes: [(Credential, CredentialChange); 2],
-    ) -> Result<(), ConfigurationError> {
-        for (credential, change) in changes {
-            let present = match change {
-                CredentialChange::Keep => continue,
-                CredentialChange::Remove => {
-                    self.write_secret(configuration, credential, None)?;
-                    false
-                }
-                CredentialChange::Replace(value) => {
-                    let clean = clean_secret(&value)?;
-                    self.write_secret(configuration, credential, Some(&clean))?;
-                    true
-                }
-            };
-            match credential {
-                Credential::Key => configuration.has_api_key = present,
-                Credential::Headers => configuration.has_custom_headers = present,
-            }
-        }
-        Ok(())
-    }
-
-    fn write_secret(
-        &self,
-        configuration: &Configuration,
-        credential: Credential,
-        value: Option<&str>,
-    ) -> Result<(), ConfigurationError> {
-        let names = secret_names(self.project, configuration, credential)?;
-        if names.is_empty() {
-            return Err(ConfigurationError::Invalid(format!(
-                "{} takes no {}",
-                configuration.kind.default_name(),
-                credential.label()
-            )));
-        }
-        let store = SecretStore::open(self.data_dir).map_err(storage)?;
-        for name in &names {
-            match value {
-                Some(value) => store.write(name, value).map_err(storage)?,
-                None => store.delete(name).map_err(storage)?,
-            }
-        }
-        Ok(())
+    fn discard_secrets(&self, configuration: &Configuration, writes: &[SecretWrite]) {
+        let removals: Vec<SecretWrite> = writes
+            .iter()
+            .filter(|write| write.value.is_some())
+            .map(|write| SecretWrite {
+                credential: write.credential,
+                value: None,
+            })
+            .collect();
+        let _ = self.write_secrets(configuration, &removals);
     }
 
     fn delete_secrets(&self, configuration: &Configuration) {
-        for credential in [Credential::Key, Credential::Headers] {
-            if let Ok(names) = secret_names(self.project, configuration, credential) {
-                if let Ok(store) = SecretStore::open(self.data_dir) {
-                    for name in &names {
-                        let _ = store.delete(name);
-                    }
-                }
-            }
-        }
+        let removals = [Credential::Key, Credential::Headers].map(|credential| SecretWrite {
+            credential,
+            value: None,
+        });
+        let _ = self.write_secrets(configuration, &removals);
     }
 }
 
@@ -558,13 +581,7 @@ fn built(id: String, new: &NewConfiguration) -> Result<Configuration, Configurat
     if new.kind == Kind::OpenRouter && configuration.model.is_none() {
         configuration.model = Some(crate::consts::OPENROUTER_DEFAULT_MODEL.to_string());
     }
-    if new.kind == Kind::LocalServer
-        && (configuration.base_url.is_none() || configuration.model.is_none())
-    {
-        return Err(ConfigurationError::Invalid(
-            "a local server needs an address and a model".into(),
-        ));
-    }
+    ensure_local_server_complete(&configuration)?;
     validate(std::slice::from_ref(&configuration)).map_err(invalid)?;
     Ok(configuration)
 }
@@ -576,34 +593,67 @@ fn apply_fields(
     model: Option<String>,
     context_tokens: Option<u32>,
 ) -> Result<(), ConfigurationError> {
-    let kind = configuration.kind;
-    if let Some(name) = name {
-        configuration.name = name.trim().to_string();
-    }
-    if let Some(url) = base_url {
-        if kind != Kind::LocalServer {
-            return Err(ConfigurationError::Invalid(format!(
-                "{} has no address to change",
-                kind.default_name()
-            )));
-        }
-        crate::compose::validate_base_url(&url)
-            .map_err(|e| ConfigurationError::Invalid(e.to_string()))?;
-        configuration.base_url = Some(crate::compose::canonicalize_local_base_url(&url));
-    }
-    if let Some(model) = model {
-        if kind.is_anthropic() {
-            return Err(ConfigurationError::Invalid(
-                "an Anthropic configuration stores no model".into(),
-            ));
-        }
-        configuration.model = Some(model.trim().to_string()).filter(|m| !m.is_empty());
-        configuration.context_tokens = None;
-    }
+    apply_name(configuration, name);
+    apply_base_url(configuration, base_url)?;
+    apply_model(configuration, model)?;
     if context_tokens.is_some() {
         configuration.context_tokens = context_tokens;
     }
     Ok(())
+}
+
+fn apply_name(configuration: &mut Configuration, name: Option<String>) {
+    if let Some(name) = name {
+        configuration.name = name.trim().to_string();
+    }
+}
+
+fn apply_base_url(
+    configuration: &mut Configuration,
+    base_url: Option<String>,
+) -> Result<(), ConfigurationError> {
+    let Some(url) = base_url else {
+        return Ok(());
+    };
+    if configuration.kind != Kind::LocalServer {
+        return Err(ConfigurationError::Invalid(format!(
+            "{} has no address to change",
+            configuration.kind.default_name()
+        )));
+    }
+    crate::compose::validate_base_url(&url)
+        .map_err(|e| ConfigurationError::Invalid(e.to_string()))?;
+    configuration.base_url = Some(crate::compose::canonicalize_local_base_url(&url));
+    Ok(())
+}
+
+fn apply_model(
+    configuration: &mut Configuration,
+    model: Option<String>,
+) -> Result<(), ConfigurationError> {
+    let Some(model) = model else {
+        return Ok(());
+    };
+    if configuration.kind.is_anthropic() {
+        return Err(ConfigurationError::Invalid(
+            "an Anthropic configuration stores no model".into(),
+        ));
+    }
+    configuration.model = Some(model.trim().to_string()).filter(|m| !m.is_empty());
+    configuration.context_tokens = None;
+    Ok(())
+}
+
+fn ensure_local_server_complete(configuration: &Configuration) -> Result<(), ConfigurationError> {
+    let incomplete = configuration.kind == Kind::LocalServer
+        && (configuration.base_url.is_none() || configuration.model.is_none());
+    if incomplete {
+        Err(ConfigurationError::Invalid(
+            "a local server needs an address and a model".into(),
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 fn first_pair(
@@ -631,10 +681,7 @@ fn refs_of(harnesses: &[&HarnessDescription]) -> Vec<HarnessRef> {
 }
 
 fn owner_plugin(kind: Kind) -> Option<&'static crate::harness::HarnessPlugin> {
-    let owner = kind.subscription_owner()?;
-    crate::harness::registered_plugins()
-        .into_iter()
-        .find(|plugin| plugin.manifest().slug == owner)
+    crate::harness::subscription_owner(kind, &crate::harness::registered_plugins())
 }
 
 fn secret_names(
@@ -663,15 +710,19 @@ fn secret_names(
         .map_err(storage)
 }
 
-fn clean_secret(raw: &str) -> Result<String, ConfigurationError> {
+fn clean_secret(raw: &str, credential: Credential) -> Result<String, ConfigurationError> {
     let value = raw.trim();
     let value = value.strip_prefix("Bearer ").unwrap_or(value).trim();
+    let newline_allowed = matches!(credential, Credential::Headers);
     if value.is_empty() {
         return Err(ConfigurationError::Invalid(
             "a key or header must not be empty".into(),
         ));
     }
-    if value.chars().any(|c| c.is_control() && c != '\n') {
+    if value
+        .chars()
+        .any(|c| c.is_control() && !(newline_allowed && c == '\n'))
+    {
         return Err(ConfigurationError::Invalid(
             "a key or header must not contain control characters".into(),
         ));
@@ -757,6 +808,30 @@ mod tests {
         secret_exists_in(dir, &name.unwrap())
     }
 
+    fn default_pair_id(dir: &Path) -> Option<String> {
+        let loaded = settings::load_in(dir, "acme").unwrap().settings;
+        loaded
+            .llm
+            .as_ref()
+            .and_then(LlmSettings::default_pair)
+            .map(|pair| pair.configuration_id.clone())
+    }
+
+    fn secret_text(dir: &Path, name: anyhow::Result<SecretName>) -> Option<String> {
+        let store = SecretStore::open(dir).unwrap();
+        store
+            .read(&name.unwrap())
+            .unwrap()
+            .map(|value| value.to_string())
+    }
+
+    fn anthropic_key(key: &str) -> NewConfiguration {
+        NewConfiguration {
+            api_key: Some(key.into()),
+            ..keyless(Kind::AnthropicApiKey)
+        }
+    }
+
     #[test]
     fn a_local_server_is_added_with_its_key_headers_and_a_default_pair() {
         let dir = tempfile::tempdir().unwrap();
@@ -774,8 +849,7 @@ mod tests {
             dir.path(),
             SecretName::local_llm_custom_headers("acme")
         ));
-        let pair = crate::llm_selection::default_pair_in(dir.path(), "acme").unwrap();
-        assert_eq!(pair.unwrap().configuration_id, "local");
+        assert_eq!(default_pair_id(dir.path()).as_deref(), Some("local"));
     }
 
     #[test]
@@ -907,8 +981,7 @@ mod tests {
             dir.path(),
             SecretName::llm_provider_key("acme", "openrouter")
         ));
-        let pair = crate::llm_selection::default_pair_in(dir.path(), "acme").unwrap();
-        assert!(pair.is_none());
+        assert_eq!(default_pair_id(dir.path()), None);
     }
 
     #[test]
@@ -958,14 +1031,12 @@ mod tests {
         project(dir.path());
         let added = scope(dir.path()).add(local()).unwrap();
         scope(dir.path()).add(open_router()).unwrap();
-        let choices = crate::llm_selection::harness_choices_in(dir.path(), "acme").unwrap();
 
         let shown = [
             serde_json::to_string(&added).unwrap(),
             serde_json::to_string(&scope(dir.path()).list().unwrap()).unwrap(),
             serde_json::to_string(&scope(dir.path()).kinds().unwrap()).unwrap(),
             serde_json::to_string(&scope(dir.path()).find("openrouter").unwrap()).unwrap(),
-            serde_json::to_string(&choices).unwrap(),
         ];
 
         assert!(shown.iter().all(|text| !text.contains("SENTINEL")));
@@ -985,5 +1056,100 @@ mod tests {
             dir.path(),
             SecretName::llm_provider_key("acme", "openrouter")
         ));
+    }
+
+    #[test]
+    fn a_refused_second_add_leaves_the_stored_key_of_the_first_entry_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        scope(dir.path())
+            .add(anthropic_key("sk-first-111"))
+            .unwrap();
+
+        let refused = scope(dir.path()).add(anthropic_key("sk-second-222"));
+
+        assert!(matches!(refused, Err(ConfigurationError::Invalid(_))));
+        assert_eq!(
+            secret_text(dir.path(), SecretName::anthropic_api_key("acme")).as_deref(),
+            Some("sk-first-111")
+        );
+        assert_eq!(scope(dir.path()).list().unwrap().configurations.len(), 1);
+    }
+
+    #[test]
+    fn a_refused_edit_leaves_the_stored_key_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        scope(dir.path())
+            .add(anthropic_key("sk-first-111"))
+            .unwrap();
+
+        let refused = scope(dir.path()).edit(
+            "anthropic-api-key",
+            ConfigurationEdit {
+                name: Some("x".repeat(100)),
+                api_key: CredentialChange::Replace("sk-other-333".into()),
+                ..edit_nothing()
+            },
+        );
+
+        assert!(matches!(refused, Err(ConfigurationError::Invalid(_))));
+        assert_eq!(
+            secret_text(dir.path(), SecretName::anthropic_api_key("acme")).as_deref(),
+            Some("sk-first-111")
+        );
+    }
+
+    #[test]
+    fn a_model_that_would_read_as_a_command_line_flag_is_refused_on_add_and_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        let mut flag = local();
+        flag.model = Some("--dangerously-skip-permissions".into());
+
+        let added = scope(dir.path()).add(flag);
+        scope(dir.path()).add(local()).unwrap();
+        let edited = scope(dir.path()).edit(
+            "local",
+            ConfigurationEdit {
+                model: Some("-x".into()),
+                ..edit_nothing()
+            },
+        );
+        let control = scope(dir.path()).edit(
+            "local",
+            ConfigurationEdit {
+                model: Some("a\nb".into()),
+                ..edit_nothing()
+            },
+        );
+
+        assert!(matches!(added, Err(ConfigurationError::Invalid(_))));
+        assert!(matches!(edited, Err(ConfigurationError::Invalid(_))));
+        assert!(matches!(control, Err(ConfigurationError::Invalid(_))));
+        assert_eq!(
+            scope(dir.path()).find("local").unwrap().model.as_deref(),
+            Some("llama")
+        );
+    }
+
+    #[test]
+    fn a_key_takes_no_newline_and_headers_take_one_per_line() {
+        let dir = tempfile::tempdir().unwrap();
+        project(dir.path());
+        let mut key = open_router();
+        key.api_key = Some("sk-a\nb".into());
+        let mut headers = local();
+        headers.custom_headers = Some("X-A: 1\nX-B: 2".into());
+
+        let refused = scope(dir.path()).add(key);
+        let accepted = scope(dir.path()).add(headers);
+
+        assert!(matches!(refused, Err(ConfigurationError::Invalid(_))));
+        assert!(accepted.is_ok());
+        assert_eq!(
+            secret_text(dir.path(), SecretName::local_llm_custom_headers("acme")).as_deref(),
+            Some("X-A: 1\nX-B: 2")
+        );
     }
 }

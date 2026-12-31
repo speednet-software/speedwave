@@ -28,9 +28,7 @@ mod workers;
 pub use prepare::prepare_ide_lock_dir;
 pub(crate) use prepare::{ide_lock_dir, ide_lock_root};
 pub(crate) use proxy::enabled_git_forge_kinds_in;
-pub use proxy::{
-    remove_llm_provider_key_in, responses_base_url, write_llm_provider_key_in, PROXY_BASE_URL,
-};
+pub use proxy::{remove_llm_provider_key_in, write_llm_provider_key_in, PROXY_BASE_URL};
 
 pub(crate) use pii_ner::{live_service_in as live_pii_ner_service_in, rendered_ner_address_in};
 pub use pii_ner::{

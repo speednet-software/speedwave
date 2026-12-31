@@ -1,4 +1,4 @@
-use speedwave_runtime::api::llm_selection::{self, Pair, SelectionError};
+use speedwave_runtime::api::llm_selection::{self, Pair, ResolveError, SelectionError};
 
 use crate::exit_code::UsageError;
 
@@ -35,7 +35,7 @@ pub(super) fn set(project: &str, harness: &str, model: &str) -> anyhow::Result<(
 pub(super) fn refused(error: SelectionError, project: &str) -> anyhow::Error {
     let hint = match &error {
         SelectionError::Settings(_) => None,
-        SelectionError::ExperimentalHarnessesOff(_) => Some(
+        SelectionError::Resolve(ResolveError::HarnessBehindFlag(_)) => Some(
             "Turn it on with: speedwave settings set --machine ui.features.experimental_harnesses true (or in Speedwave Desktop: Settings, Experimental features)".to_string(),
         ),
         SelectionError::NoDefault => Some(
@@ -237,7 +237,7 @@ mod tests {
     fn a_refused_request_is_a_usage_error_that_says_what_to_do_next() {
         let cases = [
             (
-                SelectionError::ExperimentalHarnessesOff("codex".into()),
+                SelectionError::Resolve(ResolveError::HarnessBehindFlag("codex".into())),
                 "speedwave settings set --machine ui.features.experimental_harnesses true",
             ),
             (SelectionError::NoDefault, "speedwave default set <harness> <model>"),

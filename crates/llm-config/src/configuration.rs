@@ -56,7 +56,7 @@ impl Configuration {
 }
 
 /// The harness, model and configuration new chats and the CLI start with.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DefaultPair {
     /// Slug of the harness plugin.
     pub harness: String,

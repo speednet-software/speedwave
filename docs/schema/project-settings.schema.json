@@ -659,14 +659,12 @@
           ]
         },
         "schema_version": {
+          "default": 1,
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         }
       },
-      "required": [
-        "schema_version"
-      ],
       "type": "object"
     },
     "OsIntegrationsConfig": {

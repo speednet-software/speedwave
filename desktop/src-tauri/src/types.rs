@@ -110,26 +110,6 @@ impl AuthStatusResponse {
     }
 }
 
-#[derive(Deserialize, Default)]
-pub(crate) struct LlmConfigUpdate {
-    pub(crate) provider: Option<String>,
-    pub(crate) model: Option<String>,
-    pub(crate) base_url: Option<String>,
-    #[serde(default)]
-    pub(crate) context_tokens: Option<u32>,
-    #[serde(default, with = "serde_with::rust::double_option")]
-    pub(crate) api_key: Option<Option<String>>,
-    #[serde(default, with = "serde_with::rust::double_option")]
-    pub(crate) custom_headers: Option<Option<String>>,
-    #[serde(default)]
-    pub(crate) providers: Option<Vec<speedwave_runtime::api::config::LlmProviderEntry>>,
-    #[serde(default)]
-    pub(crate) active: Option<speedwave_runtime::api::config::LlmActive>,
-    #[serde(default)]
-    pub(crate) proxy_enabled: Option<bool>,
-    pub(crate) project: String,
-}
-
 #[derive(Serialize, Default)]
 pub(crate) struct TelemetryLocks {
     pub(crate) enabled: bool,
@@ -412,20 +392,6 @@ mod tests {
     fn check_project_rejects_path_traversal() {
         let result = check_project("../escape");
         assert!(result.is_err(), "path traversal should be rejected");
-    }
-
-    #[test]
-    fn an_llm_update_without_a_project_does_not_deserialize() {
-        let without = serde_json::from_value::<LlmConfigUpdate>(serde_json::json!({
-            "provider": "local",
-        }));
-        let with = serde_json::from_value::<LlmConfigUpdate>(serde_json::json!({
-            "provider": "local",
-            "project": "acme",
-        }));
-
-        assert!(without.err().unwrap().to_string().contains("project"));
-        assert_eq!(with.unwrap().project, "acme");
     }
 
     #[test]

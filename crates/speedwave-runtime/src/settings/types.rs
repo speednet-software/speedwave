@@ -188,7 +188,6 @@ impl ProjectSettings {
             .get_or_insert_with(|| LlmSettings::from_config(&LlmConfig::default()))
     }
 
-    /// Hides what an organization gateway policy hides.
     pub(crate) fn restrict_llm_to_anthropic(&mut self) {
         if let Some(section) = self.llm.as_mut() {
             section.restrict_to_anthropic();

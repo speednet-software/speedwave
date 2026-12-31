@@ -1899,7 +1899,13 @@ fn resolve_from(
         settings
             .llm
             .as_ref()
-            .map(|section| section.responses_configurations_in(data_dir, project))
+            .map(|section| {
+                section.responses_configurations_in(
+                    data_dir,
+                    project,
+                    machine.feature_enabled(crate::feature_flags::Feature::ExperimentalHarnesses),
+                )
+            })
             .unwrap_or_default()
     };
 

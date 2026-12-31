@@ -75,11 +75,6 @@ struct RenderConfig<'a> {
 /// is by the request body's model prefix, not the URL path.
 pub const PROXY_BASE_URL: &str = "http://proxy:4000";
 
-/// The base URL a harness gets for the Responses route of `configuration_id`; it appends `/responses`.
-pub fn responses_base_url(configuration_id: &str) -> String {
-    format!("{PROXY_BASE_URL}/r/{configuration_id}/v1")
-}
-
 const GIT_TOKENS_MOUNT_ROOT: &str = "/git-tokens";
 
 impl GitForgeService {
@@ -749,14 +744,6 @@ mod tests {
         assert_eq!(
             rendered,
             include_str!("../../../../containers/proxy/tests/fixtures/responses-routes.json")
-        );
-    }
-
-    #[test]
-    fn a_harness_reaches_a_responses_route_by_its_path_segment() {
-        assert_eq!(
-            responses_base_url("chatgpt"),
-            "http://proxy:4000/r/chatgpt/v1"
         );
     }
 

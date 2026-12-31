@@ -73,8 +73,7 @@ impl<'a> EnabledHarnesses<'a> {
             .collect()
     }
 
-    /// The configurations of `configurations` the harness `slug` accepts.
-    pub fn configurations_for<'c>(
+    pub(crate) fn configurations_for<'c>(
         &self,
         slug: &str,
         configurations: &'c [Configuration],

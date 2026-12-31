@@ -12,7 +12,7 @@ use speedwave_runtime::api::harness_session::{
     SessionEvents, SessionInfo, SessionLog, SessionRequest, StreamEvent, WireContentBlock,
     MODEL_SETTLE_WAIT,
 };
-use speedwave_runtime::api::llm_selection::LaunchSelection;
+use speedwave_runtime::api::llm_selection::DefaultPair;
 use speedwave_runtime::api::{config, consts, harness, runtime};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -92,7 +92,7 @@ pub struct ChatSession {
     first_turn_gate: FirstTurnGate,
     title_state: Arc<crate::session_title::TitleState>,
     recorder: Option<Recorder>,
-    pinned: Option<LaunchSelection>,
+    pinned: Option<DefaultPair>,
 }
 
 impl ChatSession {
@@ -118,11 +118,11 @@ impl ChatSession {
         }
     }
 
-    pub(crate) fn pin_selection(&mut self, selection: Option<LaunchSelection>) {
+    pub(crate) fn pin_selection(&mut self, selection: Option<DefaultPair>) {
         self.pinned = selection;
     }
 
-    pub(crate) fn pinned_selection(&self) -> Option<&LaunchSelection> {
+    pub(crate) fn pinned_selection(&self) -> Option<&DefaultPair> {
         self.pinned.as_ref()
     }
 

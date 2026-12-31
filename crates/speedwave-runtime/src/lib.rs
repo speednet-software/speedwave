@@ -155,12 +155,12 @@ pub mod api {
             host_bind_address, host_bind_port_for_container_facing, host_bridges_from_disk,
             invalidate_host_addressing_cache, mirror_relay_port, ner_url_state,
             prepare_ide_lock_dir, read_local_llm_token_opt_in, recorded_pii_ner_service_in,
-            remove_llm_provider_key_in, render_compose, rendered_service_env_in,
-            responses_base_url, save_compose_in, strip_trailing_v1, validate_base_url,
-            worker_os_url_state, write_llm_provider_key_in, HostAddressing, HostAddressingComputer,
-            HostBridgeRegistration, HostBridgesInfo, RenderedUrlState, SecurityCheck,
-            SecurityExpectedPaths, SecurityRule, SecurityViolation, DEFAULT_NER_LABELS,
-            HOST_ONLY_BIND_IPV4_FALLBACK, HOST_ONLY_BIND_IPV6, PROXY_BASE_URL,
+            remove_llm_provider_key_in, render_compose, rendered_service_env_in, save_compose_in,
+            strip_trailing_v1, validate_base_url, worker_os_url_state, write_llm_provider_key_in,
+            HostAddressing, HostAddressingComputer, HostBridgeRegistration, HostBridgesInfo,
+            RenderedUrlState, SecurityCheck, SecurityExpectedPaths, SecurityRule,
+            SecurityViolation, DEFAULT_NER_LABELS, HOST_ONLY_BIND_IPV4_FALLBACK,
+            HOST_ONLY_BIND_IPV6, PROXY_BASE_URL,
         };
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::compose::{
@@ -256,9 +256,9 @@ pub mod api {
     pub mod harness {
         pub use crate::harness::{
             check_signed_in, claude_code, claude_code_conversation, claude_code_sessions_dir,
-            claude_code_version, needs_login, probe_signed_in, registered_descriptions,
-            summarize_transcript_head, HarnessCapabilities, HarnessManifest, HarnessPlugin,
-            Interactive, TranscriptHead, TranscriptTail,
+            claude_code_version, needs_login, probe_signed_in, summarize_transcript_head,
+            HarnessCapabilities, HarnessManifest, HarnessPlugin, Interactive, TranscriptHead,
+            TranscriptTail,
         };
     }
     /// Items of `host_listener` that other crates use.
@@ -305,10 +305,10 @@ pub mod api {
     pub mod llm_selection {
         pub use crate::llm_selection::{
             available_pairs, default_choice, default_pair, harness_choices, interactive_launch,
-            launch_selection, resolve_selection, set_default_pair, set_default_selection,
-            InteractiveLaunch, LaunchSelection, SelectionError,
+            launch_selection, set_default_pair, set_default_selection, InteractiveLaunch,
+            SelectionError,
         };
-        pub use speedwave_llm_config::{DefaultPair, HarnessChoice, Pair};
+        pub use speedwave_llm_config::{DefaultPair, HarnessChoice, Pair, ResolveError};
     }
     /// Items of `log_file` that other crates use.
     pub mod log_file {
