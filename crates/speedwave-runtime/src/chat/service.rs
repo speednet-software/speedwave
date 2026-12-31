@@ -1041,11 +1041,11 @@ mod tests {
         let chat = service();
         chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
 
-        chat.ctx.begin_turn(TEST_TAB_ID, "", None);
+        chat.ctx.begin_turn(TEST_TAB_ID, "", Some(640));
         let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
 
         assert_eq!(tab.turn.prompt.as_deref(), Some(""));
-        assert_eq!(tab.history_until, None);
+        assert_eq!(tab.history_until, Some(640));
         publish_chunk(&chat, turn_started());
         assert_eq!(
             snapshot_chunk_types(&tab_snapshot(&chat, TEST_TAB_ID).unwrap()),

@@ -2790,7 +2790,14 @@ impl ChatSession {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         ctx.session_started(&self.tab_id, resume_session_id);
         if resume_at_uuid.is_some() {
-            ctx.begin_turn(&self.tab_id, "", None);
+            begin_user_turn(
+                &ctx,
+                ctx.data_dir(),
+                &self.tab_id,
+                &self.project_name,
+                &self.transcript,
+                "",
+            );
         }
         let h = std::thread::spawn(move || {
             let mut parser = StreamParser::new();
@@ -12579,7 +12586,7 @@ mod tests {
             .find("ctx.session_started(&self.tab_id,resume_session_id);")
             .expect("the session is announced");
         let begun = body
-            .find("ifresume_at_uuid.is_some(){ctx.begin_turn(&self.tab_id,\"\",None);}")
+            .find("ifresume_at_uuid.is_some(){begin_user_turn(&ctx,ctx.data_dir(),&self.tab_id,&self.project_name,&self.transcript,\"\",);}")
             .expect("a retry begins its turn");
         let reader = body
             .find("std::thread::spawn(move||{letmutparser=StreamParser::new();")
