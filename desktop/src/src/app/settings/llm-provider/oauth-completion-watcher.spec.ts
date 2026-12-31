@@ -48,6 +48,7 @@ describe('OauthCompletionWatcher', () => {
     const verdictCalls: Array<{ project: string; status: AuthStatusResponse }> = [];
     const ctx: OauthWatchContext = {
       activeProject: () => 'proj',
+      latestStatusRequest: () => 1,
       lastKnown: () => 'none',
       shouldProbe: () => true,
       onLoginDetected: async () => {
@@ -169,6 +170,24 @@ describe('OauthCompletionWatcher', () => {
 
     expect(logins()).toBe(0);
     expect(verdicts()).toEqual([]);
+  });
+
+  it('drops a probe older than the newest status request and keeps the poll running', async () => {
+    const probe = createDeferred<Record<string, unknown>>();
+    mockTauri.invokeHandler = async () => probe.promise;
+    let request = 1;
+    const { ctx, logins, verdicts } = makeContext({ latestStatusRequest: () => request });
+    watcher.attach(ctx);
+    watcher.startPoll();
+
+    const checking = watcher.checkNow();
+    request = 2;
+    probe.resolve(authStatus(true));
+    await checking;
+
+    expect(logins()).toBe(0);
+    expect(verdicts()).toEqual([]);
+    expect(watcher.isPolling()).toBe(true);
   });
 
   it('drops a probe that lands after the watcher was destroyed (no callback)', async () => {

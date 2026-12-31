@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { clientOf } from './test-helpers.js';
 import { RefreshLock } from '@speedwave/mcp-shared';
 import type { WebClient } from '@slack/web-api';
 import { createToolDefinitions } from './index.js';
@@ -20,9 +21,8 @@ describe('sendChannel outputSchema', () => {
       user: api as unknown as WebClient,
       tokenState: { accessToken: 'xoxe.test' },
       lock: new RefreshLock(),
-      _tokensStatus: 'present',
     };
-    const { tool, handler } = createToolDefinitions(clients).find(
+    const { tool, handler } = createToolDefinitions(clientOf(clients)).find(
       (d) => d.tool.name === 'sendChannel'
     )!;
 

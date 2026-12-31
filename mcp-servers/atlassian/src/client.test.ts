@@ -1,15 +1,9 @@
-/**
- * Tests for AtlassianClient — auth header, retry policy, error formatting,
- * connectivity, and `initializeAtlassianClient`. `axios` is mocked.
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { AxiosRequestConfig } from 'axios';
 
-const { requestMock, createMock, readCredentialsMock } = vi.hoisted(() => ({
+const { requestMock, createMock } = vi.hoisted(() => ({
   requestMock: vi.fn(),
   createMock: vi.fn(),
-  readCredentialsMock: vi.fn(),
 }));
 
 vi.mock('axios', async () => {
@@ -24,11 +18,7 @@ vi.mock('axios', async () => {
   };
 });
 
-vi.mock('./auth.js', () => ({
-  readCredentials: () => readCredentialsMock(),
-}));
-
-import { AtlassianClient, initializeAtlassianClient } from './client.js';
+import { AtlassianClient, createAtlassianClient } from './client.js';
 import { ScopeError } from './scope.js';
 import type { AtlassianConfig } from './types.js';
 
@@ -75,7 +65,6 @@ function networkError(code = 'ECONNREFUSED'): Error {
 beforeEach(() => {
   requestMock.mockReset();
   createMock.mockClear();
-  readCredentialsMock.mockReset();
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(Math, 'random').mockReturnValue(0);
@@ -283,22 +272,6 @@ describe('request — retry policy', () => {
   });
 });
 
-describe('testConnection', () => {
-  it('returns success on a 2xx /myself', async () => {
-    requestMock.mockResolvedValueOnce({ data: { accountId: 'x' } });
-    const c = new AtlassianClient(CONFIG);
-    await expect(c.testConnection()).resolves.toEqual({ success: true });
-  });
-
-  it('returns a formatted error on failure', async () => {
-    requestMock.mockRejectedValueOnce(httpError(401));
-    const c = new AtlassianClient(CONFIG);
-    const res = await c.testConnection();
-    expect(res.success).toBe(false);
-    expect(res.error).toMatch(/authentication failed/i);
-  });
-});
-
 describe('formatError', () => {
   it('passes a ScopeError message through verbatim', () => {
     expect(AtlassianClient.formatError(new ScopeError('nope, PROJ only'))).toBe('nope, PROJ only');
@@ -404,73 +377,26 @@ describe('formatError', () => {
   });
 });
 
-describe('initializeAtlassianClient', () => {
-  it('returns null when credentials are missing', async () => {
-    readCredentialsMock.mockResolvedValueOnce(null);
-    await expect(initializeAtlassianClient()).resolves.toBeNull();
+describe('createAtlassianClient', () => {
+  it('builds a client for the site from the credential values', () => {
+    createAtlassianClient({
+      site_url: 'https://acme.atlassian.net',
+      email: 'bot@acme.com',
+      api_token: 'ATATT3xSecret',
+    });
+    expect(createMock).toHaveBeenCalledWith(
+      expect.objectContaining({ baseURL: 'https://acme.atlassian.net' })
+    );
   });
 
-  it('returns client + schedules background test when testConnection fails', async () => {
-    readCredentialsMock.mockResolvedValueOnce(CONFIG);
-    requestMock.mockRejectedValueOnce(httpError(401));
-    const client = await initializeAtlassianClient();
-    expect(client).not.toBeNull();
-    await vi.waitFor(() => expect(client!.statusTracker.getStatus()).toBe('failed'));
-  });
-
-  it('initializeAtlassianClient resolves quickly when testConnection hangs', async () => {
-    readCredentialsMock.mockResolvedValueOnce(CONFIG);
-    requestMock.mockImplementation(() => new Promise(() => {}));
-    const t0 = Date.now();
-    const client = await initializeAtlassianClient();
-    const elapsedMs = Date.now() - t0;
-    expect(client).not.toBeNull();
-    expect(elapsedMs).toBeLessThan(100);
-  });
-
-  it('status tracker drives makeStandardHealthCheck — bg failure makes hc throw', async () => {
-    const { makeStandardHealthCheck } = await import('@speedwave/mcp-shared');
-    readCredentialsMock.mockResolvedValueOnce(CONFIG);
-    requestMock.mockRejectedValueOnce(httpError(401));
-
-    const client = await initializeAtlassianClient();
-    expect(client).not.toBeNull();
-    await vi.waitFor(() => expect(client!.statusTracker.getStatus()).toBe('failed'));
-
-    const hc = makeStandardHealthCheck(client!.statusTracker, 'Atlassian');
-    await expect(hc()).rejects.toThrow(/Atlassian connection failed/);
-  });
-
-  it('status tracker drives makeStandardHealthCheck — unknown during warmup is healthy', async () => {
-    const { makeStandardHealthCheck } = await import('@speedwave/mcp-shared');
-    readCredentialsMock.mockResolvedValueOnce(CONFIG);
-    requestMock.mockImplementation(() => new Promise(() => {}));
-
-    const client = await initializeAtlassianClient();
-    expect(client).not.toBeNull();
-    expect(client!.statusTracker.getStatus()).toBe('unknown');
-
-    const hc = makeStandardHealthCheck(client!.statusTracker, 'Atlassian');
-    await expect(hc()).resolves.toBeUndefined();
-  });
-
-  it('getHealthStatus delegates to the shared statusTracker', () => {
-    const c = new AtlassianClient(CONFIG);
-    expect(c.getHealthStatus()).toEqual({ connection: 'unknown', connectionError: null });
-    c.statusTracker.setFailed(new Error('boom'));
-    expect(c.getHealthStatus()).toEqual({ connection: 'failed', connectionError: 'boom' });
-  });
-
-  it('returns the client on a successful connection test', async () => {
-    readCredentialsMock.mockResolvedValueOnce(CONFIG);
-    requestMock.mockResolvedValueOnce({ data: { accountId: 'x' } });
-    const client = await initializeAtlassianClient();
-    expect(client).toBeInstanceOf(AtlassianClient);
-  });
-
-  it('returns null and logs (scrubbed) when readCredentials throws', async () => {
-    readCredentialsMock.mockRejectedValueOnce(new Error('disk on fire near ATATT3xOOPStoken'));
-    await expect(initializeAtlassianClient()).resolves.toBeNull();
+  it('refuses a site url outside atlassian.net', () => {
+    expect(() =>
+      createAtlassianClient({
+        site_url: 'https://acme.example.com',
+        email: 'bot@acme.com',
+        api_token: 'x',
+      })
+    ).toThrow(/site_url/);
   });
 });
 

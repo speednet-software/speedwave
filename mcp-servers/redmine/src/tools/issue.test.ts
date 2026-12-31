@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { notConfiguredMessage } from '@speedwave/mcp-shared';
 import { createIssueTools } from './issue-tools.js';
-import { expectEmittedKeysDeclared } from './test-helpers.js';
+import { expectEmittedKeysDeclared, clientOf, unconfiguredClient } from './test-helpers.js';
 import { RedmineClient, ProjectScopeError } from '../client.js';
 
 type SchemaNode = { type: string; items?: SchemaNode; properties?: Record<string, SchemaNode> };
@@ -60,7 +60,7 @@ describe('issue-tools', () => {
         total_count: 3,
       });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       const result = await handler!({});
@@ -82,7 +82,7 @@ describe('issue-tools', () => {
         total_count: 1,
       });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       await handler!({ project_id: 'test-project' });
@@ -98,7 +98,7 @@ describe('issue-tools', () => {
         total_count: 0,
       });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       await handler!({ status: 'open' });
@@ -114,7 +114,7 @@ describe('issue-tools', () => {
         total_count: 0,
       });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       await handler!({ status: 'new' });
@@ -130,7 +130,7 @@ describe('issue-tools', () => {
         total_count: 0,
       });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       await handler!({ limit: 50, offset: 100 });
@@ -144,7 +144,7 @@ describe('issue-tools', () => {
     it('handles API errors gracefully', async () => {
       mockClient.listIssues.mockRejectedValue(new Error('Network error'));
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       const result = await handler!({});
@@ -161,7 +161,7 @@ describe('issue-tools', () => {
         total_count: 0,
       });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       const result = await handler!({});
@@ -180,7 +180,7 @@ describe('issue-tools', () => {
       mockClient.listIssues.mockResolvedValue({ issues: [{ id: 1 }], total_count: 1 });
       mockClient.resolveUser.mockResolvedValue(496);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       await handler!({ assigned_to: 'me' });
@@ -193,7 +193,7 @@ describe('issue-tools', () => {
       mockClient.listIssues.mockResolvedValue({ issues: [{ id: 1 }], total_count: 1 });
       mockClient.resolveUser.mockResolvedValue(42);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       await handler!({ assigned_to: 'john.doe' });
@@ -206,7 +206,7 @@ describe('issue-tools', () => {
       mockClient.listIssues.mockResolvedValue({ issues: [], total_count: 0 });
       mockClient.resolveUser.mockResolvedValue(496);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       await handler!({ status: 'open', assigned_to: 'me' });
@@ -222,7 +222,7 @@ describe('issue-tools', () => {
       mockClient.listIssues.mockResolvedValue({ issues: [], total_count: 0 });
       mockClient.resolveUser.mockResolvedValue(496);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       await handler!({ status: 'new', assigned_to: 'me' });
@@ -237,7 +237,7 @@ describe('issue-tools', () => {
     it('returns a teaching error instead of silently dropping an unresolvable assigned_to', async () => {
       mockClient.resolveUser.mockResolvedValue(null);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       const result = await handler!({ assigned_to: 'nonexistent' });
@@ -253,7 +253,7 @@ describe('issue-tools', () => {
     it('preserves assigned_to_id when already provided', async () => {
       mockClient.listIssues.mockResolvedValue({ issues: [{ id: 1 }], total_count: 1 });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       await handler!({ assigned_to_id: 42 });
@@ -265,7 +265,7 @@ describe('issue-tools', () => {
     it('skips resolution when both assigned_to and assigned_to_id are provided', async () => {
       mockClient.listIssues.mockResolvedValue({ issues: [{ id: 1 }], total_count: 1 });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       await handler!({ assigned_to: 'john.doe', assigned_to_id: 42 });
@@ -281,7 +281,7 @@ describe('issue-tools', () => {
       mockClient.listIssues.mockResolvedValue({ issues: [{ id: 1 }], total_count: 1 });
       mockClient.resolveUser.mockResolvedValue(123);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       await handler!({ assigned_to: '123' });
@@ -293,7 +293,7 @@ describe('issue-tools', () => {
     it('skips resolution when assigned_to is empty string', async () => {
       mockClient.listIssues.mockResolvedValue({ issues: [], total_count: 0 });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       await handler!({ assigned_to: '' });
@@ -305,7 +305,7 @@ describe('issue-tools', () => {
     it('skips resolution when assigned_to is null', async () => {
       mockClient.listIssues.mockResolvedValue({ issues: [], total_count: 0 });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       await handler!({ assigned_to: null });
@@ -317,7 +317,7 @@ describe('issue-tools', () => {
     it('skips resolution when assigned_to is undefined', async () => {
       mockClient.listIssues.mockResolvedValue({ issues: [], total_count: 0 });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       await handler!({ assigned_to: undefined });
@@ -329,7 +329,7 @@ describe('issue-tools', () => {
     it('handles resolveUser error gracefully', async () => {
       mockClient.resolveUser.mockRejectedValue(new Error('User API error'));
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')?.handler;
 
       const result = await handler!({ assigned_to: 'me' });
@@ -346,7 +346,7 @@ describe('issue-tools', () => {
         total_count: 1,
       });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const def = tools.find((t) => t.tool.name === 'listIssueIds')!;
       const props = def.tool.outputSchema!.properties as Record<string, SchemaNode>;
 
@@ -362,7 +362,7 @@ describe('issue-tools', () => {
     it('passes the tracker, priority, target version and parent filters to the client', async () => {
       mockClient.listIssues.mockResolvedValue({ issues: [], total_count: 0 });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueIds')!.handler;
 
       await handler({
@@ -384,9 +384,7 @@ describe('issue-tools', () => {
 
     describe('category_id', () => {
       const listIssueIds = () =>
-        createIssueTools(mockClient as unknown as RedmineClient).find(
-          (t) => t.tool.name === 'listIssueIds'
-        )!.handler;
+        createIssueTools(clientOf(mockClient)).find((t) => t.tool.name === 'listIssueIds')!.handler;
 
       beforeEach(() => {
         mockClient.listIssues.mockResolvedValue({ issues: [{ id: 101 }], total_count: 1 });
@@ -460,7 +458,7 @@ describe('issue-tools', () => {
 
       mockClient.showIssue.mockResolvedValue(mockIssue);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getIssueFull')?.handler;
 
       const result = await handler!({ issue_id: 1 });
@@ -512,7 +510,7 @@ describe('issue-tools', () => {
       };
       mockClient.showIssue.mockResolvedValue(issue);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const def = tools.find((t) => t.tool.name === 'getIssueFull')!;
 
       const emitted = expectEmittedKeysDeclared(def.tool, await def.handler({ issue_id: 83432 }));
@@ -538,7 +536,7 @@ describe('issue-tools', () => {
         ],
       };
       mockClient.showIssue.mockResolvedValue(issue);
-      const def = createIssueTools(mockClient as unknown as RedmineClient).find(
+      const def = createIssueTools(clientOf(mockClient)).find(
         (t) => t.tool.name === 'getIssueFull'
       )!;
 
@@ -557,7 +555,7 @@ describe('issue-tools', () => {
     });
 
     it('describes what each include value adds', () => {
-      const def = createIssueTools(mockClient as unknown as RedmineClient).find(
+      const def = createIssueTools(clientOf(mockClient)).find(
         (t) => t.tool.name === 'getIssueFull'
       )!;
       const include = (def.tool.inputSchema.properties as Record<string, { description: string }>)
@@ -572,7 +570,7 @@ describe('issue-tools', () => {
     it('includes additional data when requested', async () => {
       mockClient.showIssue.mockResolvedValue({ id: 1 });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getIssueFull')?.handler;
 
       await handler!({ issue_id: 1, include: ['journals', 'attachments'] });
@@ -583,7 +581,7 @@ describe('issue-tools', () => {
     });
 
     it("include enum covers every value Redmine's issue show endpoint documents", () => {
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const getIssueFullTool = tools.find((t) => t.tool.name === 'getIssueFull')!;
       const includeSchema = (
         getIssueFullTool.tool.inputSchema.properties as Record<
@@ -608,7 +606,7 @@ describe('issue-tools', () => {
     it('handles non-existent issue', async () => {
       mockClient.showIssue.mockRejectedValue(new Error('Resource not found in Redmine.'));
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getIssueFull')?.handler;
 
       const result = await handler!({ issue_id: 9999 });
@@ -623,7 +621,7 @@ describe('issue-tools', () => {
       mockClient.showIssue.mockRejectedValue(new Error('Not found'));
       const formatErrorSpy = vi.spyOn(RedmineClient, 'formatError');
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getIssueFull')?.handler;
 
       await handler!({ issue_id: 9999 });
@@ -642,7 +640,7 @@ describe('issue-tools', () => {
         total_count: 2,
       });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'searchIssueIds')?.handler;
 
       const result = await handler!({ query: 'test' });
@@ -664,7 +662,7 @@ describe('issue-tools', () => {
         total_count: 0,
       });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'searchIssueIds')?.handler;
 
       await handler!({ query: 'test', project_id: 'my-project', limit: 10 });
@@ -681,7 +679,7 @@ describe('issue-tools', () => {
         total_count: 0,
       });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'searchIssueIds')?.handler;
 
       const result = await handler!({ query: 'nonexistent' });
@@ -702,7 +700,7 @@ describe('issue-tools', () => {
         total_count: 1,
       });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const def = tools.find((t) => t.tool.name === 'searchIssueIds')!;
       const props = def.tool.outputSchema!.properties as Record<string, SchemaNode>;
 
@@ -731,7 +729,7 @@ describe('issue-tools', () => {
 
       mockClient.createIssue.mockResolvedValue(mockCreatedIssue);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssue')?.handler;
 
       const result = await handler!({
@@ -771,9 +769,7 @@ describe('issue-tools', () => {
       });
 
       const createIssueHandler = () =>
-        createIssueTools(mockClient as unknown as RedmineClient).find(
-          (t) => t.tool.name === 'createIssue'
-        )!.handler;
+        createIssueTools(clientOf(mockClient)).find((t) => t.tool.name === 'createIssue')!.handler;
 
       it('hands the resolved files to the client instead of the raw paths', async () => {
         mockClient.createIssue.mockResolvedValue({ id: 5 });
@@ -818,7 +814,7 @@ describe('issue-tools', () => {
     it('resolves tracker name to tracker_id', async () => {
       mockClient.createIssue.mockResolvedValue({ id: 1 });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssue')?.handler;
 
       await handler!({
@@ -837,7 +833,7 @@ describe('issue-tools', () => {
       mockClient.createIssue.mockResolvedValue({ id: 1 });
       mockClient.resolveUser.mockResolvedValue(42);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssue')?.handler;
 
       await handler!({
@@ -856,7 +852,7 @@ describe('issue-tools', () => {
     it('returns a teaching error instead of silently creating an unassigned issue', async () => {
       mockClient.resolveUser.mockResolvedValue(null);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssue')?.handler;
 
       const result = await handler!({
@@ -878,7 +874,7 @@ describe('issue-tools', () => {
       formatErrorSpy.mockClear();
       mockClient.createIssue.mockRejectedValue(new Error('422'));
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssue')!.handler;
 
       await handler({ project_id: 'p', subject: 's', fixed_version_id: 87 });
@@ -893,7 +889,7 @@ describe('issue-tools', () => {
     it('resolves multiple mappings', async () => {
       mockClient.createIssue.mockResolvedValue({ id: 1 });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssue')?.handler;
 
       await handler!({
@@ -921,7 +917,7 @@ describe('issue-tools', () => {
         new Error('Validation error: {"subject":["cannot be blank"]}')
       );
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssue')?.handler;
 
       const result = await handler!({
@@ -954,7 +950,7 @@ describe('issue-tools', () => {
 
       mockClient.updateIssue.mockResolvedValue(mockUpdatedIssue);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       const result = await handler!({
@@ -991,7 +987,7 @@ describe('issue-tools', () => {
         custom_fields: [{ id: 1, name: 'Version', value: '2.4' }],
       });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'updateIssue')!;
 
       const result = await tool.handler({ issue_id: 83432, fixed_version_id: 87 });
@@ -1014,7 +1010,7 @@ describe('issue-tools', () => {
       formatErrorSpy.mockClear();
       mockClient.updateIssue.mockRejectedValue(new Error('422'));
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')!.handler;
 
       await handler({ issue_id: 5, fixed_version_id: 87 });
@@ -1028,7 +1024,7 @@ describe('issue-tools', () => {
     it('resolves tracker and priority names the schema declares', async () => {
       mockClient.updateIssue.mockResolvedValue({ id: 5, subject: 's', status: { id: 1 } });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')!.handler;
 
       await handler({ issue_id: 5, tracker: 'feature', priority: 'high' });
@@ -1043,7 +1039,7 @@ describe('issue-tools', () => {
         status: { id: 3, name: 'Resolved' },
       });
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       await handler!({
@@ -1062,7 +1058,7 @@ describe('issue-tools', () => {
       });
       mockClient.resolveUser.mockResolvedValue(99);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       await handler!({
@@ -1077,7 +1073,7 @@ describe('issue-tools', () => {
     it('returns a teaching error instead of silently no-oping the reassignment', async () => {
       mockClient.resolveUser.mockResolvedValue(null);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       const result = await handler!({
@@ -1096,7 +1092,7 @@ describe('issue-tools', () => {
     it('handles non-existent issue', async () => {
       mockClient.updateIssue.mockRejectedValue(new Error('Resource not found in Redmine.'));
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       const result = await handler!({
@@ -1114,7 +1110,7 @@ describe('issue-tools', () => {
       mockClient.updateIssue.mockRejectedValue(new Error('Not found'));
       const formatErrorSpy = vi.spyOn(RedmineClient, 'formatError');
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       await handler!({ issue_id: 9999, subject: 'Updated' });
@@ -1125,7 +1121,7 @@ describe('issue-tools', () => {
 
   describe('write rules from the issue field table', () => {
     const toolOf = (name: string) =>
-      createIssueTools(mockClient as unknown as RedmineClient).find((t) => t.tool.name === name)!;
+      createIssueTools(clientOf(mockClient)).find((t) => t.tool.name === name)!;
     const textOf = (result: { content: unknown[] }) => (result.content[0] as { text: string }).text;
     const issueAfter = {
       id: 1,
@@ -1272,7 +1268,7 @@ describe('issue-tools', () => {
         issues: [{ id: 101 }, { id: 107 }],
         total_count: 2,
       });
-      const handler = createIssueTools(mockClient as unknown as RedmineClient).find(
+      const handler = createIssueTools(clientOf(mockClient)).find(
         (t) => t.tool.name === 'listIssueIds'
       )!.handler;
 
@@ -1302,7 +1298,7 @@ describe('issue-tools', () => {
     });
 
     it('rejects an invalid cf naming it and sends nothing', async () => {
-      const handler = createIssueTools(mockClient as unknown as RedmineClient).find(
+      const handler = createIssueTools(clientOf(mockClient)).find(
         (t) => t.tool.name === 'listIssueIds'
       )!.handler;
 
@@ -1319,7 +1315,7 @@ describe('issue-tools', () => {
     it('adds comment successfully', async () => {
       mockClient.commentIssue.mockResolvedValue(undefined);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'commentIssue')?.handler;
 
       const result = await handler!({
@@ -1341,7 +1337,7 @@ describe('issue-tools', () => {
     it('handles comment errors', async () => {
       mockClient.commentIssue.mockRejectedValue(new Error('Permission denied'));
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'commentIssue')?.handler;
 
       const result = await handler!({
@@ -1359,7 +1355,7 @@ describe('issue-tools', () => {
       mockClient.commentIssue.mockRejectedValue(new Error('Not found'));
       const formatErrorSpy = vi.spyOn(RedmineClient, 'formatError');
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'commentIssue')?.handler;
 
       await handler!({ issue_id: 1, notes: 'Comment' });
@@ -1369,8 +1365,8 @@ describe('issue-tools', () => {
   });
 
   describe('unconfigured client', () => {
-    it('returns error for all tools when client is null', async () => {
-      const tools = createIssueTools(null);
+    it('returns error for all tools when the credentials are not configured', async () => {
+      const tools = createIssueTools(unconfiguredClient);
 
       expect(tools).toHaveLength(6);
 
@@ -1394,7 +1390,7 @@ describe('issue-tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.listIssues.mockRejectedValue(scopeError);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listIssueIds');
       const result = await tool!.handler({});
 
@@ -1413,7 +1409,7 @@ describe('issue-tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.showIssue.mockRejectedValue(scopeError);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getIssueFull');
       const result = await tool!.handler({ issue_id: 1 });
 
@@ -1432,7 +1428,7 @@ describe('issue-tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.searchIssues.mockRejectedValue(scopeError);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'searchIssueIds');
       const result = await tool!.handler({ query: 'test' });
 
@@ -1451,7 +1447,7 @@ describe('issue-tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.createIssue.mockRejectedValue(scopeError);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createIssue');
       const result = await tool!.handler({ project_id: 'other-project', subject: 'Test' });
 
@@ -1470,7 +1466,7 @@ describe('issue-tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.updateIssue.mockRejectedValue(scopeError);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'updateIssue');
       const result = await tool!.handler({ issue_id: 1, subject: 'Updated' });
 
@@ -1489,7 +1485,7 @@ describe('issue-tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.commentIssue.mockRejectedValue(scopeError);
 
-      const tools = createIssueTools(mockClient as unknown as RedmineClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'commentIssue');
       const result = await tool!.handler({ issue_id: 1, notes: 'A comment' });
 

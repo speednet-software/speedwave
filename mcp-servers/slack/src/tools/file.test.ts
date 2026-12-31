@@ -3,6 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -42,16 +43,6 @@ function presentClients(): SlackClients {
     user: {} as never,
     tokenState: { accessToken: 'xoxp-test' },
     lock: new RefreshLock(),
-    _tokensStatus: 'present',
-  };
-}
-
-function unconfiguredClients(): SlackClients {
-  return {
-    user: {} as never,
-    tokenState: { accessToken: '' },
-    lock: new RefreshLock(),
-    _tokensStatus: 'missing',
   };
 }
 
@@ -229,7 +220,7 @@ describe('file-tools', () => {
 
   describe('createFileTools', () => {
     it('registers getFileContent, downloadFile and uploadFile with required metadata', () => {
-      const tools = createFileTools(presentClients());
+      const tools = createFileTools(clientOf(presentClients()));
       expect(tools.map((t) => t.tool.name)).toEqual([
         'getFileContent',
         'downloadFile',
@@ -274,7 +265,7 @@ describe('file-tools', () => {
     });
 
     it('returns NOT_CONFIGURED for every tool when the worker has no token', async () => {
-      const tools = createFileTools(unconfiguredClients());
+      const tools = createFileTools(unconfiguredClient);
 
       for (const { handler } of tools) {
         const result = await handler({

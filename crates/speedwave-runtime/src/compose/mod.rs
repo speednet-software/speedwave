@@ -412,8 +412,6 @@ fn render_text(
 
     yaml = browser::apply_browser_wiring(&yaml, collected.browser_port)?;
 
-    yaml = workers::apply_credentials_digests(&yaml, &collected.credentials_digests)?;
-
     harden_env_scalar_quoting(&yaml)
 }
 
@@ -1537,11 +1535,10 @@ mod tests {
 
     #[test]
     #[serial_test::serial(host_addressing)]
-    fn the_credentials_fingerprint_of_a_worker_follows_its_token_files_only() {
+    fn a_change_of_a_token_file_leaves_the_fingerprints_unchanged_and_adds_no_credentials_digest() {
         let data_dir = tempfile::tempdir().unwrap();
         let project_dir = tempfile::tempdir().unwrap();
         let project = "fingerprint-creds";
-        prepare::install_keys(data_dir.path(), project).unwrap();
         let resolved = anthropic_oauth_config();
         let integrations = ResolvedIntegrationsConfig {
             redmine: true,
@@ -1552,65 +1549,38 @@ mod tests {
         let bridges = HostBridgesInfo::default();
         let tokens = resolve_tokens_dir_in(data_dir.path(), project).join("redmine");
         std::fs::create_dir_all(&tokens).unwrap();
-        let print = |label: &str| {
-            let collected = collect_for_test(
+        let render = || {
+            render_in(
                 data_dir.path(),
                 project,
                 project_dir.path().to_str().unwrap(),
                 &resolved,
                 &integrations,
-                &bridges,
-                &bundle,
-            );
-            let salt = inputs::salt(
-                &speedwave_secret_store::SecretStore::open(data_dir.path()).unwrap(),
-                project,
+                None,
+                RenderInputs {
+                    bridges: &bridges,
+                    bundle_manifest: &bundle,
+                },
             )
-            .unwrap();
-            let prints = fingerprint::fingerprints(&collected.values, &salt);
-            assert!(!prints.is_empty(), "{label}");
-            prints
+            .unwrap()
         };
 
         std::fs::write(tokens.join("host_url"), "https://one.example").unwrap();
-        let first = print("first");
-        assert_eq!(first, print("repeat"));
-
+        let first = render();
         std::fs::write(tokens.join("host_url"), "https://two.example").unwrap();
-        let second = print("changed");
-
-        assert_ne!(
-            first["mcp-redmine"][fingerprint::CREDENTIALS],
-            second["mcp-redmine"][fingerprint::CREDENTIALS]
-        );
-        assert_eq!(first["mcp-slack"], second["mcp-slack"]);
-        assert_eq!(first["claude"], second["claude"]);
-        assert_eq!(first["proxy"], second["proxy"]);
-
-        let store = speedwave_secret_store::SecretStore::open(data_dir.path()).unwrap();
-        let put = |service: &str, field: &str, value: &str| {
-            let name =
-                speedwave_secret_store::SecretName::integration(project, service, field).unwrap();
-            store.write(&name, value).unwrap();
-        };
-        let startup_field = crate::secret_store::builtin_secret_fields("redmine")
-            .into_iter()
-            .find(|field| *field != "access_token")
+        let field = crate::secret_store::builtin_secret_fields("redmine")[0];
+        let name =
+            speedwave_secret_store::SecretName::integration(project, "redmine", field).unwrap();
+        speedwave_secret_store::SecretStore::open(data_dir.path())
+            .unwrap()
+            .write(&name, "secret-two")
             .unwrap();
-        put("slack", "access_token", "token-one");
-        put("redmine", startup_field, "secret-one");
-        let before = print("before");
-        put("slack", "access_token", "token-two");
-        let refreshed = print("refreshed");
-        put("redmine", startup_field, "secret-two");
-        let rotated = print("rotated");
+        let second = render();
 
-        assert_eq!(before["mcp-slack"], refreshed["mcp-slack"]);
-        assert_eq!(before["mcp-redmine"], refreshed["mcp-redmine"]);
-        assert_ne!(
-            refreshed["mcp-redmine"][fingerprint::CREDENTIALS],
-            rotated["mcp-redmine"][fingerprint::CREDENTIALS]
-        );
+        assert_eq!(first.fingerprints, second.fingerprints);
+        assert!(!first.fingerprints["mcp-redmine"].contains_key("credentials"));
+        assert!(!first.yaml.contains("SPW_CREDENTIALS_DIGEST"));
+        assert!(!second.yaml.contains("SPW_CREDENTIALS_DIGEST"));
     }
 
     #[test]

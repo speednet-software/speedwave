@@ -3,24 +3,19 @@
  * @module mcp-gitlab
  */
 
-import { bootWorker, ts, makeStandardHealthCheck } from '@speedwave/mcp-shared';
-import { initializeGitLabClient, type GitLabClient } from './client.js';
+import { bootWorker, ts } from '@speedwave/mcp-shared';
+import { GITLAB_CREDENTIALS, createGitLabClient } from './client.js';
 import { createToolDefinitions } from './tools/index.js';
 
-bootWorker<GitLabClient>({
+bootWorker({
   serverName: 'mcp-gitlab',
   version: '1.0.0',
   displayName: 'GitLab',
   authTokenEnv: 'MCP_GITLAB_AUTH_TOKEN',
   host: '0.0.0.0',
-  initClient: initializeGitLabClient,
-  makeTools: (client) => createToolDefinitions(client),
-  makeHealthCheck: (client) =>
-    client
-      ? makeStandardHealthCheck(client.statusTracker, 'GitLab')
-      : async () => {
-          throw new Error('GitLab client not configured');
-        },
+  credentials: GITLAB_CREDENTIALS,
+  makeClient: createGitLabClient,
+  makeTools: createToolDefinitions,
 }).catch((error) => {
   console.error(`${ts()} Fatal error:`, error);
   process.exit(1);

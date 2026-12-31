@@ -1,4 +1,4 @@
-import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug, openOnlyTabIn } from '../helpers/projects';
 import {
   openChat,
   sendMessageAndWait,
@@ -222,19 +222,22 @@ describe('Usage Ring + Popover', function () {
     let method = '';
 
     before(async function () {
-      this.timeout(600_000);
+      this.timeout(900_000);
       if ((await defaultProjectSlug()) !== ANTHROPIC_PROJECT) {
         await makeDefaultProject(ANTHROPIC_PROJECT);
       }
       await configureAnthropicApiKey(requireAnthropicKey());
       method = (await (await $('[data-testid="auth-status-method"]')).getText()).trim();
-      await openChat();
-      await startNewConversation();
+      await openOnlyTabIn(ANTHROPIC_PROJECT);
     });
 
     after(async function () {
-      this.timeout(600_000);
-      await removeAnthropicApiKey();
+      this.timeout(900_000);
+      try {
+        await openOnlyTabIn(ROUTED_PROJECT);
+      } finally {
+        await removeAnthropicApiKey();
+      }
     });
 
     it('shows the context window of a fresh session before the first turn', async function () {

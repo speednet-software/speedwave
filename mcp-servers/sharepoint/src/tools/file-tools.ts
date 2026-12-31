@@ -5,7 +5,6 @@
 import {
   Tool,
   ToolDefinition,
-  notConfiguredMessage,
   READ_ONLY_ANNOTATIONS,
   WORKSPACE_WRITE_ANNOTATIONS,
   WRITE_ANNOTATIONS,
@@ -13,8 +12,9 @@ import {
   META_KEYS,
   missingParamResult,
   teachingToolResult,
+  type GetClient,
 } from '@speedwave/mcp-shared';
-import { withValidation, ToolResult } from './validation.js';
+import { withValidation, withClient, ToolResult } from './validation.js';
 import { SharePointClient, GraphApiError } from '../client.js';
 
 /**
@@ -396,34 +396,21 @@ export async function handleUploadFile(
 
 /**
  * Create file-related tool definitions
- * @param client - SharePoint client instance
+ * @param getClient - Returns the SharePoint client for one call
  */
-export function createFileTools(client: SharePointClient | null): ToolDefinition[] {
-  const withClient =
-    <T>(handler: (c: SharePointClient, p: T) => Promise<ToolResult>) =>
-    async (params: T): Promise<ToolResult> => {
-      if (!client) {
-        return {
-          success: false,
-          error: {
-            code: 'NOT_CONFIGURED',
-            message: notConfiguredMessage('SharePoint'),
-          },
-        };
-      }
-      return handler(client, params);
-    };
+export function createFileTools(getClient: GetClient<SharePointClient>): ToolDefinition[] {
+  const gate = withClient(getClient);
 
   return [
     {
       tool: listFileIdsTool,
-      handler: withValidation<{ path?: string }>(withClient(handleListFileIds)),
+      handler: withValidation<{ path?: string }>(gate(handleListFileIds)),
     },
     {
       tool: getFileFullTool,
-      handler: withValidation<{ file_id: string }>(withClient(handleGetFileFull)),
+      handler: withValidation<{ file_id: string }>(gate(handleGetFileFull)),
     },
-    { tool: downloadFileTool, handler: withValidation(withClient(handleDownloadFile)) },
-    { tool: uploadFileTool, handler: withValidation(withClient(handleUploadFile)) },
+    { tool: downloadFileTool, handler: withValidation(gate(handleDownloadFile)) },
+    { tool: uploadFileTool, handler: withValidation(gate(handleUploadFile)) },
   ];
 }

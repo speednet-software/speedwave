@@ -4,6 +4,7 @@
  */
 
 import { request, Dispatcher } from 'undici';
+import type { CredentialFields, Credentials } from '@speedwave/mcp-shared';
 import {
   BASE_URL,
   MAX_OUTPUT_TOKENS,
@@ -25,22 +26,11 @@ export interface Context7ClientOptions {
   dispatcher?: Dispatcher;
 }
 
-/** Typed error thrown for non-retryable Context7 failures. */
-export class Context7Error extends Error {
-  /** HTTP status from Context7 (0 when no response). */
+class Context7Error extends Error {
   readonly status: number;
-  /** Quota tier reported by the server (when available). */
   readonly tier: QuotaTier;
-  /** Whether {@link Context7Client} should retry transparently. */
   readonly retryable: boolean;
 
-  /**
-   * Build a typed Context7 error with HTTP status and quota tier preserved.
-   * @param message - Human-readable error message
-   * @param status - HTTP status code (0 when no response)
-   * @param tier - Quota tier reported by the server
-   * @param retryable - Whether the client should retry the call
-   */
   constructor(message: string, status: number, tier: QuotaTier, retryable: boolean) {
     super(message);
     this.name = 'Context7Error';
@@ -50,6 +40,8 @@ export class Context7Error extends Error {
   }
 }
 
+export const CONTEXT7_CREDENTIALS: CredentialFields = { required: [], optional: ['api_key'] };
+
 /** Retryable transient statuses (5xx). */
 const RETRY_STATUS = new Set([500, 502, 503, 504]);
 
@@ -58,6 +50,22 @@ const MAX_RETRIES = 3;
 
 /** Base for exponential backoff. */
 const RETRY_BASE_DELAY_MS = 1_000;
+
+/**
+ * Builds the Context7 client from the credential values.
+ * @param credentials - Values read for {@link CONTEXT7_CREDENTIALS}
+ */
+export function createContext7Client(credentials: Credentials): Context7Client {
+  return new Context7Client({ apiKey: credentials.api_key });
+}
+
+/**
+ * Message of a failed tool call.
+ * @param error - The thrown value
+ */
+export function formatContext7Error(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /**
  * REST client wrapping Context7's search and context endpoints.

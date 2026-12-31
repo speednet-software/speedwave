@@ -9,6 +9,7 @@ import {
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitLabClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -114,13 +115,13 @@ const createLabelTool: Tool = {
 
 /**
  * Builds the GitLab label tool definitions.
- * @param client - GitLab client instance
+ * @param getClient - Returns the current GitLab client
  */
-export function createLabelTools(client: GitLabClient | null): ToolDefinition[] {
+export function createLabelTools(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [
     {
       tool: listLabelsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, ...options } = params as {
           project_id: string | number;
           search?: string;
@@ -132,7 +133,7 @@ export function createLabelTools(client: GitLabClient | null): ToolDefinition[] 
     },
     {
       tool: createLabelTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, ...options } = params as {
           project_id: string | number;
           name: string;

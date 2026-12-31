@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage } from '@speedwave/mcp-shared';
 import { createTimeEntryTools } from './time-entry-tools.js';
 import { RedmineClient, ProjectScopeError } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   listTimeEntries: Mock;
@@ -61,7 +62,7 @@ describe('time-entry-tools', () => {
         total_count: 2,
       });
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listTimeEntries')?.handler;
 
       const result = await handler!({});
@@ -83,7 +84,7 @@ describe('time-entry-tools', () => {
         total_count: 0,
       });
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listTimeEntries')?.handler;
 
       await handler!({ issue_id: 123 });
@@ -99,7 +100,7 @@ describe('time-entry-tools', () => {
         total_count: 0,
       });
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listTimeEntries')?.handler;
 
       await handler!({ project_id: 'my-project' });
@@ -115,7 +116,7 @@ describe('time-entry-tools', () => {
         total_count: 0,
       });
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listTimeEntries')?.handler;
 
       await handler!({
@@ -135,7 +136,7 @@ describe('time-entry-tools', () => {
         total_count: 0,
       });
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listTimeEntries')?.handler;
 
       await handler!({
@@ -152,7 +153,7 @@ describe('time-entry-tools', () => {
     it("passes user_id: 'me' through verbatim without resolving it", async () => {
       mockClient.listTimeEntries.mockResolvedValue({ time_entries: [], total_count: 0 });
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listTimeEntries')?.handler;
 
       await handler!({ user_id: 'me' });
@@ -163,7 +164,7 @@ describe('time-entry-tools', () => {
     it('forwards an oversized limit unchanged (the client owns clamping, not the handler)', async () => {
       mockClient.listTimeEntries.mockResolvedValue({ time_entries: [], total_count: 0 });
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listTimeEntries')?.handler;
 
       await handler!({ limit: 5000 });
@@ -174,7 +175,7 @@ describe('time-entry-tools', () => {
     it('forwards a non-numeric limit unchanged (the client owns clamping, not the handler)', async () => {
       mockClient.listTimeEntries.mockResolvedValue({ time_entries: [], total_count: 0 });
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listTimeEntries')?.handler;
 
       await handler!({ limit: 'not-a-number' });
@@ -185,7 +186,7 @@ describe('time-entry-tools', () => {
     it('handles API errors', async () => {
       mockClient.listTimeEntries.mockRejectedValue(new Error('Network error'));
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listTimeEntries')?.handler;
 
       const result = await handler!({});
@@ -202,7 +203,7 @@ describe('time-entry-tools', () => {
         total_count: 0,
       });
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listTimeEntries')?.handler;
 
       const result = await handler!({});
@@ -235,7 +236,7 @@ describe('time-entry-tools', () => {
 
       mockClient.createTimeEntry.mockResolvedValue(mockCreatedEntry);
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createTimeEntry')?.handler;
 
       const result = await handler!({
@@ -273,7 +274,7 @@ describe('time-entry-tools', () => {
 
       mockClient.createTimeEntry.mockResolvedValue(mockCreatedEntry);
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createTimeEntry')?.handler;
 
       await handler!({
@@ -290,7 +291,7 @@ describe('time-entry-tools', () => {
     it('resolves activity name to activity_id', async () => {
       mockClient.createTimeEntry.mockResolvedValue({ id: 1 });
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createTimeEntry')?.handler;
 
       await handler!({
@@ -309,7 +310,7 @@ describe('time-entry-tools', () => {
     it('creates time entry with custom spent_on date', async () => {
       mockClient.createTimeEntry.mockResolvedValue({ id: 1 });
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createTimeEntry')?.handler;
 
       await handler!({
@@ -328,7 +329,7 @@ describe('time-entry-tools', () => {
     it('handles all parameters together', async () => {
       mockClient.createTimeEntry.mockResolvedValue({ id: 1 });
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createTimeEntry')?.handler;
 
       await handler!({
@@ -353,7 +354,7 @@ describe('time-entry-tools', () => {
         new Error('Validation error: {"hours":["must be greater than 0"]}')
       );
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createTimeEntry')?.handler;
 
       const result = await handler!({
@@ -374,7 +375,7 @@ describe('time-entry-tools', () => {
         new Error('Validation error: hours must be positive')
       );
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createTimeEntry')?.handler;
 
       const result = await handler!({
@@ -393,7 +394,7 @@ describe('time-entry-tools', () => {
     it('updates time entry successfully', async () => {
       mockClient.updateTimeEntry.mockResolvedValue(undefined);
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateTimeEntry')?.handler;
 
       const result = await handler!({
@@ -418,7 +419,7 @@ describe('time-entry-tools', () => {
     it('updates activity using name mapping', async () => {
       mockClient.updateTimeEntry.mockResolvedValue(undefined);
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateTimeEntry')?.handler;
 
       await handler!({
@@ -435,7 +436,7 @@ describe('time-entry-tools', () => {
     it('updates comments', async () => {
       mockClient.updateTimeEntry.mockResolvedValue(undefined);
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateTimeEntry')?.handler;
 
       await handler!({
@@ -452,7 +453,7 @@ describe('time-entry-tools', () => {
     it('updates multiple fields at once', async () => {
       mockClient.updateTimeEntry.mockResolvedValue(undefined);
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateTimeEntry')?.handler;
 
       await handler!({
@@ -473,7 +474,7 @@ describe('time-entry-tools', () => {
     it('handles non-existent time entry', async () => {
       mockClient.updateTimeEntry.mockRejectedValue(new Error('Resource not found in Redmine.'));
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateTimeEntry')?.handler;
 
       const result = await handler!({
@@ -491,7 +492,7 @@ describe('time-entry-tools', () => {
       mockClient.updateTimeEntry.mockRejectedValue(new Error('Not found'));
       const formatErrorSpy = vi.spyOn(RedmineClient, 'formatError');
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateTimeEntry')?.handler;
 
       await handler!({ time_entry_id: 9999, hours: 2.0 });
@@ -502,7 +503,7 @@ describe('time-entry-tools', () => {
     it('handles permission errors', async () => {
       mockClient.updateTimeEntry.mockRejectedValue(new Error('Permission denied'));
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateTimeEntry')?.handler;
 
       const result = await handler!({
@@ -519,7 +520,7 @@ describe('time-entry-tools', () => {
 
   describe('unconfigured client', () => {
     it('returns error for all tools when client is null', async () => {
-      const tools = createTimeEntryTools(null);
+      const tools = createTimeEntryTools(unconfiguredClient);
 
       expect(tools).toHaveLength(3);
 
@@ -543,7 +544,7 @@ describe('time-entry-tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.listTimeEntries.mockRejectedValue(scopeError);
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listTimeEntries');
       const result = await tool!.handler({});
 
@@ -562,7 +563,7 @@ describe('time-entry-tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.createTimeEntry.mockRejectedValue(scopeError);
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createTimeEntry');
       const result = await tool!.handler({ issue_id: 10, hours: 1.5 });
 
@@ -581,7 +582,7 @@ describe('time-entry-tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.updateTimeEntry.mockRejectedValue(scopeError);
 
-      const tools = createTimeEntryTools(mockClient as unknown as RedmineClient);
+      const tools = createTimeEntryTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'updateTimeEntry');
       const result = await tool!.handler({ time_entry_id: 1, hours: 2.0 });
 

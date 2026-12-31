@@ -6,12 +6,12 @@
 import {
   Tool,
   ToolDefinition,
-  notConfiguredMessage,
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
-import { withValidation, validateGraphId, ToolResult } from './validation.js';
+import { withValidation, withClient, validateGraphId, ToolResult } from './validation.js';
 import { SharePointClient } from '../client.js';
 import {
   PagesClient,
@@ -985,32 +985,19 @@ async function handleAddImageWebPart(
 
 /**
  * Build the page tool definitions.
- * @param client - Configured SharePoint client, or null when not configured.
+ * @param getClient - Returns the SharePoint client for one call
  */
-export function createPageTools(client: SharePointClient | null): ToolDefinition[] {
-  const withClient =
-    <T>(handler: (c: SharePointClient, p: T) => Promise<ToolResult>) =>
-    async (params: T): Promise<ToolResult> => {
-      if (!client) {
-        return {
-          success: false,
-          error: {
-            code: 'NOT_CONFIGURED',
-            message: notConfiguredMessage('SharePoint'),
-          },
-        };
-      }
-      return handler(client, params);
-    };
+export function createPageTools(getClient: GetClient<SharePointClient>): ToolDefinition[] {
+  const gate = withClient(getClient);
 
   return [
     {
       tool: listPagesTool,
-      handler: withValidation<Record<string, never>>(withClient((c) => handleListPages(c))),
+      handler: withValidation<Record<string, never>>(gate((c) => handleListPages(c))),
     },
     {
       tool: getPageTool,
-      handler: withValidation<{ pageId: string }>(withClient(handleGetPage)),
+      handler: withValidation<{ pageId: string }>(gate(handleGetPage)),
     },
     {
       tool: createPageTool,
@@ -1018,12 +1005,12 @@ export function createPageTools(client: SharePointClient | null): ToolDefinition
         title: string;
         name: string;
         canvasLayout?: CanvasLayout;
-      }>(withClient(handleCreatePage)),
+      }>(gate(handleCreatePage)),
     },
     {
       tool: updatePageTool,
       handler: withValidation<{ pageId: string; canvasLayout: CanvasLayout }>(
-        withClient(handleUpdatePage)
+        gate(handleUpdatePage)
       ),
     },
     {
@@ -1033,7 +1020,7 @@ export function createPageTools(client: SharePointClient | null): ToolDefinition
         sectionIndex: number;
         columnIndex: number;
         innerHtml: string;
-      }>(withClient(handleAddWebPart)),
+      }>(gate(handleAddWebPart)),
     },
     {
       tool: updateWebPartTool,
@@ -1041,17 +1028,15 @@ export function createPageTools(client: SharePointClient | null): ToolDefinition
         pageId: string;
         webPartId: string;
         innerHtml: string;
-      }>(withClient(handleUpdateWebPart)),
+      }>(gate(handleUpdateWebPart)),
     },
     {
       tool: removeWebPartTool,
-      handler: withValidation<{ pageId: string; webPartId: string }>(
-        withClient(handleRemoveWebPart)
-      ),
+      handler: withValidation<{ pageId: string; webPartId: string }>(gate(handleRemoveWebPart)),
     },
     {
       tool: publishPageTool,
-      handler: withValidation<{ pageId: string }>(withClient(handlePublishPage)),
+      handler: withValidation<{ pageId: string }>(gate(handlePublishPage)),
     },
     {
       tool: generateTableOfContentsTool,
@@ -1062,7 +1047,7 @@ export function createPageTools(client: SharePointClient | null): ToolDefinition
         title?: string;
         minLevel?: number;
         maxLevel?: number;
-      }>(withClient(handleGenerateTableOfContents)),
+      }>(gate(handleGenerateTableOfContents)),
     },
     {
       tool: addImageWebPartTool,
@@ -1076,7 +1061,7 @@ export function createPageTools(client: SharePointClient | null): ToolDefinition
         overlayText?: string;
         alignment?: 'Left' | 'Center' | 'Right';
         fixAspectRatio?: boolean;
-      }>(withClient(handleAddImageWebPart)),
+      }>(gate(handleAddImageWebPart)),
     },
   ];
 }

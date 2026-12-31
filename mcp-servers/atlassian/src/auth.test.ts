@@ -1,46 +1,45 @@
-/**
- * Tests for Atlassian credential loading and the auth-token wiring.
- */
-
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import http from 'node:http';
 import { createMCPServer } from '@speedwave/mcp-shared';
+import { atlassianConfig } from './auth.js';
 
-const readFileMock = vi.fn();
-vi.mock('node:fs', () => ({
-  promises: {
-    readFile: (...args: unknown[]) => readFileMock(...args),
-  },
-}));
+const BASE = {
+  site_url: 'https://acme.atlassian.net',
+  email: 'bot@acme.com',
+  api_token: 'ATATT3xSecret',
+};
 
-import { normalizeSiteUrl, readCredentials } from './auth.js';
-
-/** Build an fs.readFile mock that resolves files from a map and ENOENTs the rest. */
-function fsFrom(files: Record<string, string>): void {
-  readFileMock.mockImplementation(async (p: string) => {
-    const name = p.split('/').pop()!;
-    if (name in files) return files[name];
-    const err = new Error(`ENOENT: ${p}`) as NodeJS.ErrnoException;
-    err.code = 'ENOENT';
-    throw err;
+describe('atlassianConfig', () => {
+  it('maps the credential values to the worker configuration', () => {
+    expect(atlassianConfig(BASE)).toEqual({
+      siteUrl: 'https://acme.atlassian.net',
+      email: 'bot@acme.com',
+      apiToken: 'ATATT3xSecret',
+      jiraProjectKeys: [],
+      confluenceSpaceKeys: [],
+    });
   });
-}
 
-beforeEach(() => {
-  readFileMock.mockReset();
-});
-
-describe('normalizeSiteUrl', () => {
-  it('accepts a bare https://*.atlassian.net URL', () => {
-    expect(normalizeSiteUrl('https://acme.atlassian.net')).toBe('https://acme.atlassian.net');
+  it('parses allowlists (comma and whitespace separated, deduped, upper-cased)', () => {
+    const cfg = atlassianConfig({
+      ...BASE,
+      jira_project_keys: 'proj, ops\nproj',
+      confluence_space_keys: 'dev docs',
+    });
+    expect(cfg.jiraProjectKeys).toEqual(['PROJ', 'OPS']);
+    expect(cfg.confluenceSpaceKeys).toEqual(['DEV', 'DOCS']);
   });
 
   it('lower-cases the host and strips a trailing slash', () => {
-    expect(normalizeSiteUrl('https://ACME.Atlassian.Net/')).toBe('https://acme.atlassian.net');
+    expect(atlassianConfig({ ...BASE, site_url: 'https://ACME.Atlassian.Net/' }).siteUrl).toBe(
+      'https://acme.atlassian.net'
+    );
   });
 
   it('accepts explicit port 443', () => {
-    expect(normalizeSiteUrl('https://acme.atlassian.net:443')).toBe('https://acme.atlassian.net');
+    expect(atlassianConfig({ ...BASE, site_url: 'https://acme.atlassian.net:443' }).siteUrl).toBe(
+      'https://acme.atlassian.net'
+    );
   });
 
   it.each([
@@ -51,110 +50,8 @@ describe('normalizeSiteUrl', () => {
     ['non-default port', 'https://acme.atlassian.net:8443'],
     ['has a path', 'https://acme.atlassian.net/wiki'],
     ['not a URL at all', 'acme.atlassian.net'],
-    ['empty string', ''],
   ])('rejects %s', (_label, input) => {
-    expect(normalizeSiteUrl(input)).toBeNull();
-  });
-});
-
-describe('readCredentials', () => {
-  it('returns the full config when all required files are present', async () => {
-    fsFrom({
-      site_url: 'https://acme.atlassian.net\n',
-      email: 'bot@acme.com\n',
-      api_token: 'ATATT3xSecret\n',
-    });
-    expect(await readCredentials()).toEqual({
-      siteUrl: 'https://acme.atlassian.net',
-      email: 'bot@acme.com',
-      apiToken: 'ATATT3xSecret',
-      jiraProjectKeys: [],
-      confluenceSpaceKeys: [],
-    });
-  });
-
-  it('parses optional allowlists (comma + whitespace separated, deduped, upper-cased)', async () => {
-    fsFrom({
-      site_url: 'https://acme.atlassian.net',
-      email: 'bot@acme.com',
-      api_token: 'ATATT3xSecret',
-      jira_project_keys: 'proj, ops\nproj',
-      confluence_space_keys: 'dev docs',
-    });
-    const cfg = await readCredentials();
-    expect(cfg?.jiraProjectKeys).toEqual(['PROJ', 'OPS']);
-    expect(cfg?.confluenceSpaceKeys).toEqual(['DEV', 'DOCS']);
-  });
-
-  it('treats an empty allowlist file as unrestricted', async () => {
-    fsFrom({
-      site_url: 'https://acme.atlassian.net',
-      email: 'bot@acme.com',
-      api_token: 'ATATT3xSecret',
-      jira_project_keys: '   \n',
-    });
-    expect((await readCredentials())?.jiraProjectKeys).toEqual([]);
-  });
-
-  it('returns null when site_url is missing', async () => {
-    fsFrom({ email: 'bot@acme.com', api_token: 'ATATT3xSecret' });
-    expect(await readCredentials()).toBeNull();
-  });
-
-  it('returns null when email is missing', async () => {
-    fsFrom({ site_url: 'https://acme.atlassian.net', api_token: 'ATATT3xSecret' });
-    expect(await readCredentials()).toBeNull();
-  });
-
-  it('returns null when email is empty', async () => {
-    fsFrom({ site_url: 'https://acme.atlassian.net', email: '  ', api_token: 'ATATT3xSecret' });
-    expect(await readCredentials()).toBeNull();
-  });
-
-  it('returns null when api_token is empty', async () => {
-    fsFrom({ site_url: 'https://acme.atlassian.net', email: 'bot@acme.com', api_token: '   ' });
-    expect(await readCredentials()).toBeNull();
-  });
-
-  it('returns null when site_url is invalid', async () => {
-    fsFrom({
-      site_url: 'https://jira.internal.example.com',
-      email: 'bot@acme.com',
-      api_token: 'ATATT3xSecret',
-    });
-    expect(await readCredentials()).toBeNull();
-  });
-
-  it('returns null and logs when a required file errors non-ENOENT', async () => {
-    readFileMock.mockImplementation(async (p: string) => {
-      const name = p.split('/').pop()!;
-      if (name === 'site_url') {
-        const err = new Error('EACCES') as NodeJS.ErrnoException;
-        err.code = 'EACCES';
-        throw err;
-      }
-      return 'x';
-    });
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    expect(await readCredentials()).toBeNull();
-    warn.mockRestore();
-  });
-
-  it('logs but does not throw when an allowlist file errors non-ENOENT', async () => {
-    readFileMock.mockImplementation(async (p: string) => {
-      const name = p.split('/').pop()!;
-      if (name === 'site_url') return 'https://acme.atlassian.net';
-      if (name === 'email') return 'bot@acme.com';
-      if (name === 'api_token') return 'ATATT3xSecret';
-      const err = new Error('EIO') as NodeJS.ErrnoException;
-      err.code = 'EIO';
-      throw err;
-    });
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const cfg = await readCredentials();
-    expect(cfg?.jiraProjectKeys).toEqual([]);
-    expect(cfg?.confluenceSpaceKeys).toEqual([]);
-    warn.mockRestore();
+    expect(() => atlassianConfig({ ...BASE, site_url: input })).toThrow(/site_url/);
   });
 });
 

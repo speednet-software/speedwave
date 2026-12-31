@@ -7,6 +7,7 @@ import { notConfiguredMessage, META_KEYS } from '@speedwave/mcp-shared';
 import { createIssueTools } from './issue-tools.js';
 import type { GitHubClient } from '../client.js';
 import { TOOL_NAMES } from '../tool-names.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   listIssues: Mock;
@@ -69,11 +70,11 @@ describe('issue-tools', () => {
   });
 
   it('exposes exactly the 5 expected tools', () => {
-    expect(createIssueTools(null).map((t) => t.tool.name)).toEqual(ALL_TOOLS);
+    expect(createIssueTools(unconfiguredClient).map((t) => t.tool.name)).toEqual(ALL_TOOLS);
   });
 
   it('eagerly loads only listIssues', () => {
-    const tools = createIssueTools(null);
+    const tools = createIssueTools(unconfiguredClient);
     expect(tools.find((t) => t.tool.name === 'listIssues')!.tool._meta).toEqual({
       [META_KEYS.DEFER_LOADING]: false,
       [META_KEYS.USER_SCOPED]: true,
@@ -88,7 +89,7 @@ describe('issue-tools', () => {
 
   describe('unconfigured client', () => {
     it.each(ALL_TOOLS)('returns not-configured error for %s', async (name) => {
-      const handler = findHandler(createIssueTools(null), name);
+      const handler = findHandler(createIssueTools(unconfiguredClient), name);
       const result = await handler({
         owner: 'octocat',
         repo: 'hello-world',
@@ -106,10 +107,7 @@ describe('issue-tools', () => {
         rawIssue(1),
         rawIssue(2, { labels: [], assignees: [] }),
       ]);
-      const handler = findHandler(
-        createIssueTools(client as unknown as GitHubClient),
-        'listIssues'
-      );
+      const handler = findHandler(createIssueTools(clientOf(client)), 'listIssues');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
 
@@ -125,10 +123,7 @@ describe('issue-tools', () => {
     it('forwards state/labels/assignee/creator/limit filters', async () => {
       const client = createMockClient();
       client.listIssues.mockResolvedValue([]);
-      const handler = findHandler(
-        createIssueTools(client as unknown as GitHubClient),
-        'listIssues'
-      );
+      const handler = findHandler(createIssueTools(clientOf(client)), 'listIssues');
 
       await handler({
         owner: 'octocat',
@@ -152,10 +147,7 @@ describe('issue-tools', () => {
     it('returns an empty list with count 0', async () => {
       const client = createMockClient();
       client.listIssues.mockResolvedValue([]);
-      const handler = findHandler(
-        createIssueTools(client as unknown as GitHubClient),
-        'listIssues'
-      );
+      const handler = findHandler(createIssueTools(clientOf(client)), 'listIssues');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
 
@@ -165,10 +157,7 @@ describe('issue-tools', () => {
     it('returns an error result when the client throws', async () => {
       const client = createMockClient();
       client.listIssues.mockRejectedValue(new Error('list fail'));
-      const handler = findHandler(
-        createIssueTools(client as unknown as GitHubClient),
-        'listIssues'
-      );
+      const handler = findHandler(createIssueTools(clientOf(client)), 'listIssues');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world' });
 
@@ -184,7 +173,7 @@ describe('issue-tools', () => {
       const client = createMockClient();
       const issue = rawIssue(7);
       client.getIssue.mockResolvedValue(issue);
-      const handler = findHandler(createIssueTools(client as unknown as GitHubClient), 'getIssue');
+      const handler = findHandler(createIssueTools(clientOf(client)), 'getIssue');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', number: 7 });
 
@@ -195,7 +184,7 @@ describe('issue-tools', () => {
     it('returns an error result on 404', async () => {
       const client = createMockClient();
       client.getIssue.mockRejectedValue({ status: 404 });
-      const handler = findHandler(createIssueTools(client as unknown as GitHubClient), 'getIssue');
+      const handler = findHandler(createIssueTools(clientOf(client)), 'getIssue');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', number: 999 });
 
@@ -214,10 +203,7 @@ describe('issue-tools', () => {
         body: undefined,
       });
       client.createIssue.mockResolvedValue(created);
-      const handler = findHandler(
-        createIssueTools(client as unknown as GitHubClient),
-        'createIssue'
-      );
+      const handler = findHandler(createIssueTools(clientOf(client)), 'createIssue');
 
       const result = await handler({
         owner: 'octocat',
@@ -234,10 +220,7 @@ describe('issue-tools', () => {
     it('forwards body, labels, and assignees', async () => {
       const client = createMockClient();
       client.createIssue.mockResolvedValue(rawIssue(11));
-      const handler = findHandler(
-        createIssueTools(client as unknown as GitHubClient),
-        'createIssue'
-      );
+      const handler = findHandler(createIssueTools(clientOf(client)), 'createIssue');
 
       await handler({
         owner: 'octocat',
@@ -259,10 +242,7 @@ describe('issue-tools', () => {
     it('returns an error result on 422', async () => {
       const client = createMockClient();
       client.createIssue.mockRejectedValue({ status: 422, message: 'title required' });
-      const handler = findHandler(
-        createIssueTools(client as unknown as GitHubClient),
-        'createIssue'
-      );
+      const handler = findHandler(createIssueTools(clientOf(client)), 'createIssue');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', title: '' });
 
@@ -278,10 +258,7 @@ describe('issue-tools', () => {
       const client = createMockClient();
       const updated = rawIssue(5, { title: 'Refined title', state: 'closed' });
       client.updateIssue.mockResolvedValue(updated);
-      const handler = findHandler(
-        createIssueTools(client as unknown as GitHubClient),
-        'updateIssue'
-      );
+      const handler = findHandler(createIssueTools(clientOf(client)), 'updateIssue');
 
       const result = await handler({
         owner: 'octocat',
@@ -307,10 +284,7 @@ describe('issue-tools', () => {
     it('passes an empty options object when only owner/repo/number are given', async () => {
       const client = createMockClient();
       client.updateIssue.mockResolvedValue(rawIssue(5));
-      const handler = findHandler(
-        createIssueTools(client as unknown as GitHubClient),
-        'updateIssue'
-      );
+      const handler = findHandler(createIssueTools(clientOf(client)), 'updateIssue');
 
       await handler({ owner: 'octocat', repo: 'hello-world', number: 5 });
 
@@ -320,10 +294,7 @@ describe('issue-tools', () => {
     it('returns an error result when the client throws', async () => {
       const client = createMockClient();
       client.updateIssue.mockRejectedValue(new Error('update fail'));
-      const handler = findHandler(
-        createIssueTools(client as unknown as GitHubClient),
-        'updateIssue'
-      );
+      const handler = findHandler(createIssueTools(clientOf(client)), 'updateIssue');
 
       const result = await handler({
         owner: 'octocat',
@@ -344,10 +315,7 @@ describe('issue-tools', () => {
       const client = createMockClient();
       const closed = rawIssue(3, { state: 'closed' });
       client.closeIssue.mockResolvedValue(closed);
-      const handler = findHandler(
-        createIssueTools(client as unknown as GitHubClient),
-        'closeIssue'
-      );
+      const handler = findHandler(createIssueTools(clientOf(client)), 'closeIssue');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', number: 3 });
 
@@ -358,10 +326,7 @@ describe('issue-tools', () => {
     it('returns an error result on permission denied', async () => {
       const client = createMockClient();
       client.closeIssue.mockRejectedValue({ status: 403, response: { headers: {} } });
-      const handler = findHandler(
-        createIssueTools(client as unknown as GitHubClient),
-        'closeIssue'
-      );
+      const handler = findHandler(createIssueTools(clientOf(client)), 'closeIssue');
 
       const result = await handler({ owner: 'octocat', repo: 'hello-world', number: 3 });
 

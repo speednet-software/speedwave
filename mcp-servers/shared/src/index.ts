@@ -52,16 +52,8 @@ export {
   HOST_GATEWAY_ALIAS,
 } from './security.js';
 
-export {
-  withResultValidation,
-  withClientValidation,
-  withDeclaredParams,
-} from './tool-validation.js';
-export type {
-  ToolResult,
-  ClientValidationOptions,
-  ResultValidationOptions,
-} from './tool-validation.js';
+export { withResultValidation, withClientGetter, withDeclaredParams } from './tool-validation.js';
+export type { ToolResult, ResultValidationOptions } from './tool-validation.js';
 
 export { handleMCPPost, handleMCPDelete, readSessionId } from './transport.js';
 
@@ -83,7 +75,11 @@ export {
 export type { MCPServerAuth, MCPServerOptions, MCPServer } from './server.js';
 
 export { bootWorker } from './boot.js';
-export type { BootWorkerOptions, NotConfiguredPolicy } from './boot.js';
+
+export type { CredentialFields, Credentials } from './credentials.js';
+
+export { clientIfConfigured, NotConfiguredError } from './client-getter.js';
+export type { GetClient } from './client-getter.js';
 
 export { TIMEOUTS } from './timeouts.js';
 
@@ -113,9 +109,6 @@ export type {
 export { META_KEYS, metaValue } from './meta-keys.js';
 export type { MetaKey } from './meta-keys.js';
 
-export { retryAsync } from './retry.js';
-export type { RetryOptions } from './retry.js';
-
 export { writeRestrictedSecret } from './restricted-write.js';
 
 export {
@@ -134,19 +127,11 @@ export type {
   AuthedTokenState,
 } from './oauth-authed-request.js';
 
-export {
-  ConnectionStatusTracker,
-  makeStandardHealthCheck,
-  backgroundConnectionTest,
-  DEFAULT_WARMUP_MS,
-} from './health-status.js';
-export type { ConnectionStatus, HealthStatus } from './health-status.js';
+export { ConnectionStatusTracker } from './health-status.js';
+export type { HealthStatus } from './health-status.js';
 
 export { memoizedPromise } from './promise-memo.js';
 export type { MemoizedPromiseOptions } from './promise-memo.js';
-
-export { classifyConnectionError } from './connection-test.js';
-export type { ConnectionTestResult, ConnectionErrorType } from './connection-test.js';
 
 export {
   readWorkspaceFile,

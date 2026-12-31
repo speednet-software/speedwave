@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage } from '@speedwave/mcp-shared';
 import { createProjectTools } from './project-tools.js';
-import { expectEmittedKeysDeclared } from './test-helpers.js';
+import { expectEmittedKeysDeclared, clientOf, unconfiguredClient } from './test-helpers.js';
 import { RedmineClient, ProjectScopeError } from '../client.js';
 
 type MockClient = {
@@ -39,7 +39,7 @@ describe('Project Tools', () => {
 
   describe('when client is null', () => {
     it('should return unconfigured error for list_project_ids', async () => {
-      const tools = createProjectTools(null);
+      const tools = createProjectTools(unconfiguredClient);
       const listProjectIdsTool = tools.find((t) => t.tool.name === 'listProjectIds');
       expect(listProjectIdsTool).toBeDefined();
 
@@ -56,7 +56,7 @@ describe('Project Tools', () => {
     });
 
     it('should return unconfigured error for get_project_full', async () => {
-      const tools = createProjectTools(null);
+      const tools = createProjectTools(unconfiguredClient);
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
       expect(getProjectFullTool).toBeDefined();
 
@@ -73,7 +73,7 @@ describe('Project Tools', () => {
     });
 
     it('should return unconfigured error for search_project_ids', async () => {
-      const tools = createProjectTools(null);
+      const tools = createProjectTools(unconfiguredClient);
       const searchProjectIdsTool = tools.find((t) => t.tool.name === 'searchProjectIds');
       expect(searchProjectIdsTool).toBeDefined();
 
@@ -117,7 +117,7 @@ describe('Project Tools', () => {
       };
       mockClient.listProjects.mockResolvedValue(mockResponse);
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const listProjectIdsTool = tools.find((t) => t.tool.name === 'listProjectIds');
 
       const result = await listProjectIdsTool!.handler({});
@@ -167,7 +167,7 @@ describe('Project Tools', () => {
       };
       mockClient.listProjects.mockResolvedValue(mockResponse);
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const listProjectIdsTool = tools.find((t) => t.tool.name === 'listProjectIds');
 
       const result = await listProjectIdsTool!.handler({ status: 'active' });
@@ -214,7 +214,7 @@ describe('Project Tools', () => {
       };
       mockClient.listProjects.mockResolvedValue(mockResponse);
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const listProjectIdsTool = tools.find((t) => t.tool.name === 'listProjectIds');
 
       const result = await listProjectIdsTool!.handler({ limit: 1, offset: 10 });
@@ -248,7 +248,7 @@ describe('Project Tools', () => {
       const mockResponse = { projects: [], total_count: 0 };
       mockClient.listProjects.mockResolvedValue(mockResponse);
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const listProjectIdsTool = tools.find((t) => t.tool.name === 'listProjectIds');
 
       const result = await listProjectIdsTool!.handler({});
@@ -276,7 +276,7 @@ describe('Project Tools', () => {
     it('should handle errors', async () => {
       mockClient.listProjects.mockRejectedValue(new Error('Network error'));
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const listProjectIdsTool = tools.find((t) => t.tool.name === 'listProjectIds');
 
       const result = await listProjectIdsTool!.handler({});
@@ -302,7 +302,7 @@ describe('Project Tools', () => {
       };
       mockClient.showProject.mockResolvedValue(mockProject);
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
 
       const result = await getProjectFullTool!.handler({ project_id: 'test-project' });
@@ -327,7 +327,7 @@ describe('Project Tools', () => {
       };
       mockClient.showProject.mockResolvedValue(mockProject);
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
 
       const result = await getProjectFullTool!.handler({
@@ -355,7 +355,7 @@ describe('Project Tools', () => {
       };
       mockClient.showProject.mockResolvedValue(mockProject);
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
 
       const result = await getProjectFullTool!.handler({ project_id: 42 });
@@ -369,7 +369,7 @@ describe('Project Tools', () => {
     it('should handle errors', async () => {
       mockClient.showProject.mockRejectedValue(new Error('Project not found'));
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
 
       const result = await getProjectFullTool!.handler({ project_id: 'nonexistent' });
@@ -383,7 +383,7 @@ describe('Project Tools', () => {
     it('passes project_id as formatError context on failure', async () => {
       mockClient.showProject.mockRejectedValue(new Error('Not found'));
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const getProjectFullTool = tools.find((t) => t.tool.name === 'getProjectFull');
 
       await getProjectFullTool!.handler({ project_id: 'nonexistent' });
@@ -405,7 +405,7 @@ describe('Project Tools', () => {
       };
       mockClient.searchProjects.mockResolvedValue(mockResponse);
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const searchProjectIdsTool = tools.find((t) => t.tool.name === 'searchProjectIds');
 
       const result = await searchProjectIdsTool!.handler({ query: 'test' });
@@ -436,7 +436,7 @@ describe('Project Tools', () => {
       };
       mockClient.searchProjects.mockResolvedValue(mockResponse);
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const searchProjectIdsTool = tools.find((t) => t.tool.name === 'searchProjectIds');
 
       const result = await searchProjectIdsTool!.handler({ query: 'project', limit: 1 });
@@ -464,7 +464,7 @@ describe('Project Tools', () => {
       const mockResponse = { projects: [], total_count: 0 };
       mockClient.searchProjects.mockResolvedValue(mockResponse);
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const searchProjectIdsTool = tools.find((t) => t.tool.name === 'searchProjectIds');
 
       const result = await searchProjectIdsTool!.handler({ query: 'nonexistent' });
@@ -490,7 +490,7 @@ describe('Project Tools', () => {
     it('should handle errors', async () => {
       mockClient.searchProjects.mockRejectedValue(new Error('Search failed'));
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const searchProjectIdsTool = tools.find((t) => t.tool.name === 'searchProjectIds');
 
       const result = await searchProjectIdsTool!.handler({ query: 'test' });
@@ -518,12 +518,12 @@ describe('Project Tools', () => {
     };
 
     const listVersions = () =>
-      createProjectTools(mockClient as unknown as RedmineClient).find(
-        (t) => t.tool.name === 'listVersions'
-      )!;
+      createProjectTools(clientOf(mockClient)).find((t) => t.tool.name === 'listVersions')!;
 
     it('returns unconfigured error when client is null', async () => {
-      const tool = createProjectTools(null).find((t) => t.tool.name === 'listVersions')!;
+      const tool = createProjectTools(unconfiguredClient).find(
+        (t) => t.tool.name === 'listVersions'
+      )!;
 
       const result = await tool.handler({});
 
@@ -625,7 +625,7 @@ describe('Project Tools', () => {
       const scopeError = new ProjectScopeError('my-project');
       mockClient.listProjects.mockRejectedValue(scopeError);
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listProjectIds');
       const result = await tool!.handler({});
 
@@ -644,7 +644,7 @@ describe('Project Tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.showProject.mockRejectedValue(scopeError);
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'getProjectFull');
       const result = await tool!.handler({ project_id: 'other-project' });
 
@@ -663,7 +663,7 @@ describe('Project Tools', () => {
       const scopeError = new ProjectScopeError('my-project');
       mockClient.searchProjects.mockRejectedValue(scopeError);
 
-      const tools = createProjectTools(mockClient as unknown as RedmineClient);
+      const tools = createProjectTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'searchProjectIds');
       const result = await tool!.handler({ query: 'test' });
 

@@ -1,4 +1,4 @@
-import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug, openOnlyTabIn } from '../helpers/projects';
 import {
   applyPendingChangesAndWait,
   FLAKY_STEP_RETRIES,
@@ -407,23 +407,25 @@ describe('Slash Popover + Model/Effort Selector', function () {
     });
 
     after(async function () {
-      this.timeout(600_000);
+      this.timeout(900_000);
       try {
         clearModelPinFile(ANTHROPIC_PROJECT);
       } finally {
         try {
           clearEffortPinFile(ANTHROPIC_PROJECT);
         } finally {
-          await removeAnthropicApiKey();
+          try {
+            await openOnlyTabIn(E2E_PROJECT_NAME);
+          } finally {
+            await removeAnthropicApiKey();
+          }
         }
       }
     });
 
     it('(a) a fresh, unpinned session spawns with --model default, no --effort, and reports the account default in SystemInit', async function () {
-      this.timeout(180_000);
-      const mark = await chatSpawn();
-      await openChat();
-      const freshArgs = (await waitForReadySession(mark)).args;
+      this.timeout(360_000);
+      const freshArgs = (await openOnlyTabIn(ANTHROPIC_PROJECT)).args;
 
       expect(freshArgs.filter((a) => a === '--model').length).toBe(1);
       expect(freshArgs[freshArgs.indexOf('--model') + 1]).toBe('default');
