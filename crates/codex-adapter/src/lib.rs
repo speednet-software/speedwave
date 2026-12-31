@@ -17,4 +17,4 @@ mod usage;
 mod user_config;
 
 pub use session::{run, Config, DEFAULT_LOG_FILTER};
-pub use user_config::Environment;
+pub use user_config::{write_config, Environment};

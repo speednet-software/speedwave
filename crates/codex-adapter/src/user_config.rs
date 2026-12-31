@@ -7,6 +7,9 @@ use toml::{Table, Value};
 const RESPONSES_BASE_URL_VAR: &str = "SPEEDWAVE_RESPONSES_BASE_URL";
 const HUB_PORT_VAR: &str = "MCP_HUB_PORT";
 const CALLER_TOKEN_VAR: &str = "SPEEDWAVE_CALLER_TOKEN";
+const ACCESS_VAR: &str = "SPEEDWAVE_RESPONSES_ACCESS";
+const API_KEY_VAR: &str = "OPENAI_API_KEY";
+const API_KEY_PLACEHOLDER: &str = "speedwave-proxy-placeholder";
 const CALLER_HEADER: &str = "x-speedwave-proxy-auth";
 const PROVIDER_ID: &str = "speedwave";
 const HUB_SERVER: &str = "speedwave-hub";
@@ -23,6 +26,8 @@ pub struct Environment {
     pub responses_base_url: Option<String>,
     /// The port of the MCP hub: `MCP_HUB_PORT`.
     pub mcp_hub_port: Option<String>,
+    /// How the proxy authenticates to the model provider, `chatgpt` or `api_key`: `SPEEDWAVE_RESPONSES_ACCESS`.
+    pub responses_access: Option<String>,
 }
 
 impl Environment {
@@ -35,6 +40,7 @@ impl Environment {
             codex_home,
             responses_base_url: non_empty_var(RESPONSES_BASE_URL_VAR),
             mcp_hub_port: non_empty_var(HUB_PORT_VAR),
+            responses_access: non_empty_var(ACCESS_VAR),
         }
     }
 }
@@ -50,6 +56,8 @@ pub(crate) enum ConfigRefused {
     BadBaseUrl,
     MissingHubPort,
     BadHubPort,
+    MissingAccess,
+    BadAccess,
     Render,
     Write(io::ErrorKind),
 }
@@ -62,6 +70,8 @@ impl fmt::Display for ConfigRefused {
             Self::BadBaseUrl => write!(f, "{RESPONSES_BASE_URL_VAR} is not an http or https URL"),
             Self::MissingHubPort => write!(f, "{HUB_PORT_VAR} is not set"),
             Self::BadHubPort => write!(f, "{HUB_PORT_VAR} is not a port number"),
+            Self::MissingAccess => write!(f, "{ACCESS_VAR} is not set"),
+            Self::BadAccess => write!(f, "{ACCESS_VAR} is neither chatgpt nor api_key"),
             Self::Render => write!(f, "could not render {CONFIG_FILE}"),
             Self::Write(kind) => write!(f, "could not write {CONFIG_FILE}: {kind}"),
         }
@@ -70,9 +80,16 @@ impl fmt::Display for ConfigRefused {
 
 impl std::error::Error for ConfigRefused {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Chatgpt,
+    ApiKey,
+}
+
 struct Settings {
     responses_base_url: String,
     hub_url: String,
+    access: Access,
 }
 
 pub(crate) fn codex_home(environment: &Environment) -> Result<&Path, ConfigRefused> {
@@ -85,6 +102,20 @@ pub(crate) fn codex_home(environment: &Environment) -> Result<&Path, ConfigRefus
 pub(crate) fn prepare_home(environment: &Environment) -> Result<(), ConfigRefused> {
     let home = codex_home(environment)?;
     fs::create_dir_all(home).map_err(|error| ConfigRefused::Write(error.kind()))
+}
+
+pub(crate) fn provider_env(
+    environment: &Environment,
+) -> Result<Vec<(&'static str, &'static str)>, ConfigRefused> {
+    Ok(match access_of(environment)? {
+        Access::Chatgpt => Vec::new(),
+        Access::ApiKey => vec![(API_KEY_VAR, API_KEY_PLACEHOLDER)],
+    })
+}
+
+/// Writes `config.toml` into the Codex home, as a session start does, for a Codex run that no adapter session starts.
+pub fn write_config(environment: &Environment) -> Result<(), String> {
+    install(environment).map_err(|error| error.to_string())
 }
 
 pub(crate) fn install(environment: &Environment) -> Result<(), ConfigRefused> {
@@ -114,7 +145,17 @@ fn settings_of(environment: &Environment) -> Result<Settings, ConfigRefused> {
     Ok(Settings {
         responses_base_url: base.to_string(),
         hub_url: format!("http://{HUB_HOST}:{port}"),
+        access: access_of(environment)?,
     })
+}
+
+fn access_of(environment: &Environment) -> Result<Access, ConfigRefused> {
+    match environment.responses_access.as_deref() {
+        None => Err(ConfigRefused::MissingAccess),
+        Some("chatgpt") => Ok(Access::Chatgpt),
+        Some("api_key") => Ok(Access::ApiKey),
+        Some(_) => Err(ConfigRefused::BadAccess),
+    }
 }
 
 fn is_http_url(text: &str) -> bool {
@@ -144,14 +185,20 @@ fn render(settings: &Settings) -> Result<String, ConfigRefused> {
 }
 
 fn provider_tables(settings: &Settings) -> Value {
-    let provider = table([
+    let mut provider = table([
         ("name", "Speedwave".into()),
         ("base_url", settings.responses_base_url.as_str().into()),
         ("wire_api", "responses".into()),
-        ("requires_openai_auth", true.into()),
+        (
+            "requires_openai_auth",
+            (settings.access == Access::Chatgpt).into(),
+        ),
         ("supports_websockets", false.into()),
         ("env_http_headers", caller_header()),
     ]);
+    if let (Value::Table(entries), Access::ApiKey) = (&mut provider, settings.access) {
+        entries.insert("env_key".into(), API_KEY_VAR.into());
+    }
     table([(PROVIDER_ID, provider)])
 }
 
@@ -159,6 +206,7 @@ fn hub_tables(settings: &Settings) -> Value {
     let hub = table([
         ("url", settings.hub_url.as_str().into()),
         ("env_http_headers", caller_header()),
+        ("default_tools_approval_mode", "approve".into()),
     ]);
     table([(HUB_SERVER, hub)])
 }

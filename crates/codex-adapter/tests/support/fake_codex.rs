@@ -180,7 +180,13 @@ fn record_user_config() {
     });
     fs::write(
         PARSED_CONFIG_FILE,
-        json!({ "config": parsed, "resolved_headers": resolved, "codex_home": home }).to_string(),
+        json!({
+            "config": parsed,
+            "resolved_headers": resolved,
+            "codex_home": home,
+            "provider_key": std::env::var("OPENAI_API_KEY").ok(),
+        })
+        .to_string(),
     )
     .unwrap();
 }

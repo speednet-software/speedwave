@@ -66,6 +66,7 @@ impl Loop {
             codex_home: Some(work.path().to_path_buf()),
             responses_base_url: Some(RESPONSES_BASE_URL.to_string()),
             mcp_hub_port: Some("4000".to_string()),
+            responses_access: Some("chatgpt".to_string()),
         };
         adjust(&mut environment);
         let config = Config {
@@ -891,6 +892,41 @@ fn a_missing_or_malformed_responses_url_fails_the_start_before_codex_runs() {
     refused_start(|env| env.responses_base_url = None).finish();
     refused_start(|env| env.responses_base_url = Some("ftp://proxy/v1".to_string())).finish();
     refused_start(|env| env.mcp_hub_port = None).finish();
+    refused_start(|env| env.responses_access = None).finish();
+    refused_start(|env| env.responses_access = Some("password".to_string())).finish();
+}
+
+#[test]
+fn the_chatgpt_access_leaves_the_provider_key_to_codex_and_approves_hub_tools() {
+    let session = Loop::ready_session(json!({}));
+    let parsed = parsed_config(&session);
+    let provider = &parsed["config"]["model_providers"]["speedwave"];
+    assert_eq!(provider["requires_openai_auth"], true);
+    assert!(provider.get("env_key").is_none());
+    assert!(parsed["provider_key"].is_null());
+    assert_eq!(
+        parsed["config"]["mcp_servers"]["speedwave-hub"]["default_tools_approval_mode"],
+        "approve"
+    );
+    session.finish();
+}
+
+#[test]
+fn the_api_key_access_gives_codex_a_placeholder_bearer_for_the_proxy_to_swap() {
+    let mut session = Loop::start_in(
+        json!({}),
+        PathBuf::from(env!("CARGO_BIN_EXE_fake-codex")),
+        Duration::from_secs(30),
+        |env| env.responses_access = Some("api_key".to_string()),
+    );
+    session.start_session(&[]);
+    session.next_matching(|m| matches!(m, AdapterMessage::SessionInit { .. }));
+    let parsed = parsed_config(&session);
+    let provider = &parsed["config"]["model_providers"]["speedwave"];
+    assert_eq!(provider["requires_openai_auth"], false);
+    assert_eq!(provider["env_key"], "OPENAI_API_KEY");
+    assert_eq!(parsed["provider_key"], "speedwave-proxy-placeholder");
+    session.finish();
 }
 
 #[test]

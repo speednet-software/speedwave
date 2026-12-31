@@ -11,7 +11,7 @@ use crate::rpc::{
 use crate::server_requests::{Outcome, ServerRequests};
 use crate::stderr::spawn_forwarder;
 use crate::turns::read_turns;
-use crate::user_config::{codex_home, install, Environment};
+use crate::user_config::{codex_home, install, provider_env, Environment};
 use serde_json::{json, Value};
 use speedwave_harness_protocol::{
     decode_core_line, encode_adapter_line, read_line, AdapterMessage, ControlError, ControlQuery,
@@ -395,6 +395,7 @@ impl<W: Write> Adapter<W> {
             .arg("app-server")
             .current_dir(working_dir)
             .env("CODEX_HOME", home)
+            .envs(provider_env(&self.config.environment).map_err(|error| error.to_string())?)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
