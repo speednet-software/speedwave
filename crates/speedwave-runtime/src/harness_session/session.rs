@@ -549,21 +549,26 @@ impl HarnessSession {
 
     /// Sends a user message.
     pub fn send_message(&self, blocks: &[WireContentBlock]) -> Result<(), SessionError> {
-        let text = joined_text(blocks);
-        check_message(&text)?;
-        let typed_model = typed_model(&text);
-        if let Some(departure) = typed_model.and_then(|model| self.pin_departure(model)) {
-            return Err(SessionError::Invalid(departure.to_string()));
-        }
+        let typed = joined_text(blocks);
+        check_message(&typed)?;
+        let model = typed_model(&typed)
+            .map(|model| self.model_within_pin(model))
+            .transpose()
+            .map_err(|departure| SessionError::Invalid(departure.to_string()))?;
         let shared = self.shared();
         shared.ensure_running()?;
-        if typed_model.is_some() {
+        if model.is_some() {
             shared.settle_model();
         }
         shared.awaiting_turn();
-        shared.write(&CoreMessage::UserMessage {
-            blocks: blocks.to_vec(),
-        })?;
+        let (text, blocks) = match model {
+            Some(model) if typed_model(&typed) != Some(model.as_str()) => {
+                let text = format!("/model {model}");
+                (text.clone(), vec![WireContentBlock::Text { text }])
+            }
+            _ => (typed, blocks.to_vec()),
+        };
+        shared.write(&CoreMessage::UserMessage { blocks })?;
         if let Some(chip) = control_chip(&text) {
             shared.emit(SessionEvent::Stream(Box::new(chip)));
         }
@@ -633,21 +638,26 @@ impl HarnessSession {
 
     /// Switches the model of the session.
     pub fn switch_model(&self, model: &str) -> Result<ModelSwitchOutcome, ControlError> {
-        match self.pin_departure(model) {
-            Some(departure) => Ok(ModelSwitchOutcome::Refused {
+        match self.model_within_pin(model) {
+            Ok(model) => self.ask_for_model(&model),
+            Err(departure) => Ok(ModelSwitchOutcome::Refused {
                 reason: departure.to_string(),
             }),
-            None => self.ask_for_model(model),
         }
     }
 
-    fn pin_departure(&self, model: &str) -> Option<PinDeparture> {
-        let model = self.shared().catalog_id(model);
-        self.owner
-            .launched
-            .pinned
-            .as_ref()
-            .and_then(|pin| pin.model_departure(Some(&model)))
+    fn model_within_pin(&self, asked: &str) -> Result<String, PinDeparture> {
+        let shared = self.shared();
+        let named = shared.catalog_id(asked);
+        let runs = match &self.owner.launched.pinned {
+            Some(pin) => pin.model_to_run(Some(&named))?.unwrap_or(&named),
+            None => &named,
+        };
+        Ok(if runs == named {
+            asked.to_string()
+        } else {
+            shared.wire_id(runs)
+        })
     }
 
     fn ask_for_model(&self, model: &str) -> Result<ModelSwitchOutcome, ControlError> {

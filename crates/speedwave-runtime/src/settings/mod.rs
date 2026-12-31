@@ -29,6 +29,8 @@ pub use managed_change::{apply_managed_change, ManagedApplied};
 pub use plan::{plan, plan_with, Change, Plan, PlanId, RestartNeeded, ServicePlan};
 pub(crate) use schema::access_mode_schema;
 pub use schema::{machine_settings_schema, managed_config_schema, project_settings_schema};
+#[cfg(test)]
+pub(crate) use test_support::layers_under_policy;
 pub use types::{
     Effective, Limits, Locks, MachineSettings, ProjectSettings, RegisteredProject, Saved,
     TelemetryLayers,

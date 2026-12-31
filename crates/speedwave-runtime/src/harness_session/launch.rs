@@ -27,6 +27,7 @@ pub(super) struct LaunchInputs {
     rendered_model: Option<String>,
     session_env: Option<SessionEnv>,
     pinned: Option<PinnedDefault>,
+    pair: Option<DefaultPair>,
 }
 
 pub(super) struct Plan {
@@ -51,13 +52,10 @@ pub(super) fn read_inputs(request: &SessionRequest) -> Result<LaunchInputs, Open
     let pinned = effective.pinned_default();
     let effort_pin = effective.settings.effort_pin;
     let resolved = config::resolve_claude_config(project).map_err(|e| refused(&e))?;
-    let served = served_by(
-        &resolved.llm,
-        resolved.flags,
-        request.selection.as_ref(),
-        pinned.as_ref(),
-    )
-    .map_err(|e| refused(&e))?;
+    let pair = crate::llm_selection::pair_to_run(project, request.selection.as_ref())
+        .map_err(|e| refused(&e))?;
+    let served =
+        served_by(&resolved.llm, resolved.flags, pair.as_ref()).map_err(|e| refused(&e))?;
     let rendered_model = if served.session_env.is_some() || served.provider.kind.is_anthropic() {
         None
     } else {
@@ -77,6 +75,7 @@ pub(super) fn read_inputs(request: &SessionRequest) -> Result<LaunchInputs, Open
         rendered_model,
         session_env: served.session_env,
         pinned,
+        pair,
     })
 }
 
@@ -88,18 +87,11 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
             validate_message_id(message).map_err(refused)?;
         }
     }
-    let model_override = request.model_override.as_deref().or(request
-        .selection
-        .as_ref()
-        .and_then(|selection| selection.model.as_deref()));
     let is_anthropic = inputs.provider.kind.is_anthropic();
     let model = if is_anthropic {
-        let model = launch_model_id(inputs.model_pin.as_deref(), model_override)
-            .and_then(|model| permitted(inputs.pinned.as_ref(), model))
-            .map_err(refused)?;
-        Some(model)
+        Some(launch_model(&inputs, request.model_override.as_deref()).map_err(refused)?)
     } else {
-        if let Some(model) = model_override {
+        if let Some(model) = &request.model_override {
             log::info!(
                 "ignoring the tab model override {model}: the active provider is not Anthropic"
             );
@@ -150,18 +142,37 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
     })
 }
 
+fn launch_model(inputs: &LaunchInputs, tab_model: Option<&str>) -> Result<String, String> {
+    let pinned = inputs.pinned.as_ref();
+    let asked = tab_model
+        .or(inputs.pair.as_ref().and_then(|pair| pair.model.as_deref()))
+        .or(pinned.and_then(PinnedDefault::model));
+    let model = launch_model_id(inputs.model_pin.as_deref(), asked)?;
+    match pinned {
+        Some(pin) => pin
+            .model_to_run(Some(&model))
+            .map(|allowed| allowed.unwrap_or(&model).to_string())
+            .map_err(|departure| departure.to_string()),
+        None => Ok(model),
+    }
+}
+
+fn launch_model_id(pin: Option<&str>, model_override: Option<&str>) -> Result<String, String> {
+    let harness = claude_code();
+    match model_override {
+        Some(model) => harness.validate_model(model).map(|()| model.to_string()),
+        None => Ok(pin
+            .filter(|m| harness.validate_model(m).is_ok())
+            .map(str::to_string)
+            .unwrap_or_else(|| DEFAULT_MODEL_ALIAS.to_string())),
+    }
+}
+
 fn served_by(
     applied: &LlmConfig,
     project_flags: Vec<String>,
     selection: Option<&DefaultPair>,
-    pinned: Option<&PinnedDefault>,
 ) -> Result<Served, String> {
-    if let Some(departure) = selection
-        .zip(pinned)
-        .and_then(|(selection, pin)| pin.departure_of(selection))
-    {
-        return Err(departure.to_string());
-    }
     let claude_code = claude_code().manifest().slug.as_str();
     if let Some(other) = selection.filter(|selection| selection.harness != claude_code) {
         return Err(crate::harness::cannot_start_sessions(&other.harness));
@@ -245,24 +256,6 @@ fn launch_effort_level(effort_pin: Option<&str>) -> Option<String> {
     effort_pin
         .filter(|l| EFFORT_LEVELS.contains(l))
         .map(str::to_string)
-}
-
-fn launch_model_id(pin: Option<&str>, model_override: Option<&str>) -> Result<String, String> {
-    let harness = claude_code();
-    match model_override {
-        Some(model) => harness.validate_model(model).map(|()| model.to_string()),
-        None => Ok(pin
-            .filter(|m| harness.validate_model(m).is_ok())
-            .map(str::to_string)
-            .unwrap_or_else(|| DEFAULT_MODEL_ALIAS.to_string())),
-    }
-}
-
-fn permitted(pinned: Option<&PinnedDefault>, model: String) -> Result<String, String> {
-    match pinned.and_then(|pin| pin.model_departure(Some(&model))) {
-        Some(departure) => Err(departure.to_string()),
-        None => Ok(model),
-    }
 }
 
 /// Accepts a session id of the harness.

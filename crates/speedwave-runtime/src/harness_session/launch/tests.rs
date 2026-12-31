@@ -30,6 +30,7 @@ fn inputs() -> LaunchInputs {
         rendered_model: None,
         session_env: None,
         pinned: None,
+        pair: None,
     }
 }
 
@@ -175,30 +176,19 @@ fn selection(harness: &str, model: Option<&str>, configuration: &str) -> Default
 }
 
 #[test]
-fn the_migrated_default_pair_starts_exactly_as_a_request_without_a_selection() {
-    let mut selecting = request();
-    selecting.selection = Some(selection("claude-code", None, "anthropic"));
+fn the_model_of_the_pair_launches_the_session_unless_the_tab_chose_another() {
+    let on_sonnet = || LaunchInputs {
+        pair: Some(selection("claude-code", Some("sonnet"), "anthropic")),
+        ..inputs()
+    };
+    let mut choosing = request();
+    choosing.model_override = Some("haiku".to_string());
 
-    let with = start_of(assemble(&selecting, inputs()).expect("a plan"));
-    let without = start_of(assemble(&request(), inputs()).expect("a plan"));
+    let of_the_pair = start_of(assemble(&request(), on_sonnet()).expect("a plan"));
+    let of_the_tab = start_of(assemble(&choosing, on_sonnet()).expect("a plan"));
 
-    assert_eq!(with, without);
-}
-
-#[test]
-fn a_selected_model_launches_the_session_unless_the_tab_chose_another() {
-    let mut selecting = request();
-    selecting.selection = Some(selection("claude-code", Some("sonnet"), "anthropic"));
-    assert_eq!(
-        start_of(assemble(&selecting, inputs()).expect("a plan"))["model"],
-        "sonnet"
-    );
-
-    selecting.model_override = Some("haiku".to_string());
-    assert_eq!(
-        start_of(assemble(&selecting, inputs()).expect("a plan"))["model"],
-        "haiku"
-    );
+    assert_eq!(of_the_pair["model"], "sonnet");
+    assert_eq!(of_the_tab["model"], "haiku");
 }
 
 #[test]
@@ -206,7 +196,7 @@ fn a_selection_of_another_harness_is_refused() {
     let applied = crate::compose::session_env_test_support::project("anthropic");
     let pinned = selection("codex", None, "chatgpt");
 
-    let Err(error) = served_by(&applied, Vec::new(), Some(&pinned), None) else {
+    let Err(error) = served_by(&applied, Vec::new(), Some(&pinned)) else {
         panic!("refused");
     };
 
@@ -222,7 +212,7 @@ fn a_tab_pinned_to_another_configuration_starts_on_it_without_the_project_flags(
     let pinned = selection("claude-code", Some("qwen3"), "local");
     let project_flags = vec!["--project-only".to_string()];
 
-    let served = served_by(&applied, project_flags, Some(&pinned), None).expect("served");
+    let served = served_by(&applied, project_flags, Some(&pinned)).expect("served");
 
     assert_eq!(served.provider.kind, LlmProviderKind::Local);
     assert_eq!(served.provider.entry_id, "local");
@@ -247,8 +237,7 @@ fn a_tab_pinned_to_a_routed_configuration_launches_without_a_model_argument_or_i
     let applied = crate::compose::session_env_test_support::project("anthropic");
     let mut selecting = request();
     selecting.selection = Some(selection("claude-code", Some("vendor/x"), "openrouter"));
-    let served =
-        served_by(&applied, Vec::new(), selecting.selection.as_ref(), None).expect("served");
+    let served = served_by(&applied, Vec::new(), selecting.selection.as_ref()).expect("served");
     let mut pinned = inputs();
     pinned.provider = served.provider;
     pinned.flags = served.flags;
@@ -270,8 +259,8 @@ fn a_tab_on_the_default_configuration_keeps_the_project_flags_and_the_container_
     let pinned = selection("claude-code", Some("opus"), "anthropic");
     let project_flags = vec!["--project-only".to_string()];
 
-    let chosen = served_by(&applied, project_flags.clone(), Some(&pinned), None).expect("served");
-    let unpinned = served_by(&applied, project_flags.clone(), None, None).expect("served");
+    let chosen = served_by(&applied, project_flags.clone(), Some(&pinned)).expect("served");
+    let unpinned = served_by(&applied, project_flags.clone(), None).expect("served");
 
     for served in [chosen, unpinned] {
         assert!(served.session_env.is_none());
@@ -286,7 +275,7 @@ fn a_tab_pinned_to_a_configuration_the_stack_cannot_serve_is_refused_with_the_re
     applied.proxy_enabled = Some(false);
     let pinned = selection("claude-code", Some("vendor/x"), "openrouter");
 
-    let Err(error) = served_by(&applied, Vec::new(), Some(&pinned), None) else {
+    let Err(error) = served_by(&applied, Vec::new(), Some(&pinned)) else {
         panic!("refused");
     };
 
@@ -294,47 +283,6 @@ fn a_tab_pinned_to_a_configuration_the_stack_cannot_serve_is_refused_with_the_re
         error.contains("only on the default configuration"),
         "{error}"
     );
-}
-
-fn pinned_configuration(configuration: &str) -> speedwave_llm_config::PinnedDefault {
-    speedwave_llm_config::PinnedDefault::of(
-        Some(&selection("claude-code", None, configuration)),
-        speedwave_llm_config::PinnedFields {
-            harness: true,
-            model: false,
-            configuration: true,
-        },
-    )
-    .expect("a pin")
-}
-
-#[test]
-fn a_tab_pinned_to_a_pair_off_the_organization_pin_is_refused_and_names_the_policy() {
-    let applied = crate::compose::session_env_test_support::project("anthropic");
-    let pin = pinned_configuration("anthropic");
-    let other = selection("claude-code", Some("vendor/x"), "openrouter");
-
-    let Err(error) = served_by(&applied, Vec::new(), Some(&other), Some(&pin)) else {
-        panic!("refused");
-    };
-
-    assert_eq!(
-        error,
-        "the policy of your organization sets the LLM configuration of this project to 'anthropic', so a session cannot start on another one"
-    );
-}
-
-#[test]
-fn a_tab_on_the_pinned_configuration_or_without_a_pair_starts_under_the_organization_pin() {
-    let applied = crate::compose::session_env_test_support::project("anthropic");
-    let pin = pinned_configuration("anthropic");
-    let same = selection("claude-code", Some("opus"), "anthropic");
-
-    let chosen = served_by(&applied, Vec::new(), Some(&same), Some(&pin)).expect("served");
-    let unpinned = served_by(&applied, Vec::new(), None, Some(&pin)).expect("served");
-
-    assert_eq!(chosen.provider.entry_id, "anthropic");
-    assert_eq!(unpinned.provider.entry_id, "anthropic");
 }
 
 fn pinned_model(model: &str) -> speedwave_llm_config::PinnedDefault {
@@ -349,45 +297,51 @@ fn pinned_model(model: &str) -> speedwave_llm_config::PinnedDefault {
     .expect("a pin")
 }
 
+fn under_a_pin_of(model: &str) -> LaunchInputs {
+    LaunchInputs {
+        pinned: Some(pinned_model(model)),
+        pair: Some(selection("claude-code", Some(model), "anthropic")),
+        ..inputs()
+    }
+}
+
+fn started_with(tab_model: Option<&str>, inputs: LaunchInputs) -> Result<Plan, String> {
+    let mut asking = request();
+    asking.model_override = tab_model.map(str::to_string);
+    assemble(&asking, inputs).map_err(|e| e.to_string())
+}
+
 #[test]
 fn a_tab_model_off_the_organization_pin_of_the_model_is_refused_and_names_the_policy() {
-    let mut under_pin = inputs();
-    under_pin.pinned = Some(pinned_model("opus"));
-    let mut chosen = request();
-    chosen.model_override = Some("sonnet".to_string());
-
-    let Err(error) = assemble(&chosen, under_pin) else {
+    let Err(error) = started_with(Some("claude-sonnet-5"), under_a_pin_of("claude-opus-5")) else {
         panic!("refused");
     };
 
     assert_eq!(
-        error.to_string(),
-        "the policy of your organization sets the model of this project to 'opus', so a session cannot start on another one"
+        error,
+        "the policy of your organization sets the model of this project to 'claude-opus-5', so a session cannot start on another one"
     );
 }
 
 #[test]
-fn a_model_saved_in_the_project_off_the_organization_pin_is_refused_without_a_tab_model() {
-    let mut under_pin = inputs();
-    under_pin.model_pin = Some("sonnet".to_string());
-    under_pin.pinned = Some(pinned_model("opus"));
+fn the_pinned_model_runs_whatever_the_project_saved_and_the_session_keeps_the_pin() {
+    let mut saved_elsewhere = under_a_pin_of("claude-opus-5");
+    saved_elsewhere.model_pin = Some("claude-sonnet-5".to_string());
 
-    let Err(error) = assemble(&request(), under_pin) else {
-        panic!("refused");
-    };
+    let plan = started_with(None, saved_elsewhere).expect("a plan");
 
-    assert!(error.to_string().contains("'opus'"), "{error}");
+    assert_eq!(plan.pinned, Some(pinned_model("claude-opus-5")));
+    assert_eq!(start_of(plan)["model"], "claude-opus-5");
 }
 
 #[test]
-fn the_pinned_model_itself_starts_under_the_organization_pin_and_the_session_keeps_the_pin() {
-    let mut under_pin = inputs();
-    under_pin.pinned = Some(pinned_model("opus"));
-    let mut chosen = request();
-    chosen.model_override = Some("opus".to_string());
+fn a_tab_model_that_names_the_pinned_one_differently_starts_under_the_pin() {
+    let launched = |model| {
+        start_of(started_with(Some(model), under_a_pin_of("claude-opus-5")).expect("a plan"))
+            ["model"]
+            .clone()
+    };
 
-    let plan = assemble(&chosen, under_pin).expect("a plan");
-
-    assert_eq!(plan.pinned, Some(pinned_model("opus")));
-    assert_eq!(start_of(plan)["model"], "opus");
+    assert_eq!(launched("claude-opus-5[1m]"), "claude-opus-5[1m]");
+    assert_eq!(launched("default"), "claude-opus-5");
 }

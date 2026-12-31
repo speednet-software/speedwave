@@ -5,6 +5,7 @@ mod configuration;
 mod credential;
 mod kind;
 mod migration;
+mod model;
 mod pin;
 mod selection;
 mod validation;
@@ -14,6 +15,7 @@ pub use configuration::{Configuration, DefaultPair};
 pub use credential::Credential;
 pub use kind::{AccessClass, Kind, KindGroup, WireFormat, CLAUDE_CODE_HARNESS};
 pub use migration::{migrate_providers, LegacyActive, LegacyProvider, Migrated};
+pub use model::{canonical_anthropic_model_id, DEFAULT_MODEL_ALIAS, ONE_MILLION_SUFFIX};
 pub use pin::{PinDeparture, PinnedDefault, PinnedFields};
 pub use selection::{
     HarnessChoice, ModelChoice, ModelUnavailable, Pair, Pairs, ResolveError, Unavailable,

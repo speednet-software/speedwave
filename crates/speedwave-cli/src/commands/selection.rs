@@ -1,10 +1,14 @@
-use speedwave_runtime::api::llm_selection::{self, Pair, ResolveError, SelectionError};
+use speedwave_runtime::api::llm_selection::{
+    self, Pair, PinDeparture, ResolveError, SelectionError,
+};
 
 use crate::exit_code::UsageError;
 
 const MODEL_UNSET: &str = "(account default)";
 
 const LIST_COMMAND: &str = "speedwave default list";
+
+const ASK_ADMINISTRATOR: &str = "Ask your administrator to change the policy";
 
 pub(super) fn show(project: &str) -> anyhow::Result<()> {
     let default = llm_selection::default_choice(project).map_err(|e| refused(e, project))?;
@@ -44,6 +48,9 @@ pub(super) fn refused(error: SelectionError, project: &str) -> anyhow::Error {
         SelectionError::NotServed { configuration, .. } => Some(format!(
             "Make a pair of it the default with: speedwave default set <harness> <model>@{configuration}, then run: speedwave apply --project {project}"
         )),
+        SelectionError::PinnedByPolicy(
+            PinDeparture::ModelNotStartable(_) | PinDeparture::NoPinnedPair,
+        ) => Some(ASK_ADMINISTRATOR.to_string()),
         SelectionError::PinnedByPolicy(_) => Some(format!(
             "Start the pair the policy sets with: speedwave --project {project}"
         )),
@@ -146,7 +153,6 @@ fn configuration_of(pair: &Pair) -> String {
 mod tests {
     use super::*;
     use crate::exit_code::exit_code;
-    use speedwave_runtime::api::llm_selection::PinDeparture;
 
     fn pair(harness: &str, model: Option<&str>, id: &str, name: &str) -> Pair {
         Pair {
@@ -221,6 +227,14 @@ mod tests {
             (
                 SelectionError::PinnedByPolicy(PinDeparture::Configuration("anthropic".into())),
                 "Start the pair the policy sets with: speedwave --project acme",
+            ),
+            (
+                SelectionError::PinnedByPolicy(PinDeparture::ModelNotStartable("opus".into())),
+                "Ask your administrator to change the policy",
+            ),
+            (
+                SelectionError::PinnedByPolicy(PinDeparture::NoPinnedPair),
+                "Ask your administrator to change the policy",
             ),
         ];
 

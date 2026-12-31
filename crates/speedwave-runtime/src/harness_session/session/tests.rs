@@ -513,30 +513,65 @@ fn a_switch_to_a_model_off_the_organization_pin_is_refused_before_the_adapter() 
     session.stop();
 }
 
+fn asked_of_the_adapter(session: &HarnessSession, adapter: &mut Adapter, model: &str) -> String {
+    let asking = session.clone();
+    let wanted = model.to_string();
+    let switch = std::thread::spawn(move || asking.switch_model(&wanted));
+    let CoreMessage::SetModel { request_id, model } = adapter.hear() else {
+        panic!("expected set_model");
+    };
+    adapter.say(&format!(
+        r#"{{"type":"control_reply","request_id":"{request_id}","result":{{"status":"failure","error":{{"class":"timeout","subtype":"set_model","timeout_ms":20000}}}}}}"#
+    ));
+    assert_eq!(
+        switch.join().expect("thread").expect("an outcome"),
+        ModelSwitchOutcome::Unconfirmed
+    );
+    model
+}
+
 #[test]
-fn a_switch_to_the_pinned_model_reaches_the_adapter_under_its_wire_id() {
+fn a_switch_to_the_pinned_model_or_the_default_reaches_the_adapter_under_the_wire_id() {
     let routed = Provider {
         kind: LlmProviderKind::OpenRouter,
         entry_id: "openrouter".to_string(),
         entry_model: Some("vendor/x".to_string()),
     };
     let (session, _events, mut adapter) = started_under_a_pin_of("vendor/x", routed);
-    let asking = session.clone();
 
-    let switch = std::thread::spawn(move || asking.switch_model("openrouter/vendor/x"));
-
-    match adapter.hear() {
-        CoreMessage::SetModel { request_id, model } => {
-            assert_eq!(model, "openrouter/vendor/x");
-            adapter.say(&format!(
-                r#"{{"type":"control_reply","request_id":"{request_id}","result":{{"status":"failure","error":{{"class":"timeout","subtype":"set_model","timeout_ms":20000}}}}}}"#
-            ));
-        }
-        other => panic!("expected set_model, got {other:?}"),
+    for model in ["openrouter/vendor/x", "default"] {
+        assert_eq!(
+            asked_of_the_adapter(&session, &mut adapter, model),
+            "openrouter/vendor/x"
+        );
     }
+    session.stop();
+}
+
+#[test]
+fn a_switch_to_the_1m_spelling_of_the_pinned_model_is_no_other_model() {
+    let (session, _events, mut adapter) =
+        started_under_a_pin_of("claude-opus-5", provider(LlmProviderKind::AnthropicOauth));
+
     assert_eq!(
-        switch.join().expect("thread").expect("an outcome"),
-        ModelSwitchOutcome::Unconfirmed
+        asked_of_the_adapter(&session, &mut adapter, "claude-opus-5[1m]"),
+        "claude-opus-5[1m]"
+    );
+    session.stop();
+}
+
+#[test]
+fn a_typed_default_model_runs_the_pinned_one() {
+    let (session, _events, mut adapter) =
+        started_under_a_pin_of("claude-opus-5", provider(LlmProviderKind::AnthropicOauth));
+
+    session.send_message(&text("/model default")).expect("sent");
+
+    assert_eq!(
+        adapter.hear(),
+        CoreMessage::UserMessage {
+            blocks: text("/model claude-opus-5")
+        }
     );
     session.stop();
 }

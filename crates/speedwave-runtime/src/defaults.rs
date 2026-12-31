@@ -1,4 +1,7 @@
 use serde::{Deserialize, Serialize};
+pub use speedwave_llm_config::{
+    canonical_anthropic_model_id, DEFAULT_MODEL_ALIAS, ONE_MILLION_SUFFIX,
+};
 use std::collections::HashMap;
 
 /// Path inside the container where the Claude Code setup script generates the MCP config.
@@ -132,28 +135,12 @@ impl AnthropicModelInfo {
     }
 }
 
-/// Suffix Claude Code appends to a model id to select its 1M context window.
-pub const ONE_MILLION_SUFFIX: &str = "[1m]";
-
 pub(crate) fn is_selectable_anthropic_model_id(id: &str) -> bool {
     let base = id.strip_suffix(ONE_MILLION_SUFFIX);
     ANTHROPIC_MODELS.iter().any(|m| match base {
         Some(b) => m.id == b && m.one_million_context != OneMillionContext::Never,
         None => m.id == id,
     })
-}
-
-/// A wire model id without its `[1m]` suffixes and without a `-YYYYMMDD` snapshot
-/// date: the identity one picker row and one display label stand for.
-pub fn canonical_anthropic_model_id(id: &str) -> &str {
-    let mut base = id.trim();
-    while let Some(stripped) = base.strip_suffix(ONE_MILLION_SUFFIX) {
-        base = stripped;
-    }
-    match base.rsplit_once('-') {
-        Some((head, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => head,
-        _ => base,
-    }
 }
 
 /// The id Speedwave pins and sends for a catalog model: `<id>[1m]` where the plan buys
@@ -179,9 +166,6 @@ pub fn anthropic_wire_model_id(catalog_id: &str, plan: AnthropicPlan) -> String 
         model.id.to_string()
     }
 }
-
-/// Claude Code's `--model` alias for the account default model.
-pub const DEFAULT_MODEL_ALIAS: &str = "default";
 
 /// Claude Code's built-in `--model` aliases, in the order Claude Code's docs list them;
 pub const CLAUDE_CODE_MODEL_ALIASES: &[&str] = &[
@@ -1091,28 +1075,6 @@ mod tests {
                 AnthropicPlan::Unknown,
                 "{reported}"
             );
-        }
-    }
-
-    #[test]
-    fn canonical_model_id_drops_the_1m_suffix_and_the_snapshot_date() {
-        for (wire, canonical) in [
-            ("claude-opus-5", "claude-opus-5"),
-            ("claude-opus-5[1m]", "claude-opus-5"),
-            ("claude-opus-5[1m][1m]", "claude-opus-5"),
-            ("claude-opus-5-5[1m]", "claude-opus-5-5"),
-            ("claude-haiku-4-5-20251001", "claude-haiku-4-5"),
-            ("claude-haiku-4-5-20251001[1m]", "claude-haiku-4-5"),
-            (" claude-sonnet-5[1m] ", "claude-sonnet-5"),
-            ("claude-fable-5-1", "claude-fable-5-1"),
-            ("default", "default"),
-            ("opus[1m]", "opus"),
-            ("local/qwen3", "local/qwen3"),
-            ("claude-opus-4-8-2025100", "claude-opus-4-8-2025100"),
-            ("", ""),
-            ("[1m]", ""),
-        ] {
-            assert_eq!(canonical_anthropic_model_id(wire), canonical, "{wire:?}");
         }
     }
 

@@ -1,6 +1,7 @@
 use crate::compatibility::{EnabledHarnesses, HarnessDescription};
 use crate::configuration::{Configuration, DefaultPair};
 use crate::kind::Kind;
+use crate::model::same_model;
 use serde::Serialize;
 
 /// One way to start a session.
@@ -229,7 +230,7 @@ impl Pairs {
         self.pairs.iter().find(|candidate| {
             candidate.harness == pair.harness
                 && candidate.configuration_id == pair.configuration_id
-                && (pair.model.is_none() || candidate.model == pair.model)
+                && names_model_of(pair, candidate)
         })
     }
 
@@ -330,6 +331,13 @@ impl Pairs {
         } else {
             Ok(pairs)
         }
+    }
+}
+
+fn names_model_of(pair: &DefaultPair, listed: &Pair) -> bool {
+    match (&pair.model, &listed.model) {
+        (Some(named), Some(model)) => same_model(named, model),
+        (named, _) => named.is_none(),
     }
 }
 

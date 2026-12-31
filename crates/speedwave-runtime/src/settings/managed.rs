@@ -270,11 +270,24 @@ fn managed_projects_schema(generator: &mut SchemaGenerator) -> Schema {
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test code asserts via unwrap")]
+pub(super) mod test_support {
+    use super::*;
+
+    pub(in crate::settings) fn organization(text: &str) -> Managed {
+        parse(text, Path::new("managed-config.json"), true)
+            .unwrap()
+            .0
+    }
+}
+
+#[cfg(test)]
 #[expect(
     clippy::unwrap_used,
     reason = "test code: panics on setup failure are acceptable"
 )]
 mod tests {
+    use super::test_support::organization;
     use super::*;
     use serde_json::json;
 
@@ -423,10 +436,6 @@ mod tests {
         dir
     }
 
-    fn organization(text: &str) -> Managed {
-        parsed(text).unwrap().0
-    }
-
     #[test]
     fn a_proxy_pin_at_the_old_llm_path_binds_the_llm_section_of_a_project() {
         let dir = project_dir();
@@ -552,45 +561,49 @@ mod tests {
         assert_eq!(loaded.pinned_default(), None);
     }
 
+    fn pinned_under(policy: &str) -> Option<speedwave_llm_config::PinnedDefault> {
+        let dir = project_with_two_configurations();
+        super::super::load_with(dir.path(), &organization(policy), "acme")
+            .unwrap()
+            .pinned_default()
+    }
+
     #[test]
     fn an_active_provider_pinned_at_the_old_path_binds_the_configuration_and_leaves_the_model() {
-        use speedwave_llm_config::PinDeparture;
-        let dir = project_with_two_configurations();
-        let org = organization(
+        let pinned = pinned_under(
             r#"{"projects": {"claude": {"llm": {"active": {"provider_id": "anthropic"}}}}}"#,
         );
 
-        let pinned = super::super::load_with(dir.path(), &org, "acme")
-            .unwrap()
-            .pinned_default()
-            .unwrap();
-
         assert_eq!(
-            pinned.departure_of(&pair(Some("vendor/x"), "openrouter")),
-            Some(PinDeparture::Configuration("anthropic".to_string()))
+            pinned,
+            speedwave_llm_config::PinnedDefault::of(
+                Some(&pair(Some("vendor/x"), "anthropic")),
+                speedwave_llm_config::PinnedFields {
+                    harness: true,
+                    model: false,
+                    configuration: true,
+                }
+            )
         );
-        assert_eq!(pinned.departure_of(&pair(Some("opus"), "anthropic")), None);
-        assert_eq!(pinned.departure_of(&pair(None, "anthropic")), None);
     }
 
     #[test]
     fn a_default_pair_pinned_with_its_model_binds_the_model_too() {
-        use speedwave_llm_config::PinDeparture;
-        let dir = project_with_two_configurations();
-        let org = organization(
+        let pinned = pinned_under(
             r#"{"projects": {"llm": {"default": {
-                "harness": "claude-code", "model": "opus", "configuration_id": "anthropic"}}}}"#,
+                "harness": "claude-code", "model": "claude-opus-5", "configuration_id": "anthropic"}}}}"#,
         );
 
-        let pinned = super::super::load_with(dir.path(), &org, "acme")
-            .unwrap()
-            .pinned_default()
-            .unwrap();
-
-        assert_eq!(pinned.departure_of(&pair(Some("opus"), "anthropic")), None);
         assert_eq!(
-            pinned.departure_of(&pair(Some("sonnet"), "anthropic")),
-            Some(PinDeparture::Model("opus".to_string()))
+            pinned,
+            speedwave_llm_config::PinnedDefault::of(
+                Some(&pair(Some("claude-opus-5"), "anthropic")),
+                speedwave_llm_config::PinnedFields {
+                    harness: true,
+                    model: true,
+                    configuration: true,
+                }
+            )
         );
     }
 

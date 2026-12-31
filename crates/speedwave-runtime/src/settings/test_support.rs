@@ -2,6 +2,7 @@
 
 use super::applied::{self, AppliedState};
 use super::apply::{run_in, Applied, ApplyError, ApplyInput, Intent};
+use super::managed::test_support::organization;
 use super::managed::Managed;
 use super::plan::{self, Computed, Env, StackProbe};
 use crate::bundle::BundleManifest;
@@ -9,6 +10,14 @@ use crate::compose::{self, HostBridgesInfo};
 use crate::config::{IntegrationConfig, IntegrationsConfig};
 use crate::runtime::mock_runtime::{MockHandles, MockRuntimeBuilder};
 use crate::runtime::LockedRuntime;
+
+pub(crate) fn layers_under_policy(
+    data_dir: &std::path::Path,
+    project: &str,
+    policy: &str,
+) -> super::Layers {
+    super::layers_with(data_dir, &organization(policy), project).unwrap()
+}
 
 pub(super) struct Probe(pub(super) bool);
 
