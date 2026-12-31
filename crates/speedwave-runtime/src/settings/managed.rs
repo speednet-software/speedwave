@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use super::error::SettingsError;
 use super::schema::{machine_settings_schema, managed_config_schema};
 use super::types::{Limits, ProjectSettings};
-use crate::config::{ManagedTelemetryConfig, SelectedIde, UiPrefsConfig};
+use crate::config::{ClaudeOverrides, ManagedTelemetryConfig, SelectedIde, UiPrefsConfig};
 
 const KNOWN_KEYS: [&str; 3] = ["machine", "projects", "limits"];
 const READ_ONLY_FIELD: &str = "read_only";
@@ -261,6 +261,13 @@ fn managed_projects_schema(generator: &mut SchemaGenerator) -> Schema {
         }
     }
     definitions.remove(SelectedIde::schema_name().as_ref());
+    let legacy_llm = definitions
+        .get_mut(ClaudeOverrides::schema_name().as_ref())
+        .and_then(|definition| definition.get_mut("properties"))
+        .and_then(Value::as_object_mut);
+    if let Some(properties) = legacy_llm {
+        properties.remove("llm");
+    }
     schema
 }
 
@@ -381,7 +388,7 @@ mod tests {
                 "slack_mesage_footer",
             ),
             (
-                r#"{"projects": {"claude": {"llm": {"providers": [{"id": "x", "kind": "local", "idd": "x"}]}}}}"#,
+                r#"{"projects": {"llm": {"configurations": [{"id": "x", "kind": "local", "name": "x", "idd": "x"}]}}}"#,
                 "idd",
             ),
             (r#"{"machine": {"telemetri": {}}}"#, "telemetri"),
@@ -410,6 +417,26 @@ mod tests {
             assert!(message.contains(key), "{text}: {message}");
             assert!(message.contains("managed-config.json"), "{text}: {message}");
         }
+    }
+
+    #[test]
+    fn the_old_llm_field_under_claude_is_refused_so_a_pin_there_cannot_go_unenforced() {
+        let message = parsed(r#"{"projects": {"claude": {"llm": {"proxy_enabled": true}}}}"#)
+            .unwrap_err()
+            .to_string();
+
+        assert!(message.contains("claude.llm"), "{message}");
+        assert!(message.contains("managed-config.json"), "{message}");
+    }
+
+    #[test]
+    fn a_pin_of_the_llm_section_is_accepted_with_only_the_field_it_pins() {
+        let (managed, _) = parsed(r#"{"projects": {"llm": {"proxy_enabled": true}}}"#).unwrap();
+
+        assert_eq!(
+            managed.projects,
+            Some(json!({"llm": {"proxy_enabled": true}}))
+        );
     }
 
     #[test]

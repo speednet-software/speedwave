@@ -533,6 +533,30 @@ mod tests {
     }
 
     #[test]
+    fn an_organization_pin_of_the_proxy_binds_a_user_who_already_has_an_llm_section() {
+        let f = fixture();
+        update_with(&f.data_dir, &Managed::default(), "acme", |s| {
+            s.set_llm_view(&crate::config::LlmConfig {
+                proxy_enabled: Some(false),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+        let org = managed(None, Some(json!({"llm": {"proxy_enabled": true}})));
+
+        let loaded = load_with(&f.data_dir, &org, "acme").unwrap();
+        let turned_off = update_with(&f.data_dir, &org, "acme", |s| {
+            s.edit_llm_view(|view| view.proxy_enabled = Some(false));
+        });
+
+        assert_eq!(
+            loaded.settings.llm_view().unwrap().proxy_enabled,
+            Some(true)
+        );
+        assert!(matches!(turned_off, Err(SettingsError::Locked { .. })));
+    }
+
+    #[test]
     fn an_edit_that_changes_nothing_is_not_saved_and_creates_no_file() {
         let f = fixture();
         let saved = update_with(&f.data_dir, &Managed::default(), "acme", |_| {}).unwrap();
