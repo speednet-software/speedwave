@@ -21,7 +21,9 @@ pub(crate) struct SessionSwitch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SwitchRefusal {
     Unknown(String),
-    NotProxied,
+    NoDefault,
+    ProxyOff,
+    DefaultBypassesProxy(String),
     CustomHeaders(String),
     AnthropicRoute(String),
     Unusable(String),
@@ -34,8 +36,15 @@ impl std::fmt::Display for SwitchRefusal {
                 f,
                 "the configuration '{id}' is not one Claude Code can start in this project"
             ),
-            Self::NotProxied => f.write_str(
-                "the project does not route its sessions through the LLM proxy, so a session starts only on the default configuration",
+            Self::NoDefault => f.write_str(
+                "the project has no default configuration, so no session starts on a chosen one",
+            ),
+            Self::ProxyOff => f.write_str(
+                "the LLM proxy is turned off for this project, so a session starts only on the default configuration",
+            ),
+            Self::DefaultBypassesProxy(id) => write!(
+                f,
+                "the default configuration '{id}' sends custom headers and bypasses the LLM proxy, so a session starts only on it"
             ),
             Self::CustomHeaders(id) => write!(
                 f,
@@ -85,7 +94,7 @@ fn servable_entry<'a>(
         .find(|entry| entry.id == configuration_id)
         .ok_or_else(|| SwitchRefusal::Unknown(configuration_id.to_string()))?;
     let refusal = if !matches!(llm::llm_route(applied), Ok(LlmRoute::Proxy)) {
-        Some(SwitchRefusal::NotProxied)
+        Some(off_the_proxy(applied))
     } else if entry.kind == LlmProviderKind::Local && entry.has_custom_headers {
         Some(SwitchRefusal::CustomHeaders(entry.id.clone()))
     } else if entry.kind.is_anthropic() && entry.kind != llm::anthropic_route_kind(applied) {
@@ -96,6 +105,14 @@ fn servable_entry<'a>(
     match refusal {
         Some(refusal) => Err(refusal),
         None => Ok(entry),
+    }
+}
+
+fn off_the_proxy(applied: &LlmConfig) -> SwitchRefusal {
+    match applied.active_provider() {
+        None => SwitchRefusal::NoDefault,
+        Some(_) if !applied.proxy_enabled.unwrap_or(true) => SwitchRefusal::ProxyOff,
+        Some(default) => SwitchRefusal::DefaultBypassesProxy(default.id.clone()),
     }
 }
 
@@ -381,11 +398,11 @@ mod tests {
 
         assert_eq!(
             session_switch(&proxy_off, "openrouter", None).unwrap_err(),
-            SwitchRefusal::NotProxied
+            SwitchRefusal::ProxyOff
         );
         assert_eq!(
             session_switch(&direct_default, "anthropic", None).unwrap_err(),
-            SwitchRefusal::NotProxied
+            SwitchRefusal::DefaultBypassesProxy("local".into())
         );
         assert_eq!(
             session_switch(&direct_target, "local", None).unwrap_err(),
@@ -393,7 +410,23 @@ mod tests {
         );
         assert_eq!(
             session_switch(&no_default, "openrouter", None).unwrap_err(),
-            SwitchRefusal::NotProxied
+            SwitchRefusal::NoDefault
+        );
+    }
+
+    #[test]
+    fn each_refusal_off_the_proxy_says_what_keeps_the_session_on_the_default() {
+        assert_eq!(
+            SwitchRefusal::ProxyOff.to_string(),
+            "the LLM proxy is turned off for this project, so a session starts only on the default configuration"
+        );
+        assert_eq!(
+            SwitchRefusal::DefaultBypassesProxy("local".into()).to_string(),
+            "the default configuration 'local' sends custom headers and bypasses the LLM proxy, so a session starts only on it"
+        );
+        assert_eq!(
+            SwitchRefusal::NoDefault.to_string(),
+            "the project has no default configuration, so no session starts on a chosen one"
         );
     }
 
