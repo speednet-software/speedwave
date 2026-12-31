@@ -10,6 +10,7 @@ import {
   getConversationCost,
   getChatPair,
   getDefaultLlmPair,
+  getSignIn,
   getEffortPin,
   getUsageForResponse,
   listLlmConfigurations,
@@ -43,6 +44,7 @@ import type {
   DefaultPair,
   HarnessChoice,
   ModelChoice,
+  SignIn,
 } from '../models/llm-configuration';
 import {
   isBlankOrSlashOnly,
@@ -2083,13 +2085,13 @@ export class ChatSessionStore {
 
   private async handleAuthenticationFailure(failed: ChatMessage): Promise<void> {
     this._authFailure.set('checking');
-    await this.deps.projectState.retryAuth(this.project);
-    if (this.deps.projectState.statusOf(this.project) !== 'auth_required') {
+    const kind = await this.knownProviderKind();
+    if ((await this.signInOfItsConfiguration()) !== 'signed_out') {
       this._authFailure.set(null);
       return;
     }
-    const kind = await this.knownProviderKind();
     this._authFailure.set('confirmed');
+    this.deps.projectState.setStatus(this.project, 'auth_required');
     const authBlock: MessageBlock = {
       type: 'error',
       content: rejectedCredentialsMessage(kind),
@@ -2100,6 +2102,24 @@ export class ChatSessionStore {
     );
     this.notifyChange();
     await this.stopBackendSession();
+  }
+
+  private async signInOfItsConfiguration(): Promise<SignIn> {
+    const configurationId = this._chatPair()?.configuration_id;
+    let signIn: SignIn = 'unknown';
+    try {
+      if (configurationId) {
+        signIn = await getSignIn<SignIn>(this.deps.tauri, {
+          project: this.project,
+          configurationId,
+        });
+      }
+    } catch (err) {
+      this.deps.log.warn(
+        `[chat-state] reading the sign-in of the tab failed: ${err instanceof Error ? err.name : 'error'}`
+      );
+    }
+    return signIn;
   }
 
   private async stopBackendSession(): Promise<void> {
@@ -2536,7 +2556,8 @@ export class ChatSessionStore {
       if (sessionKept) this.returnToKeptSession(prior, beforePick);
       if (isNotAuthenticatedError(msg)) {
         outcome = 'auth';
-        await this.deps.projectState.retryAuth(this.project);
+        this.deps.projectState.setStatus(this.project, 'auth_required');
+        this.notifyChange();
       } else {
         outcome = 'failed';
         if (wasEnded && !sessionKept) this._sessionEnded.set(true);

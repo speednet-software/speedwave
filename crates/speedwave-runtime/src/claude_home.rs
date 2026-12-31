@@ -18,7 +18,7 @@ pub fn claude_config_dir(data_dir: &Path, project: &str) -> PathBuf {
 
 /// True when `.claude/.credentials.json` exists — evidence a sign-in happened, never a
 /// verdict: Claude Code keeps the file after clearing rejected or expired tokens.
-pub fn has_anthropic_oauth_credentials(data_dir: &Path, project: &str) -> bool {
+pub(crate) fn has_anthropic_oauth_credentials(data_dir: &Path, project: &str) -> bool {
     has_login_proof_in(data_dir, project, crate::harness::claude_code().manifest())
 }
 

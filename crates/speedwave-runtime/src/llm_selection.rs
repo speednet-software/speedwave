@@ -357,6 +357,12 @@ pub(crate) fn stored_pair<'de, D: serde::Deserializer<'de>>(
     Ok(pair.flatten())
 }
 
+/// Whether the project has a configuration.
+pub fn has_configuration(project: &str) -> Result<bool, SelectionError> {
+    Project::read(crate::consts::data_dir(), project)
+        .map(|project| !configurations_of(&project.settings).is_empty())
+}
+
 /// The session a request starts.
 pub fn interactive_launch(
     project: &str,

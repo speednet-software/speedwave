@@ -2,11 +2,9 @@ use speedwave_llm_config::AccessClass;
 
 use super::HarnessPlugin;
 
-use crate::config::{self, LlmProviderKind};
+use crate::config::LlmProviderKind;
 
 use crate::runtime::LockedRuntime;
-
-use crate::settings::ProjectSettings;
 
 pub(crate) fn check_signed_in(
     plugin: &HarnessPlugin,
@@ -25,31 +23,18 @@ pub(crate) fn check_signed_in(
     }
 }
 
-/// Asks the harness in `container` whether it is signed in.
+/// Asks the harness in `container` whether it is signed in to its subscription.
 pub fn probe_signed_in(
     plugin: &HarnessPlugin,
     runtime: &LockedRuntime,
     container: &str,
 ) -> anyhow::Result<bool> {
-    probe(plugin, runtime, container, &[])
-}
-
-/// True when the active provider of the project is signed in to inside `plugin`'s harness.
-pub fn needs_login(plugin: &HarnessPlugin, settings: &ProjectSettings) -> bool {
-    active_kind(settings).is_some_and(|kind| signs_in_to(plugin, kind))
-}
-
-fn active_kind(settings: &ProjectSettings) -> Option<LlmProviderKind> {
-    let llm = settings.llm_view();
-    match llm.as_ref() {
-        Some(llm) if !llm.providers.is_empty() => llm.active_provider().map(|entry| entry.kind),
-        Some(llm) if llm.schema_version.is_some() => None,
-        _ => llm
-            .as_ref()
-            .and_then(|llm| llm.provider.as_deref())
-            .filter(|provider| !config::is_local_provider(Some(provider)))
-            .map(|_| LlmProviderKind::AnthropicOauth),
-    }
+    probe(
+        plugin,
+        runtime,
+        container,
+        &crate::compose::login_env_argv(),
+    )
 }
 
 fn signs_in_to(plugin: &HarnessPlugin, kind: LlmProviderKind) -> bool {
@@ -106,98 +91,8 @@ fn probe_argv(plugin: &HarnessPlugin, session_env: &[String]) -> Vec<String> {
 )]
 mod tests {
     use super::*;
-    use crate::config::{ClaudeOverrides, LlmActive, LlmConfig, LlmProviderEntry};
     use crate::harness::claude_code;
     use crate::runtime::mock_runtime::MockRuntimeBuilder;
-
-    fn with_legacy_provider(provider: Option<&str>) -> ProjectSettings {
-        ProjectSettings {
-            claude: Some(ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(LlmConfig {
-                    provider: provider.map(str::to_string),
-                    ..Default::default()
-                }),
-            }),
-            ..Default::default()
-        }
-    }
-
-    fn with_active_kind(kind: LlmProviderKind, active_id: &str) -> ProjectSettings {
-        ProjectSettings {
-            claude: Some(ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(LlmConfig {
-                    schema_version: Some(config::LLM_SCHEMA_VERSION),
-                    providers: vec![LlmProviderEntry {
-                        id: "p1".to_string(),
-                        kind,
-                        base_url: None,
-                        model: None,
-                        has_api_key: false,
-                        context_tokens: None,
-                        has_custom_headers: false,
-                    }],
-                    active: Some(LlmActive {
-                        provider_id: active_id.to_string(),
-                        model: None,
-                    }),
-                    ..Default::default()
-                }),
-            }),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn only_the_subscription_kind_needs_a_login() {
-        for (kind, expected) in [
-            (LlmProviderKind::AnthropicOauth, true),
-            (LlmProviderKind::AnthropicApiKey, false),
-            (LlmProviderKind::Local, false),
-            (LlmProviderKind::OpenRouter, false),
-        ] {
-            let settings = with_active_kind(kind, "p1");
-            assert_eq!(needs_login(claude_code(), &settings), expected, "{kind:?}");
-        }
-    }
-
-    #[test]
-    fn a_legacy_provider_name_needs_a_login_unless_it_is_local() {
-        for (provider, expected) in [
-            (Some("ollama"), false),
-            (Some("lmstudio"), false),
-            (Some("llamacpp"), false),
-            (Some("local"), false),
-            (Some("anthropic"), true),
-            (None, false),
-        ] {
-            let settings = with_legacy_provider(provider);
-            assert_eq!(
-                needs_login(claude_code(), &settings),
-                expected,
-                "{provider:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn settings_without_a_provider_need_no_login() {
-        assert!(!needs_login(claude_code(), &ProjectSettings::default()));
-        let no_llm = ProjectSettings {
-            claude: Some(ClaudeOverrides::default()),
-            ..Default::default()
-        };
-        assert!(!needs_login(claude_code(), &no_llm));
-    }
-
-    #[test]
-    fn an_active_provider_that_does_not_exist_needs_no_login() {
-        let settings = with_active_kind(LlmProviderKind::OpenRouter, "ghost");
-        assert!(!needs_login(claude_code(), &settings));
-    }
 
     #[test]
     fn only_a_session_on_the_subscription_is_probed() {
@@ -265,7 +160,7 @@ mod tests {
     }
 
     #[test]
-    fn the_probe_runs_the_manifest_command_offline_under_the_exec_wrapper() {
+    fn the_sign_in_is_asked_offline_without_the_provider_settings_of_the_container() {
         let (runtime, handles) = MockRuntimeBuilder::new().build();
 
         assert!(probe_signed_in(claude_code(), &runtime, "proj_claude").unwrap());
@@ -273,10 +168,17 @@ mod tests {
         let calls = handles.exec_calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].container, "proj_claude");
+        let argv = &calls[0].argv;
+        assert_eq!(argv[0], "/usr/local/bin/speedwave-exec");
+        for cleared in ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"] {
+            assert!(
+                argv.windows(2).any(|part| part == ["-u", cleared]),
+                "{argv:?}"
+            );
+        }
         assert_eq!(
-            calls[0].argv,
+            argv[argv.len() - 8..],
             [
-                "/usr/local/bin/speedwave-exec",
                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
                 "https_proxy=http://127.0.0.1:1",
                 "HTTPS_PROXY=http://127.0.0.1:1",

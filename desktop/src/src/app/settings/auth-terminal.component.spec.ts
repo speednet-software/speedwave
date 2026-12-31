@@ -30,7 +30,7 @@ describe('AuthTerminalComponent', () => {
     mockLogger = makeMockLogger();
 
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_auth_status') return { oauth_authenticated: false };
+      if (cmd === 'get_sign_in') return 'signed_out';
       if (cmd === 'get_auth_command') return SAMPLE_COMMAND;
       if (cmd === 'get_platform') return 'macos';
       if (cmd === 'get_harness_info') return HARNESS_INFO;
@@ -48,6 +48,7 @@ describe('AuthTerminalComponent', () => {
     fixture = TestBed.createComponent(AuthTerminalComponent);
     component = fixture.componentInstance;
     fixture.componentRef.setInput('project', 'test-project');
+    fixture.componentRef.setInput('configurationId', 'anthropic');
   });
 
   afterEach(() => {
@@ -102,7 +103,7 @@ describe('AuthTerminalComponent', () => {
 
   it('sets error when get_auth_command fails on init', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_auth_status') return { oauth_authenticated: false };
+      if (cmd === 'get_sign_in') return 'signed_out';
       if (cmd === 'get_auth_command') throw 'project not found';
       return undefined;
     };
@@ -113,7 +114,7 @@ describe('AuthTerminalComponent', () => {
 
   it('starts polling even when get_auth_command fails', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_auth_status') return { oauth_authenticated: false };
+      if (cmd === 'get_sign_in') return 'signed_out';
       if (cmd === 'get_auth_command') throw 'project not found';
       return undefined;
     };
@@ -121,12 +122,15 @@ describe('AuthTerminalComponent', () => {
     await vi.advanceTimersByTimeAsync(0);
     const invokeSpy = vi.spyOn(mockTauri, 'invoke');
     vi.advanceTimersByTime(3000);
-    expect(invokeSpy).toHaveBeenCalledWith('get_auth_status', { project: 'test-project' });
+    expect(invokeSpy).toHaveBeenCalledWith('get_sign_in', {
+      project: 'test-project',
+      configurationId: 'anthropic',
+    });
   });
 
   it('renders error banner when error is set', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_auth_status') return { oauth_authenticated: false };
+      if (cmd === 'get_sign_in') return 'signed_out';
       if (cmd === 'get_auth_command') throw 'config error';
       return undefined;
     };
@@ -227,7 +231,7 @@ describe('AuthTerminalComponent', () => {
 
   it('does not set error or crash when get_platform rejects (logs via LoggerService)', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_auth_status') return { oauth_authenticated: false };
+      if (cmd === 'get_sign_in') return 'signed_out';
       if (cmd === 'get_auth_command') return SAMPLE_COMMAND;
       if (cmd === 'get_platform') throw 'platform probe failed';
       return undefined;
@@ -244,7 +248,7 @@ describe('AuthTerminalComponent', () => {
 
   it('shows Windows note on Windows platform', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_auth_status') return { oauth_authenticated: false };
+      if (cmd === 'get_sign_in') return 'signed_out';
       if (cmd === 'get_auth_command') return SAMPLE_COMMAND;
       if (cmd === 'get_platform') return 'windows';
       return undefined;
@@ -261,7 +265,7 @@ describe('AuthTerminalComponent', () => {
     const WIN_COMMAND =
       "& 'C:\\Users\\test\\.speedwave\\bin\\speedwave.exe' login --project 'test-project'";
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_auth_status') return { oauth_authenticated: false };
+      if (cmd === 'get_sign_in') return 'signed_out';
       if (cmd === 'get_auth_command') return WIN_COMMAND;
       if (cmd === 'get_platform') return 'windows';
       return undefined;
@@ -279,9 +283,12 @@ describe('AuthTerminalComponent', () => {
     fixture.detectChanges();
     vi.advanceTimersByTime(3000);
     const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-    mockTauri.invokeHandler = async () => ({ oauth_authenticated: false });
+    mockTauri.invokeHandler = async () => 'signed_out';
     vi.advanceTimersByTime(3000);
-    expect(invokeSpy).toHaveBeenCalledWith('get_auth_status', { project: 'test-project' });
+    expect(invokeSpy).toHaveBeenCalledWith('get_sign_in', {
+      project: 'test-project',
+      configurationId: 'anthropic',
+    });
   });
 
   it('cleans up polling timer on destroy', () => {
@@ -295,7 +302,7 @@ describe('AuthTerminalComponent', () => {
 
   it('emits done for a same-project true response', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_auth_status') return { oauth_authenticated: true };
+      if (cmd === 'get_sign_in') return 'signed_in';
       if (cmd === 'get_auth_command') return SAMPLE_COMMAND;
       if (cmd === 'get_platform') return 'macos';
       return undefined;
@@ -312,9 +319,9 @@ describe('AuthTerminalComponent', () => {
   });
 
   it('does not emit done when destroyed before the poll response resolves', async () => {
-    const pending = createDeferred<{ oauth_authenticated: boolean }>();
+    const pending = createDeferred<string>();
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_auth_status') return pending.promise;
+      if (cmd === 'get_sign_in') return pending.promise;
       if (cmd === 'get_auth_command') return SAMPLE_COMMAND;
       if (cmd === 'get_platform') return 'macos';
       return undefined;
@@ -326,16 +333,16 @@ describe('AuthTerminalComponent', () => {
     vi.advanceTimersByTime(3000); // triggers the poll tick; the request is now in flight
 
     component.ngOnDestroy();
-    pending.resolve({ oauth_authenticated: true });
+    pending.resolve('signed_in');
     await vi.advanceTimersByTimeAsync(0);
 
     expect(doneSpy).not.toHaveBeenCalled();
   });
 
   it('does not emit done when the project input changed while the poll was in flight', async () => {
-    const pending = createDeferred<{ oauth_authenticated: boolean }>();
+    const pending = createDeferred<string>();
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_auth_status') return pending.promise;
+      if (cmd === 'get_sign_in') return pending.promise;
       if (cmd === 'get_auth_command') return SAMPLE_COMMAND;
       if (cmd === 'get_platform') return 'macos';
       return undefined;
@@ -347,18 +354,18 @@ describe('AuthTerminalComponent', () => {
     vi.advanceTimersByTime(3000); // triggers the poll tick for 'test-project'
 
     fixture.componentRef.setInput('project', 'other-project');
-    pending.resolve({ oauth_authenticated: true });
+    pending.resolve('signed_in');
     await vi.advanceTimersByTimeAsync(0);
 
     expect(doneSpy).not.toHaveBeenCalled();
   });
 
   it('emits done only once when two overlapping in-flight polls both resolve true', async () => {
-    const first = createDeferred<{ oauth_authenticated: boolean }>();
-    const second = createDeferred<{ oauth_authenticated: boolean }>();
+    const first = createDeferred<string>();
+    const second = createDeferred<string>();
     const responses = [first.promise, second.promise];
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_auth_status') return responses.shift();
+      if (cmd === 'get_sign_in') return responses.shift();
       if (cmd === 'get_auth_command') return SAMPLE_COMMAND;
       if (cmd === 'get_platform') return 'macos';
       return undefined;
@@ -370,8 +377,8 @@ describe('AuthTerminalComponent', () => {
     vi.advanceTimersByTime(3000);
     vi.advanceTimersByTime(3000);
 
-    first.resolve({ oauth_authenticated: true });
-    second.resolve({ oauth_authenticated: true });
+    first.resolve('signed_in');
+    second.resolve('signed_in');
     await vi.advanceTimersByTimeAsync(0);
 
     expect(doneSpy).toHaveBeenCalledTimes(1);
@@ -417,7 +424,7 @@ describe('AuthTerminalComponent', () => {
 
   it('sets error and re-enables the button when start_oauth_login fails', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_auth_status') return { oauth_authenticated: false };
+      if (cmd === 'get_sign_in') return 'signed_out';
       if (cmd === 'get_auth_command') return SAMPLE_COMMAND;
       if (cmd === 'get_platform') return 'macos';
       if (cmd === 'start_oauth_login') throw 'no terminal found';
@@ -444,6 +451,9 @@ describe('AuthTerminalComponent', () => {
 
     const invokeSpy = vi.spyOn(mockTauri, 'invoke');
     vi.advanceTimersByTime(3000);
-    expect(invokeSpy).toHaveBeenCalledWith('get_auth_status', { project: 'test-project' });
+    expect(invokeSpy).toHaveBeenCalledWith('get_sign_in', {
+      project: 'test-project',
+      configurationId: 'anthropic',
+    });
   });
 });

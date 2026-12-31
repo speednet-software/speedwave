@@ -65,7 +65,7 @@ describe('ProjectStateService', () => {
           return true;
         case 'start_containers':
           return undefined;
-        case 'get_auth_status':
+        case 'get_provider_readiness':
           return {
             api_key_configured: false,
             oauth_authenticated: true,
@@ -390,7 +390,7 @@ describe('ProjectStateService', () => {
             return undefined;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: false,
               oauth_authenticated: false,
@@ -420,7 +420,7 @@ describe('ProjectStateService', () => {
             return undefined;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: true,
               oauth_authenticated: true,
@@ -450,7 +450,7 @@ describe('ProjectStateService', () => {
             return undefined;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: false,
               oauth_authenticated: false,
@@ -482,7 +482,7 @@ describe('ProjectStateService', () => {
             return false;
           case 'start_containers':
             return undefined;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: false,
               oauth_authenticated: true,
@@ -601,7 +601,7 @@ describe('ProjectStateService', () => {
             return undefined;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: false,
               oauth_authenticated: true,
@@ -645,7 +645,7 @@ describe('ProjectStateService', () => {
             return undefined;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: false,
               oauth_authenticated: true,
@@ -687,7 +687,7 @@ describe('ProjectStateService', () => {
             return undefined;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: false,
               oauth_authenticated: true,
@@ -720,7 +720,7 @@ describe('ProjectStateService', () => {
             return undefined;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: false,
               oauth_authenticated: true,
@@ -1138,7 +1138,7 @@ describe('ProjectStateService', () => {
             return undefined;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: false,
               oauth_authenticated: false,
@@ -1165,7 +1165,7 @@ describe('ProjectStateService', () => {
             return undefined;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: false,
               oauth_authenticated: true,
@@ -1192,7 +1192,7 @@ describe('ProjectStateService', () => {
             return undefined;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: true,
               oauth_authenticated: false,
@@ -1207,7 +1207,7 @@ describe('ProjectStateService', () => {
       expect(service.status()).toBe('ready');
     });
 
-    it('sets error when get_auth_status throws', async () => {
+    it('sets error when get_provider_readiness throws', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
@@ -1218,7 +1218,7 @@ describe('ProjectStateService', () => {
             return undefined;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             throw new Error('container not ready');
           default:
             return undefined;
@@ -1241,7 +1241,7 @@ describe('ProjectStateService', () => {
             return undefined;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: false,
               oauth_authenticated: authed,
@@ -1269,7 +1269,7 @@ describe('ProjectStateService', () => {
       service.onProjectSettled(settled);
 
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_auth_status') throw new Error('connection refused');
+        if (cmd === 'get_provider_readiness') throw new Error('connection refused');
         return undefined;
       };
 
@@ -1287,7 +1287,7 @@ describe('ProjectStateService', () => {
     it('retryAuth sets auth_required when no auth configured', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: false,
               oauth_authenticated: false,
@@ -1308,7 +1308,7 @@ describe('ProjectStateService', () => {
     it('retryAuth sets no_provider when provider_configured=false', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: false,
               oauth_authenticated: false,
@@ -1347,7 +1347,7 @@ describe('ProjectStateService', () => {
               return undefined;
             case 'check_containers_running':
               return true;
-            case 'get_auth_status':
+            case 'get_provider_readiness':
               if (!holdAuthCheck) {
                 return {
                   api_key_configured: false,
@@ -1596,7 +1596,7 @@ describe('ProjectStateService', () => {
             return undefined;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               status: 'ready',
               api_key_configured: false,
@@ -1625,7 +1625,7 @@ describe('ProjectStateService', () => {
             return undefined;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               status: 'no_provider',
               api_key_configured: true,
@@ -1679,7 +1679,7 @@ describe('ProjectStateService', () => {
             return undefined;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: false,
               oauth_authenticated: false,
@@ -2217,7 +2217,7 @@ describe('ProjectStateService', () => {
       service.setStatus('test', 'auth_required');
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'get_pending_changes') return pendingChanges;
-        if (cmd === 'get_auth_status')
+        if (cmd === 'get_provider_readiness')
           return {
             api_key_configured: false,
             oauth_authenticated: false,
@@ -2235,7 +2235,7 @@ describe('ProjectStateService', () => {
     it('applyChanges fires onProjectReady only when the status ends ready', async () => {
       service.setStatus('test', 'auth_required');
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_auth_status')
+        if (cmd === 'get_provider_readiness')
           return {
             api_key_configured: false,
             oauth_authenticated: false,
@@ -2579,7 +2579,7 @@ describe('ProjectStateService', () => {
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: false,
               oauth_authenticated: true,

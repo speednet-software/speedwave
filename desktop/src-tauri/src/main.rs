@@ -4,7 +4,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod access_cmd;
-mod auth;
 mod auth_commands;
 mod bridges;
 mod browser;
@@ -951,7 +950,8 @@ fn main() {
             llm_cmd::get_llm_usage,
             llm_cmd::get_usage_for_response,
             llm_cmd::get_conversation_cost,
-            auth_commands::get_auth_status,
+            auth_commands::get_provider_readiness,
+            auth_commands::get_sign_in,
             oauth_login_cmd::start_oauth_login,
             url_validation::open_url,
             url_validation::get_platform,

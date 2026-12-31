@@ -53,6 +53,7 @@ import type {
   ConfigurationKind,
   ConfigurationView,
   ModelChoice,
+  SignIn,
 } from '../models/llm-configuration';
 import { DEFAULT_CONTEXT_TOKENS } from '../models/llm';
 import { makeChatPair } from '../testing/chat-pair';
@@ -93,7 +94,7 @@ describe('ChatSessionStore', () => {
           return true;
         case 'start_containers':
           return undefined;
-        case 'get_auth_status':
+        case 'get_provider_readiness':
           return {
             api_key_configured: false,
             oauth_authenticated: true,
@@ -2025,7 +2026,7 @@ describe('ChatSessionStore', () => {
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':
             return true;
-          case 'get_auth_status':
+          case 'get_provider_readiness':
             return {
               api_key_configured: false,
               oauth_authenticated: true,
@@ -8147,31 +8148,14 @@ describe('ChatSessionStore', () => {
         kind: 'authentication_failed',
       },
     };
-    const AUTH_REQUIRED_STATUS = {
-      status: 'auth_required',
-      api_key_configured: false,
-      oauth_authenticated: false,
-      needs_anthropic_auth: true,
-      provider_configured: true,
-    };
-    const READY_STATUS = {
-      status: 'ready',
-      api_key_configured: false,
-      oauth_authenticated: true,
-      needs_anthropic_auth: true,
-      provider_configured: true,
-    };
     let projectState: ProjectStateService;
     let invoked: string[];
 
-    function answerWith(
-      authStatus: object,
-      providerKind: ConfigurationKind = 'anthropic_oauth'
-    ): void {
+    function answerWith(signIn: SignIn, providerKind: ConfigurationKind = 'anthropic_oauth'): void {
       invoked = [];
       mockTauri.invokeHandler = async (cmd: string) => {
         invoked.push(cmd);
-        if (cmd === 'get_auth_status') return authStatus;
+        if (cmd === 'get_sign_in') return signIn;
         if (cmd === 'get_pending_changes') return SETTLED_PENDING_CHANGES;
         if (cmd === 'get_chat_pair') return makeChatPair(providerKind);
         return undefined;
@@ -8192,13 +8176,13 @@ describe('ChatSessionStore', () => {
     });
 
     it('re-checks the login and turns a confirmed expiry into an auth_required block', async () => {
-      answerWith(AUTH_REQUIRED_STATUS);
+      answerWith('signed_out');
       await store.refreshChatPair();
 
       store.handleStreamChunk(AUTH_ERROR);
       await vi.waitFor(() => expect(lastErrorBlock()?.kind).toBe('auth_required'));
 
-      expect(invoked).toContain('get_auth_status');
+      expect(invoked).toContain('get_sign_in');
       expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('auth_required');
       expect(lastErrorBlock()?.content).toBe(
         'Your claude.ai session expired. Sign in again in Settings.'
@@ -8208,7 +8192,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('shows the auth_required kind in the rendered state tree', async () => {
-      answerWith(AUTH_REQUIRED_STATUS);
+      answerWith('signed_out');
       await store.refreshChatPair();
 
       store.handleStreamChunk(AUTH_ERROR);
@@ -8221,7 +8205,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('words the message for a provider other than claude.ai', async () => {
-      answerWith(AUTH_REQUIRED_STATUS, 'anthropic_api_key');
+      answerWith('signed_out', 'anthropic_api_key');
       await store.refreshChatPair();
 
       store.handleStreamChunk(AUTH_ERROR);
@@ -8233,17 +8217,19 @@ describe('ChatSessionStore', () => {
     });
 
     it('stops the Claude Code session of the tab', async () => {
-      answerWith(AUTH_REQUIRED_STATUS);
+      answerWith('signed_out');
 
       store.handleStreamChunk(AUTH_ERROR);
       await vi.waitFor(() => expect(invoked).toContain('close_chat_tab'));
     });
 
     it('keeps the chat on screen while the check runs and after it confirms the expiry', async () => {
-      answerWith(AUTH_REQUIRED_STATUS);
+      answerWith('signed_out');
       const observed: boolean[] = [];
-      projectState.onChange(() => {
-        if (projectState.statusOf('test') === 'auth_required') observed.push(store.authFailed());
+      const setStatus = projectState.setStatus.bind(projectState);
+      vi.spyOn(projectState, 'setStatus').mockImplementation((project, status) => {
+        if (status === 'auth_required') observed.push(store.authFailed());
+        setStatus(project, status);
       });
 
       store.handleStreamChunk(AUTH_ERROR);
@@ -8254,7 +8240,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('lets the input back once the project is signed in again', async () => {
-      answerWith(AUTH_REQUIRED_STATUS);
+      answerWith('signed_out');
       store.handleStreamChunk(AUTH_ERROR);
       await vi.waitFor(() => expect(store.authFailed()).toBe(true));
       await vi.waitFor(() => expect(invoked).toContain('close_chat_tab'));
@@ -8265,7 +8251,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('resumes the known session once the sign-in is back', async () => {
-      answerWith(AUTH_REQUIRED_STATUS);
+      answerWith('signed_out');
       store.seedSessionId('sess-1');
       store.handleStreamChunk(AUTH_ERROR);
       await vi.waitFor(() => expect(invoked).toContain('close_chat_tab'));
@@ -8277,7 +8263,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('does not resume when no session is known', async () => {
-      answerWith(AUTH_REQUIRED_STATUS);
+      answerWith('signed_out');
       store.handleStreamChunk(AUTH_ERROR);
       await vi.waitFor(() => expect(invoked).toContain('close_chat_tab'));
       invoked.length = 0;
@@ -8289,10 +8275,10 @@ describe('ChatSessionStore', () => {
     });
 
     it('treats the error as a plain one when the login is still valid', async () => {
-      answerWith(READY_STATUS);
+      answerWith('signed_in');
 
       store.handleStreamChunk(AUTH_ERROR);
-      await vi.waitFor(() => expect(invoked).toContain('get_auth_status'));
+      await vi.waitFor(() => expect(invoked).toContain('get_sign_in'));
       await vi.waitFor(() => expect(store.authFailed()).toBe(false));
 
       expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
@@ -8304,7 +8290,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('does not re-check the login for an error without a kind', async () => {
-      answerWith(AUTH_REQUIRED_STATUS);
+      answerWith('signed_out');
 
       store.handleStreamChunk({
         chunk_type: 'Error',
@@ -8312,7 +8298,7 @@ describe('ChatSessionStore', () => {
       });
       await new Promise((r) => setTimeout(r, 0));
 
-      expect(invoked).not.toContain('get_auth_status');
+      expect(invoked).not.toContain('get_sign_in');
       expect(store.authFailed()).toBe(false);
       expect(lastErrorBlock()).toStrictEqual({ type: 'error', content: 'API Error: 500' });
     });

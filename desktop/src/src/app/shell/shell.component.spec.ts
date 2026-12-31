@@ -123,7 +123,7 @@ describe('ShellComponent', () => {
       if (cmd === 'run_system_check') return undefined;
       if (cmd === 'check_containers_running') return true;
       if (cmd === 'start_containers') return undefined;
-      if (cmd === 'get_auth_status')
+      if (cmd === 'get_provider_readiness')
         return { api_key_configured: false, oauth_authenticated: true };
       return undefined;
     };

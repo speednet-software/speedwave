@@ -223,7 +223,11 @@ const STATUS_TEXT: Record<ConfigurationStatus, { text: string; good: boolean }> 
               </p>
             }
             @if (signingIn() === config.id) {
-              <app-auth-terminal [project]="project()" (done)="onSignInDone($event)" />
+              <app-auth-terminal
+                [project]="project()"
+                [configurationId]="config.id"
+                (done)="onSignInDone($event)"
+              />
             }
             @if (form(); as open) {
               @if (open.configuration?.id === config.id) {

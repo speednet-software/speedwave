@@ -3,7 +3,7 @@ import { TauriService } from './tauri.service';
 import {
   addProject,
   checkContainersRunning,
-  getAuthStatus,
+  getProviderReadiness,
   getBundleReconcileState,
   getPendingChanges,
   getSystemHealth,
@@ -105,9 +105,8 @@ const STACK_STOPPED = 'Containers are not running. Click Retry to start them.';
 const RECOVERABLE: ProjectStatus[] = ['auth_required', 'no_provider', 'apply_required'];
 const REFRESHABLE: ProjectStatus[] = ['ready', ...RECOVERABLE];
 
-/** Backend response from the `get_auth_status` Tauri command. */
+/** Answer of `get_provider_readiness`, which sets `status` only. */
 export interface AuthStatusResponse {
-  /** Backend-derived discriminant (SSOT: Rust `AuthReadiness::derive`). */
   status?: AuthReadiness;
   api_key_configured: boolean;
   /** True only when Claude Code in the running container reports a sign-in. */
@@ -545,7 +544,7 @@ export class ProjectStateService {
     const stamp = this.statusStamp(project);
     let outcome: ProviderOutcome;
     try {
-      const auth = await getAuthStatus<AuthStatusResponse>(this.tauri, { project });
+      const auth = await getProviderReadiness<AuthStatusResponse>(this.tauri, { project });
       if (authStatusToProjectStatus(auth) === 'ready') await this.waitForSystemHealthy(project);
       outcome = await this.outcomeFor(project, auth);
     } catch (err) {
@@ -702,7 +701,8 @@ export class ProjectStateService {
     const stamp = this.statusStamp(project);
     let outcome: ProviderOutcome | null = null;
     try {
-      const auth = given ?? (await getAuthStatus<AuthStatusResponse>(this.tauri, { project }));
+      const auth =
+        given ?? (await getProviderReadiness<AuthStatusResponse>(this.tauri, { project }));
       if (auth.oauth_sign_in !== 'saved_unverified') outcome = await this.outcomeFor(project, auth);
     } catch (err) {
       outcome = failedOutcome(err);
@@ -750,7 +750,7 @@ export class ProjectStateService {
         this.notifyChange();
         await startContainers(this.tauri, { project });
       }
-      const auth = await getAuthStatus<AuthStatusResponse>(this.tauri, { project });
+      const auth = await getProviderReadiness<AuthStatusResponse>(this.tauri, { project });
       if (authStatusToProjectStatus(auth) === 'ready') {
         await this.waitForSystemHealthy(project);
       }

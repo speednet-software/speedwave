@@ -35,7 +35,7 @@
 > (`plugin install`, `plugin uninstall`, `plugin marketplace add`, slash discovery, the chat
 > session) keep their network route. `claude auth status` exits 0 when logged in and 1 when
 > not[^10]; that verdict, taken in the running container, is the sign-in state the Desktop shows
-> (`get_auth_status` in `desktop/src-tauri/src/auth_commands.rs`), and the credentials file is
+> (`get_sign_in` in `desktop/src-tauri/src/auth_commands.rs`), and the credentials file is
 > evidence of a past sign-in only.
 
 > **Naming clarification:** an earlier draft called this "Speedwave-native OAuth login flow". That name is wrong and was deliberately dropped: Speedwave does **not** perform OAuth and does **not** handle Anthropic tokens — Claude Code's `/login` owns the entire credential lifecycle. A literally Speedwave-native flow (Speedwave opening `console.anthropic.com/oauth/authorize`, running its own loopback callback, capturing the token) would violate Anthropic's Consumer Terms, which reserve OAuth for Claude Code and Claude.ai (clarified Feb 2026 — see [^5]). This ADR is about a _launch surface_ + a _clipboard bridge_, nothing more.
@@ -83,7 +83,7 @@ This is distro-internal config — distinct from the host `%USERPROFILE%\.wslcon
 ### Surface
 
 - **CLI**: `speedwave login [--project <name>]` runs `compose up`, ensures the claude container is exec-healthy, then runs `nerdctl exec -it … claude <flags>`. The user types `/login` and follows Claude Code's prompts. `speedwave logout` mirrors this for credential removal.
-- **Desktop**: a "Open terminal and log in" button in `auth-terminal.component.ts` invokes the Tauri command `start_oauth_login`, which spawns the host's terminal application running `speedwave login --project <name>`. On macOS, iTerm2 is preferred when installed (it honors OSC 52 — see Steps 9/10 below); otherwise Apple Terminal.app via `osascript`. On Windows: PowerShell via `cmd.exe /c start powershell.exe -NoExit -Command`. The existing `get_auth_status` poll detects when `claude auth status` inside the container starts succeeding.
+- **Desktop**: a "Open terminal and log in" button in `auth-terminal.component.ts` invokes the Tauri command `start_oauth_login`, which spawns the host's terminal application running `speedwave login --project <name>`. On macOS, iTerm2 is preferred when installed (it honors OSC 52 — see Steps 9/10 below); otherwise Apple Terminal.app via `osascript`. On Windows: PowerShell via `cmd.exe /c start powershell.exe -NoExit -Command`. A `get_sign_in` poll detects when `claude auth status` inside the container starts succeeding.
 - A secondary "Or run this command yourself" copy block (`get_auth_command`) renders the same `'<instance CLI path>' login --project '…'` (no `cd`, no `SPEEDWAVE_DATA_DIR`: the installed CLI derives its data dir from its own filename) for users whose preferred terminal is not auto-detected.
 
 ### Scope: no Speedwave-managed token storage
@@ -184,7 +184,7 @@ Implementation: `containers/osc52-copy.sh`, `containers/Containerfile.claude`
 - `desktop/src-tauri/src/oauth_login_cmd.rs` — `start_oauth_login` Tauri command, per-OS terminal spawn, `$SHELL` sanitisation for the iTerm2 path
 - `desktop/src-tauri/src/clipboard_bridge.rs` — host clipboard watcher (size-capped, deduplicated)
 - `desktop/src-tauri/src/path_util.rs` — shared `which_in_path` helper
-- `desktop/src-tauri/src/auth_commands.rs` (`get_auth_status`, `build_auth_command_for_platform`, `resolve_project_dirs`) — Desktop integration
+- `desktop/src-tauri/src/auth_commands.rs` (`get_sign_in`, `build_auth_command_for_platform`, `resolve_project_dirs`) — Desktop integration
 - `desktop/src/src/app/settings/auth-terminal.component.ts` — primary "Open terminal" button + secondary copy fallback
 
 ## References

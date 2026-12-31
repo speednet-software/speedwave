@@ -23,74 +23,28 @@ pub(crate) struct BundleReconcileStatus {
     pub(crate) applied_bundle_id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum AuthReadiness {
-    #[default]
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum ProviderReadiness {
     NoProvider,
     Ready,
-    AuthRequired,
 }
 
-impl AuthReadiness {
-    pub(crate) fn derive(
-        provider_configured: bool,
-        needs_anthropic_auth: bool,
-        api_key_configured: bool,
-        oauth_authenticated: bool,
-    ) -> Self {
-        if !provider_configured {
-            return AuthReadiness::NoProvider;
-        }
-        if !needs_anthropic_auth || api_key_configured || oauth_authenticated {
-            return AuthReadiness::Ready;
-        }
-        AuthReadiness::AuthRequired
-    }
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum OauthSignIn {
-    Verified,
-    SavedUnverified,
-    #[default]
-    None,
+pub(crate) enum SignIn {
+    SignedIn,
+    SignedOut,
+    Unknown,
+    NotNeeded,
 }
 
-#[derive(Serialize, Deserialize)]
-pub(crate) struct AuthStatusResponse {
-    pub(crate) api_key_configured: bool,
-    pub(crate) oauth_authenticated: bool,
-    pub(crate) needs_anthropic_auth: bool,
-    #[serde(default)]
-    pub(crate) provider_configured: bool,
-    #[serde(default)]
-    pub(crate) status: AuthReadiness,
-    #[serde(default)]
-    pub(crate) oauth_sign_in: OauthSignIn,
-}
-
-impl AuthStatusResponse {
-    pub(crate) fn from_flags(
-        api_key_configured: bool,
-        oauth_sign_in: OauthSignIn,
-        needs_anthropic_auth: bool,
-        provider_configured: bool,
-    ) -> Self {
-        let oauth_authenticated = oauth_sign_in == OauthSignIn::Verified;
-        Self {
-            api_key_configured,
-            oauth_authenticated,
-            needs_anthropic_auth,
-            provider_configured,
-            status: AuthReadiness::derive(
-                provider_configured,
-                needs_anthropic_auth,
-                api_key_configured,
-                oauth_authenticated,
-            ),
-            oauth_sign_in,
+impl ProviderReadiness {
+    pub(crate) fn of(has_configuration: bool) -> Self {
+        if has_configuration {
+            Self::Ready
+        } else {
+            Self::NoProvider
         }
     }
 }
@@ -573,144 +527,12 @@ mod tests {
     }
 
     #[test]
-    fn auth_readiness_no_provider_wins_over_everything() {
-        for needs in [false, true] {
-            for key in [false, true] {
-                for oauth in [false, true] {
-                    assert_eq!(
-                        AuthReadiness::derive(false, needs, key, oauth),
-                        AuthReadiness::NoProvider,
-                        "needs={needs} key={key} oauth={oauth}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn auth_readiness_ready_when_no_anthropic_auth_needed() {
-        assert_eq!(
-            AuthReadiness::derive(true, false, false, false),
-            AuthReadiness::Ready
-        );
-    }
-
-    #[test]
-    fn auth_readiness_ready_with_api_key_or_oauth() {
-        assert_eq!(
-            AuthReadiness::derive(true, true, true, false),
-            AuthReadiness::Ready
-        );
-        assert_eq!(
-            AuthReadiness::derive(true, true, false, true),
-            AuthReadiness::Ready
-        );
-        assert_eq!(
-            AuthReadiness::derive(true, true, true, true),
-            AuthReadiness::Ready
-        );
-    }
-
-    #[test]
-    fn auth_readiness_auth_required_only_without_credentials() {
-        assert_eq!(
-            AuthReadiness::derive(true, true, false, false),
-            AuthReadiness::AuthRequired
-        );
-    }
-
-    #[test]
-    fn auth_readiness_wire_strings_are_snake_case() {
-        let cases = [
-            (AuthReadiness::NoProvider, "\"no_provider\""),
-            (AuthReadiness::Ready, "\"ready\""),
-            (AuthReadiness::AuthRequired, "\"auth_required\""),
-        ];
-        for (v, wire) in cases {
-            assert_eq!(serde_json::to_string(&v).unwrap(), wire);
-            assert_eq!(serde_json::from_str::<AuthReadiness>(wire).unwrap(), v);
-        }
-    }
-
-    #[test]
-    fn auth_status_missing_provider_configured_deserializes_to_no_provider() {
-        let json = r#"{
-            "api_key_configured": true,
-            "oauth_authenticated": true,
-            "needs_anthropic_auth": true
-        }"#;
-        let resp: AuthStatusResponse = serde_json::from_str(json).unwrap();
-        assert!(!resp.provider_configured);
-        assert_eq!(resp.status, AuthReadiness::NoProvider);
-        assert_eq!(
-            AuthReadiness::derive(
-                resp.provider_configured,
-                resp.needs_anthropic_auth,
-                resp.api_key_configured,
-                resp.oauth_authenticated,
-            ),
-            AuthReadiness::NoProvider
-        );
-    }
-
-    #[test]
-    fn auth_status_from_flags_populates_consistent_status() {
-        let resp = AuthStatusResponse::from_flags(false, OauthSignIn::Verified, true, true);
-        assert_eq!(resp.status, AuthReadiness::Ready);
-        let resp = AuthStatusResponse::from_flags(false, OauthSignIn::None, true, true);
-        assert_eq!(resp.status, AuthReadiness::AuthRequired);
-        let resp = AuthStatusResponse::from_flags(true, OauthSignIn::Verified, true, false);
-        assert_eq!(resp.status, AuthReadiness::NoProvider);
-    }
-
-    #[test]
-    fn oauth_sign_in_default_is_none() {
-        assert_eq!(OauthSignIn::default(), OauthSignIn::None);
-    }
-
-    #[test]
-    fn oauth_sign_in_wire_strings_are_snake_case() {
-        let cases = [
-            (OauthSignIn::Verified, "\"verified\""),
-            (OauthSignIn::SavedUnverified, "\"saved_unverified\""),
-            (OauthSignIn::None, "\"none\""),
-        ];
-        for (v, wire) in cases {
-            assert_eq!(serde_json::to_string(&v).unwrap(), wire);
-            assert_eq!(serde_json::from_str::<OauthSignIn>(wire).unwrap(), v);
-        }
-    }
-
-    #[test]
-    fn oauth_sign_in_matches_ts_union() {
-        let all = [
-            OauthSignIn::Verified,
-            OauthSignIn::SavedUnverified,
-            OauthSignIn::None,
-        ];
-        for v in all {
-            match v {
-                OauthSignIn::Verified | OauthSignIn::SavedUnverified | OauthSignIn::None => {}
-            }
-        }
-        let src = include_str!("../../src/src/app/services/project-state.service.ts");
-        assert_eq!(
-            crate::ts_mirror::serde_names(&all),
-            crate::ts_mirror::ts_union_members(src, "OauthSignIn"),
-            "TS OauthSignIn union must match Rust OauthSignIn serde strings"
-        );
-    }
-
-    #[test]
-    fn from_flags_sets_oauth_authenticated_true_only_when_verified() {
-        let resp = AuthStatusResponse::from_flags(false, OauthSignIn::Verified, true, true);
-        assert!(resp.oauth_authenticated);
-        assert_eq!(resp.oauth_sign_in, OauthSignIn::Verified);
-
-        for not_verified in [OauthSignIn::SavedUnverified, OauthSignIn::None] {
-            let resp = AuthStatusResponse::from_flags(false, not_verified, true, true);
-            assert!(!resp.oauth_authenticated);
-            assert_eq!(resp.oauth_sign_in, not_verified);
+    fn a_project_without_a_configuration_has_no_provider() {
+        for (has_configuration, status) in [(false, "no_provider"), (true, "ready")] {
+            assert_eq!(
+                serde_json::to_value(ProviderReadiness::of(has_configuration)).unwrap(),
+                serde_json::json!({ "status": status })
+            );
         }
     }
 

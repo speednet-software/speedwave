@@ -1,6 +1,6 @@
 # ADR-136: A project's stack runs without a provider
 
-> **Status:** Proposed
+> **Status:** Proposed; superseded in part by ADR-146: the readiness of a project (decision 6)
 > **Date:** 2026-12-29
 > **Context:** ADR-073 made "no LLM provider" a state in which the compose render of `claude` refuses. Six places in the backend grew around that refusal and skipped the start or the render for a project without a provider (the project switch, the add-project callback, `start_containers`, the System Health start, the render of a new project, and the restore after an update). The skipped start was recorded as done (`containers_started = true`), nothing started the stack after the first provider was saved, and the settings bar could not apply the change because Apply needs a running stack. The first provider was a special case in the bar, the chat and System Health instead of an ordinary settings change.
 

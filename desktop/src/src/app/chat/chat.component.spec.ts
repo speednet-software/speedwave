@@ -987,8 +987,7 @@ describe('ChatComponent', () => {
       expect(component.currentViewSessionId).toBeNull();
     });
 
-    it('routes auth error in resumeConversation to retryAuth', async () => {
-      const retrySpy = vi.spyOn(projectState, 'retryAuth').mockResolvedValue();
+    it('asks for the sign-in when a resume is refused without one', async () => {
       setProject('test');
 
       mockTauri.invokeHandler = async (cmd: string) => {
@@ -998,8 +997,7 @@ describe('ChatComponent', () => {
       };
 
       await component.resumeConversation('s1');
-      expect(retrySpy).toHaveBeenCalled();
-      retrySpy.mockRestore();
+      expect(projectState.statusOf('test')).toBe('auth_required');
     });
   });
 

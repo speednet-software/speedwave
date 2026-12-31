@@ -224,7 +224,7 @@ describe('SystemHealthService', () => {
           if (cmd === 'get_system_health') return makeSystemHealth();
           if (cmd === 'check_containers_running') return true;
           if (cmd === 'get_pending_changes') return SETTLED_PENDING_CHANGES;
-          return cmd === 'get_auth_status' ? { status: 'ready' } : undefined;
+          return cmd === 'get_provider_readiness' ? { status: 'ready' } : undefined;
         };
         projectState.markStopped('test');
 

@@ -12,12 +12,13 @@ import { Clipboard } from '@angular/cdk/clipboard';
 import { TauriService } from '../services/tauri.service';
 import {
   getAuthCommand,
-  getAuthStatus,
+  getSignIn,
   getPlatform,
   startOauthLogin,
 } from '../services/tauri-commands.generated';
 import { LoggerService } from '../services/logger.service';
 import { HarnessService } from '../services/harness.service';
+import type { SignIn } from '../models/llm-configuration';
 
 /**
  * OAuth login instructions card.
@@ -88,6 +89,7 @@ export class AuthTerminalComponent implements OnInit, OnDestroy {
 
   /** Project name for auth status polling. */
   readonly project = input('');
+  readonly configurationId = input.required<string>();
   /** Emits when the OAuth session finishes. */
   readonly done = output<boolean>();
 
@@ -184,11 +186,12 @@ export class AuthTerminalComponent implements OnInit, OnDestroy {
     this.pollTimer = setInterval(async () => {
       const project = this.project();
       try {
-        const result = await getAuthStatus<{ oauth_authenticated: boolean }>(this.tauri, {
+        const signIn = await getSignIn<SignIn>(this.tauri, {
           project,
+          configurationId: this.configurationId(),
         });
         if (this.destroyed || this.project() !== project || this.doneEmitted) return;
-        if (result.oauth_authenticated) {
+        if (signIn === 'signed_in') {
           if (this.pollTimer) {
             clearInterval(this.pollTimer);
           }
@@ -198,7 +201,7 @@ export class AuthTerminalComponent implements OnInit, OnDestroy {
       } catch (err: unknown) {
         const msg = typeof err === 'string' ? err : String(err);
         if (!/container|not running|starting/i.test(msg)) {
-          this.log.debug(`auth-terminal: get_auth_status poll error: ${msg}`);
+          this.log.debug(`auth-terminal: get_sign_in poll error: ${msg}`);
         }
       }
     }, 3000);

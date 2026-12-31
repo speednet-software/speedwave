@@ -88,7 +88,7 @@ function buildMockTauri(): MockTauriService {
           prefs: { enabled: true, turn_finished: true, awaiting_input: true, session_error: true },
           permission: 'granted',
         };
-      case 'get_auth_status':
+      case 'get_provider_readiness':
         return { api_key_configured: false, oauth_authenticated: false };
       case 'get_integrations':
         return { services: [], os: [] };

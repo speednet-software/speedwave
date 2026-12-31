@@ -7,7 +7,7 @@ mod plugin;
 mod trust;
 
 pub(crate) use auth::check_signed_in;
-pub use auth::{needs_login, probe_signed_in};
+pub use auth::probe_signed_in;
 pub use claude_code_history::{
     claude_code_conversation, claude_code_sessions_dir, summarize_transcript_head, TranscriptHead,
     TranscriptTail,

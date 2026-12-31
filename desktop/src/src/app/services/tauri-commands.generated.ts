@@ -55,7 +55,8 @@ export type CommandName =
   | 'get_llm_usage'
   | 'get_usage_for_response'
   | 'get_conversation_cost'
-  | 'get_auth_status'
+  | 'get_provider_readiness'
+  | 'get_sign_in'
   | 'start_oauth_login'
   | 'open_url'
   | 'get_platform'
@@ -469,8 +470,15 @@ export function getConversationCost<T = unknown>(
   return tauri.invoke<T>('get_conversation_cost', ...rest);
 }
 
-export function getAuthStatus<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
-  return tauri.invoke<T>('get_auth_status', ...rest);
+export function getProviderReadiness<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('get_provider_readiness', ...rest);
+}
+
+export function getSignIn<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('get_sign_in', ...rest);
 }
 
 export function startOauthLogin<T = unknown>(

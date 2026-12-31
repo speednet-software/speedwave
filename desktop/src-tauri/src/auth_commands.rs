@@ -1,7 +1,8 @@
-use crate::types::{check_project, AuthStatusResponse, OauthSignIn};
+use crate::types::{check_project, ProviderReadiness, SignIn};
 
-use super::{auth, setup_wizard};
-use speedwave_runtime::api::settings::{self, ProjectSettings};
+use super::setup_wizard;
+use speedwave_runtime::api::settings;
+use speedwave_runtime::api::{llm_configurations, llm_selection};
 
 const SIGN_IN_VERDICT_TTL: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -62,76 +63,54 @@ pub(crate) fn invalidate_sign_in_verdict(project: &str) {
 }
 
 #[tauri::command]
-pub async fn get_auth_status(project: String) -> Result<AuthStatusResponse, String> {
+pub(crate) async fn get_provider_readiness(project: String) -> Result<ProviderReadiness, String> {
     check_project(&project)?;
     tokio::task::spawn_blocking(move || {
         crate::containers_cmd::ensure_images_ready()?;
-        log::info!("resolving auth status for project {project}");
-        let api_key_configured =
-            auth::has_api_key_in(speedwave_runtime::api::consts::data_dir(), &project);
-        let oauth_saved = speedwave_runtime::api::claude_home::has_anthropic_oauth_credentials(
-            speedwave_runtime::api::consts::data_dir().as_path(),
-            &project,
-        );
-        let mut project_settings = settings::load_user(&project).unwrap_or_default();
-        crate::llm_cmd::restrict_to_llm_policy(&mut project_settings)?;
-        let needs_anthropic_auth = speedwave_runtime::api::harness::needs_login(
-            speedwave_runtime::api::harness::claude_code(),
-            &project_settings,
-        );
-        let verdict = if needs_anthropic_auth {
-            cached_sign_in_verdict(&project)?
-        } else {
-            None
-        };
-        let oauth_sign_in = oauth_sign_in_from(needs_anthropic_auth, verdict, oauth_saved);
-        let evidence = if api_key_configured {
-            speedwave_runtime::api::config::AnthropicEvidence::ApiKey
-        } else if oauth_saved {
-            speedwave_runtime::api::config::AnthropicEvidence::Oauth
-        } else {
-            speedwave_runtime::api::config::AnthropicEvidence::None
-        };
-        let migrated = migrated_llm_for(&project_settings, evidence);
-        let provider_configured = !migrated.is_unconfigured();
-        Ok(AuthStatusResponse::from_flags(
-            api_key_configured,
-            oauth_sign_in,
-            needs_anthropic_auth,
-            provider_configured,
-        ))
+        llm_selection::has_configuration(&project)
+            .map(ProviderReadiness::of)
+            .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-pub(crate) fn cached_sign_in_verdict(project: &str) -> Result<Option<bool>, String> {
+#[tauri::command]
+pub(crate) async fn get_sign_in(
+    project: String,
+    configuration_id: String,
+) -> Result<SignIn, String> {
+    check_project(&project)?;
+    tokio::task::spawn_blocking(move || {
+        crate::containers_cmd::ensure_images_ready()?;
+        let configuration = llm_configurations::configuration(&project, &configuration_id)
+            .map_err(|e| e.to_string())?;
+        sign_in_of(configuration.can_sign_in, || {
+            cached_sign_in_verdict(&project)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn cached_sign_in_verdict(project: &str) -> Result<Option<bool>, String> {
     cached_verdict_with(project, SIGN_IN_VERDICT_TTL, || {
         setup_wizard::claude_sign_in_verdict(project).map_err(|e| e.to_string())
     })
 }
 
-fn migrated_llm_for(
-    project_settings: &ProjectSettings,
-    evidence: speedwave_runtime::api::config::AnthropicEvidence,
-) -> speedwave_runtime::api::config::LlmConfig {
-    let mut llm = project_settings.llm_view().unwrap_or_default();
-    speedwave_runtime::api::config::migrate_llm(&mut llm, evidence);
-    llm
-}
-
-pub(crate) fn oauth_sign_in_from(
-    needs_anthropic_auth: bool,
-    verdict: Option<bool>,
-    saved: bool,
-) -> OauthSignIn {
-    match (needs_anthropic_auth, verdict, saved) {
-        (true, Some(true), _) => OauthSignIn::Verified,
-        (true, Some(false), _) => OauthSignIn::None,
-        (true, None, true) => OauthSignIn::SavedUnverified,
-        (true, None, false) => OauthSignIn::None,
-        (false, _, true) => OauthSignIn::SavedUnverified,
-        (false, _, false) => OauthSignIn::None,
+fn sign_in_of(
+    signs_in: bool,
+    verdict: impl FnOnce() -> Result<Option<bool>, String>,
+) -> Result<SignIn, String> {
+    if signs_in {
+        verdict().map(|verdict| match verdict {
+            Some(true) => SignIn::SignedIn,
+            Some(false) => SignIn::SignedOut,
+            None => SignIn::Unknown,
+        })
+    } else {
+        Ok(SignIn::NotNeeded)
     }
 }
 
@@ -355,341 +334,25 @@ mod tests {
     }
 
     #[test]
-    fn get_auth_status_waits_for_image_readiness() {
-        let source = include_str!("auth_commands.rs");
-        let fn_start = source
-            .find("pub async fn get_auth_status(")
-            .expect("get_auth_status Tauri command must exist");
-        let fn_tail = &source[fn_start + 1..];
-        let fn_end = fn_tail
-            .find("\npub(crate) fn shell_escape_single_quoted(")
-            .map(|i| fn_start + 1 + i)
-            .expect("shell_escape_single_quoted must exist after get_auth_status");
-        let fn_body = &source[fn_start..fn_end];
-
-        let ensure_pos = fn_body
-            .find("ensure_images_ready")
-            .expect("get_auth_status must call ensure_images_ready");
-        let verdict_pos = fn_body
-            .find("cached_sign_in_verdict")
-            .expect("get_auth_status must resolve the container sign-in verdict");
-        assert!(
-            ensure_pos < verdict_pos,
-            "ensure_images_ready must come BEFORE the container sign-in verdict"
-        );
-    }
-
-    #[test]
-    fn get_auth_status_takes_the_container_verdict_not_the_provider_gated_probe() {
-        let source = include_str!("auth_commands.rs");
-        let fn_start = source.find("pub async fn get_auth_status(").unwrap();
-        let fn_end = source[fn_start..]
-            .find("#[cfg(test)]")
-            .map(|i| fn_start + i)
-            .unwrap_or(source.len());
-        let fn_body = &source[fn_start..fn_end];
-        assert!(
-            fn_body.contains("cached_sign_in_verdict"),
-            "oauth_sign_in must be resolved from the container sign-in verdict"
-        );
-        assert!(
-            !fn_body.contains("check_claude_auth"),
-            "oauth_sign_in must not come from the provider-gated check_claude_auth"
-        );
-    }
-
-    #[test]
-    fn get_auth_status_takes_the_verdict_through_the_coalescing_cache() {
-        let source = include_str!("auth_commands.rs");
-        let fn_start = source.find("pub async fn get_auth_status(").unwrap();
-        let fn_end = source[fn_start..]
-            .find("\npub(crate) fn cached_sign_in_verdict(")
-            .map(|i| fn_start + i)
-            .expect("cached_sign_in_verdict must exist after get_auth_status");
-        let fn_body = &source[fn_start..fn_end];
-        assert!(
-            fn_body.contains("cached_sign_in_verdict("),
-            "get_auth_status must resolve the verdict through the coalescing cache"
-        );
-        assert!(
-            !fn_body.contains("claude_sign_in_verdict("),
-            "get_auth_status must not call the raw container probe directly"
-        );
-    }
-
-    #[test]
-    fn get_auth_status_derives_provider_configured_from_is_unconfigured() {
-        let source = include_str!("auth_commands.rs");
-        let fn_start = source
-            .find("pub async fn get_auth_status(")
-            .expect("get_auth_status Tauri command must exist");
-        let fn_tail = &source[fn_start + 1..];
-        let fn_end = fn_tail
-            .find("\npub(crate) fn shell_escape_single_quoted(")
-            .map(|i| fn_start + 1 + i)
-            .expect("shell_escape_single_quoted must exist after get_auth_status");
-        let fn_body = &source[fn_start..fn_end];
-        assert!(
-            fn_body.contains("!migrated.is_unconfigured()"),
-            "get_auth_status must derive provider_configured from the SSOT is_unconfigured gate"
-        );
-        assert!(
-            fn_body.contains("migrated_llm_for"),
-            "provider_configured must evaluate a migrated shape, not the raw stored config"
-        );
-        assert!(
-            fn_body.contains("provider_configured,"),
-            "get_auth_status must return the provider_configured field"
-        );
-    }
-
-    #[test]
-    fn get_auth_status_feeds_from_flags_via_oauth_sign_in_from() {
-        let source = include_str!("auth_commands.rs");
-        let fn_start = source
-            .find("pub async fn get_auth_status(")
-            .expect("get_auth_status Tauri command must exist");
-        let fn_tail = &source[fn_start + 1..];
-        let fn_end = fn_tail
-            .find("// ── CLI auth command generation")
-            .map(|i| fn_start + 1 + i)
-            .unwrap_or(source.len());
-        let fn_body = &source[fn_start..fn_end];
-        assert!(
-            fn_body.contains("oauth_sign_in_from("),
-            "get_auth_status must derive oauth_sign_in via oauth_sign_in_from"
-        );
-    }
-
-    #[test]
-    fn get_auth_status_never_parses_the_credentials_file() {
-        let source = include_str!("auth_commands.rs");
-        let fn_start = source
-            .find("pub async fn get_auth_status(")
-            .expect("get_auth_status Tauri command must exist");
-        let fn_tail = &source[fn_start + 1..];
-        let fn_end = fn_tail
-            .find("// ── CLI auth command generation")
-            .map(|i| fn_start + 1 + i)
-            .unwrap_or(source.len());
-        let fn_body = &source[fn_start..fn_end];
-        assert!(
-            fn_body.contains("has_anthropic_oauth_credentials"),
-            "get_auth_status must read the credentials-file evidence via the SSOT helper"
-        );
-        assert!(
-            !fn_body.contains(".credentials.json"),
-            "get_auth_status must never hand-parse the credentials file"
-        );
-        assert!(
-            !fn_body.contains("serde_json"),
-            "get_auth_status must never read the credentials file's contents"
-        );
-    }
-
-    #[test]
-    fn oauth_sign_in_from_covers_every_table_row() {
-        assert_eq!(
-            oauth_sign_in_from(true, Some(true), false),
-            OauthSignIn::Verified
-        );
-        assert_eq!(
-            oauth_sign_in_from(true, Some(true), true),
-            OauthSignIn::Verified
-        );
-        assert_eq!(
-            oauth_sign_in_from(true, Some(false), false),
-            OauthSignIn::None
-        );
-        assert_eq!(
-            oauth_sign_in_from(true, Some(false), true),
-            OauthSignIn::None
-        );
-        assert_eq!(
-            oauth_sign_in_from(true, None, true),
-            OauthSignIn::SavedUnverified
-        );
-        assert_eq!(oauth_sign_in_from(true, None, false), OauthSignIn::None);
-
-        for verdict in [Some(true), Some(false), None] {
-            assert_eq!(
-                oauth_sign_in_from(false, verdict, true),
-                OauthSignIn::SavedUnverified,
-                "verdict={verdict:?}"
-            );
-            assert_eq!(
-                oauth_sign_in_from(false, verdict, false),
-                OauthSignIn::None,
-                "verdict={verdict:?}"
-            );
+    fn the_sign_in_of_a_configuration_is_the_verdict_of_the_harness() {
+        for (verdict, expected) in [
+            (Some(true), SignIn::SignedIn),
+            (Some(false), SignIn::SignedOut),
+            (None, SignIn::Unknown),
+        ] {
+            assert_eq!(sign_in_of(true, || Ok(verdict)), Ok(expected));
         }
-    }
-
-    #[test]
-    fn provider_configured_is_false_for_fresh_llm_default() {
-        let user_config = speedwave_runtime::api::settings::ProjectSettings {
-            claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(speedwave_runtime::api::config::LlmConfig::default()),
-            }),
-            ..Default::default()
-        };
-        let migrated = migrated_llm_for(
-            &user_config,
-            speedwave_runtime::api::config::AnthropicEvidence::None,
-        );
-        let provider_configured = !migrated.is_unconfigured();
-        assert!(
-            !provider_configured,
-            "a never-touched LlmConfig::default() must read as not configured"
+        assert_eq!(
+            sign_in_of(true, || Err("no engine".to_string())),
+            Err("no engine".to_string())
         );
     }
 
     #[test]
-    fn provider_configured_is_true_once_active_provider_resolves() {
-        let mut llm = speedwave_runtime::api::config::LlmConfig::default();
-        assert!(llm.set_active_to_anthropic());
-        let user_config = speedwave_runtime::api::settings::ProjectSettings {
-            claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(llm),
-            }),
-            ..Default::default()
-        };
-        let migrated = migrated_llm_for(
-            &user_config,
-            speedwave_runtime::api::config::AnthropicEvidence::None,
-        );
-        let provider_configured = !migrated.is_unconfigured();
-        assert!(provider_configured);
-    }
-
-    #[test]
-    fn provider_configured_is_false_when_claude_override_absent() {
-        let user_config = speedwave_runtime::api::settings::ProjectSettings {
-            claude: None,
-            ..Default::default()
-        };
-        let migrated = migrated_llm_for(
-            &user_config,
-            speedwave_runtime::api::config::AnthropicEvidence::None,
-        );
-        let provider_configured = !migrated.is_unconfigured();
-        assert!(!provider_configured);
-    }
-
-    #[test]
-    fn under_the_llm_policy_a_stored_openrouter_project_has_no_configured_provider() {
-        use speedwave_runtime::api::config::{
-            ClaudeOverrides, LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind,
-        };
-        use speedwave_runtime::api::settings::ProjectSettings;
-        let llm = LlmConfig {
-            schema_version: Some(3),
-            providers: vec![LlmProviderEntry {
-                id: "openrouter".to_string(),
-                kind: LlmProviderKind::OpenRouter,
-                base_url: None,
-                model: Some("vendor/model".to_string()),
-                has_api_key: true,
-                context_tokens: None,
-                has_custom_headers: false,
-            }],
-            active: Some(LlmActive {
-                provider_id: "openrouter".to_string(),
-                model: None,
-            }),
-            ..Default::default()
-        };
-        let mut user_config = ProjectSettings {
-            claude: Some(ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(llm),
-            }),
-            ..Default::default()
-        };
-        let data_dir = tempfile::tempdir().unwrap();
-        let evidence =
-            speedwave_runtime::api::config::AnthropicEvidence::detect_in(data_dir.path(), "proj");
-        assert!(!migrated_llm_for(&user_config, evidence).is_unconfigured());
-        let policy = crate::llm_cmd::test_support::llm_egress_policy();
-
-        speedwave_runtime::api::llm_policy::restrict_settings(&mut user_config, &policy);
-
-        let evidence =
-            speedwave_runtime::api::config::AnthropicEvidence::detect_in(data_dir.path(), "proj");
-        assert!(migrated_llm_for(&user_config, evidence).is_unconfigured());
-    }
-
-    #[test]
-    fn migrated_llm_for_reads_configured_for_legacy_v1_with_api_key() {
-        let user_config = speedwave_runtime::api::settings::ProjectSettings {
-            claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(speedwave_runtime::api::config::LlmConfig {
-                    provider: Some("anthropic".to_string()),
-                    ..Default::default()
-                }),
-            }),
-            ..Default::default()
-        };
-        let migrated = migrated_llm_for(
-            &user_config,
-            speedwave_runtime::api::config::AnthropicEvidence::ApiKey,
-        );
-        let provider_configured = !migrated.is_unconfigured();
-        assert!(provider_configured);
-    }
-
-    #[test]
-    fn blockless_project_with_oauth_evidence_reads_configured() {
-        let user_config = speedwave_runtime::api::settings::ProjectSettings {
-            claude: None,
-            ..Default::default()
-        };
-        let migrated = migrated_llm_for(
-            &user_config,
-            speedwave_runtime::api::config::AnthropicEvidence::Oauth,
-        );
-        assert!(!migrated.is_unconfigured());
-        let entry = migrated.active_provider().expect("active entry");
-        assert_eq!(entry.id, "anthropic");
-        assert!(!entry.has_api_key);
-    }
-
-    #[test]
-    fn migrated_llm_for_reconciles_legacy_v1_raw_contradiction() {
-        let user_config = speedwave_runtime::api::settings::ProjectSettings {
-            claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(speedwave_runtime::api::config::LlmConfig {
-                    provider: Some("anthropic".to_string()),
-                    ..Default::default()
-                }),
-            }),
-            ..Default::default()
-        };
-
-        let needs_anthropic_auth = speedwave_runtime::api::harness::needs_login(
-            speedwave_runtime::api::harness::claude_code(),
-            &user_config,
-        );
-        assert!(needs_anthropic_auth, "legacy v1 anthropic needs OAuth");
-
-        let migrated = migrated_llm_for(
-            &user_config,
-            speedwave_runtime::api::config::AnthropicEvidence::None,
-        );
-        let provider_configured = !migrated.is_unconfigured();
-        assert!(
-            provider_configured,
-            "a legacy v1 anthropic config must read as configured once migrated, \
-             matching needs_anthropic_auth's already-correct 'true'"
+    fn a_configuration_nobody_signs_in_to_is_never_probed() {
+        assert_eq!(
+            sign_in_of(false, || panic!("probed")),
+            Ok(SignIn::NotNeeded)
         );
     }
 
@@ -920,46 +583,5 @@ mod tests {
         let present = tmp.path().join("speedwave");
         std::fs::write(&present, b"bin").expect("write");
         assert!(super::ensure_cli_installed_at(&present).is_ok());
-    }
-
-    #[test]
-    fn auth_status_response_serializes_all_fields() {
-        let resp = crate::types::AuthStatusResponse::from_flags(
-            true, // api_key_configured
-            crate::types::OauthSignIn::None,
-            true,  // needs_anthropic_auth
-            false, // provider_configured
-        );
-        let json = serde_json::to_value(&resp).unwrap();
-        assert_eq!(json["api_key_configured"], true);
-        assert_eq!(json["oauth_authenticated"], false);
-        assert_eq!(json["oauth_sign_in"], "none");
-        assert_eq!(json["needs_anthropic_auth"], true);
-        assert_eq!(json["provider_configured"], false);
-        assert_eq!(json["status"], "no_provider");
-    }
-
-    #[test]
-    fn auth_status_response_status_ready_wire_string() {
-        let resp = crate::types::AuthStatusResponse::from_flags(
-            true,
-            crate::types::OauthSignIn::None,
-            true,
-            true,
-        );
-        let json = serde_json::to_value(&resp).unwrap();
-        assert_eq!(json["status"], "ready");
-    }
-
-    #[test]
-    fn auth_status_response_status_auth_required_wire_string() {
-        let resp = crate::types::AuthStatusResponse::from_flags(
-            false,
-            crate::types::OauthSignIn::None,
-            true,
-            true,
-        );
-        let json = serde_json::to_value(&resp).unwrap();
-        assert_eq!(json["status"], "auth_required");
     }
 }

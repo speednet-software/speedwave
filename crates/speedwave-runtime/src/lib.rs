@@ -129,8 +129,7 @@ pub mod api {
     /// Items of `claude_home` that other crates use.
     pub mod claude_home {
         pub use crate::claude_home::{
-            claude_config_dir, claude_home_dir, has_anthropic_oauth_credentials,
-            remove_claude_credentials,
+            claude_config_dir, claude_home_dir, remove_claude_credentials,
         };
     }
     /// Items of `claude_settings` that other crates use.
@@ -251,8 +250,8 @@ pub mod api {
     pub mod harness {
         pub use crate::harness::{
             claude_code, claude_code_conversation, claude_code_sessions_dir, claude_code_version,
-            needs_login, probe_signed_in, summarize_transcript_head, HarnessCapabilities,
-            HarnessManifest, HarnessPlugin, Interactive, TranscriptHead, TranscriptTail,
+            probe_signed_in, summarize_transcript_head, HarnessCapabilities, HarnessManifest,
+            HarnessPlugin, Interactive, TranscriptHead, TranscriptTail,
         };
     }
     /// Items of `host_listener` that other crates use.
@@ -279,7 +278,7 @@ pub mod api {
     }
     /// Items of `llm_policy` that other crates use.
     pub mod llm_policy {
-        pub use crate::llm_policy::{ensure_provider_allowed, restrict_settings};
+        pub use crate::llm_policy::ensure_provider_allowed;
     }
     /// Items of `llm_configurations` that other crates use.
     pub mod llm_configurations {
@@ -295,9 +294,9 @@ pub mod api {
     /// Items of `llm_selection` that other crates use.
     pub mod llm_selection {
         pub use crate::llm_selection::{
-            available_pairs, default_choice, default_pair, harness_choices, interactive_launch,
-            saved_model, set_default_pair, set_default_selection, InteractiveLaunch,
-            InteractiveSession, LeftPair, Pick, SelectionError, Start,
+            available_pairs, default_choice, default_pair, harness_choices, has_configuration,
+            interactive_launch, saved_model, set_default_pair, set_default_selection,
+            InteractiveLaunch, InteractiveSession, LeftPair, Pick, SelectionError, Start,
         };
         pub use speedwave_llm_config::{
             is_valid_model, ConversationPair, DefaultPair, HarnessChoice, Pair, PinDeparture,

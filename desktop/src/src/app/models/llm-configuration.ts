@@ -104,6 +104,9 @@ export interface ChatPair {
   configuration: ConfigurationView | null;
 }
 
+/** Result of `get_sign_in`. */
+export type SignIn = 'signed_in' | 'signed_out' | 'unknown' | 'not_needed';
+
 /** The `selection` argument of `start_chat` and `resume_conversation`. */
 export interface ChatSelection {
   harness: string;

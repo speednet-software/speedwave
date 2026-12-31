@@ -58,7 +58,7 @@ describe('ChatStateService', () => {
           return true;
         case 'start_containers':
           return undefined;
-        case 'get_auth_status':
+        case 'get_provider_readiness':
           return {
             api_key_configured: false,
             oauth_authenticated: true,
@@ -629,7 +629,7 @@ describe('ChatStateService', () => {
       it('resumes a held card on its saved pair once its project is ready', async () => {
         const pair = { harness: 'claude-code', model: 'qwen', configuration_id: 'local' };
         answerWith([{ ...card(CARD_A, SESSION_A, false, 'other'), pair }], CARD_A);
-        projectAnswers['other'] = { get_auth_status: () => NO_PROVIDER };
+        projectAnswers['other'] = { get_provider_readiness: () => NO_PROVIDER };
         const projectState = TestBed.inject(ProjectStateService);
         await startApp();
         TestBed.tick();
@@ -745,7 +745,7 @@ describe('ChatStateService', () => {
 
       it('saves a held card cut off mid-turn as cut off until its resume marks it once', async () => {
         answerWith([card(CARD_A, SESSION_A, true, 'other')], CARD_A);
-        projectAnswers['other'] = { get_auth_status: () => NO_PROVIDER };
+        projectAnswers['other'] = { get_provider_readiness: () => NO_PROVIDER };
         const projectState = TestBed.inject(ProjectStateService);
 
         await startApp();
@@ -773,7 +773,7 @@ describe('ChatStateService', () => {
 
       it('saves a new conversation in a held cut-off card whose resume failed as not cut off', async () => {
         answerWith([card(CARD_A, SESSION_A, true, 'other')], CARD_A);
-        projectAnswers['other'] = { get_auth_status: () => NO_PROVIDER };
+        projectAnswers['other'] = { get_provider_readiness: () => NO_PROVIDER };
         failingSessions.push(SESSION_A);
         const projectState = TestBed.inject(ProjectStateService);
         await startApp();
@@ -797,7 +797,7 @@ describe('ChatStateService', () => {
 
       it('keeps a held card open with the error when its resume fails once the project is ready', async () => {
         answerWith([card(CARD_A, SESSION_A, false, 'other'), card(CARD_B, SESSION_B)], CARD_B);
-        projectAnswers['other'] = { get_auth_status: () => NO_PROVIDER };
+        projectAnswers['other'] = { get_provider_readiness: () => NO_PROVIDER };
         failingSessions.push(SESSION_A);
         const projectState = TestBed.inject(ProjectStateService);
         await startApp();
@@ -839,13 +839,15 @@ describe('ChatStateService', () => {
         expect(service.activeTabStatus()).toBe('error');
         expect(indexOfCall('resume_conversation', 'other')).toBe(-1);
         expect(invoked('close_chat_tab')).toEqual([]);
-        expect(invoked('get_auth_status').filter((a) => a['project'] === 'other')).toEqual([]);
+        expect(invoked('get_provider_readiness').filter((a) => a['project'] === 'other')).toEqual(
+          []
+        );
         expect(savedSnapshots().at(-1)!.cards[0]).toEqual(card(CARD_A, SESSION_A, false, 'other'));
       });
 
       it('keeps a card of a project without a provider open and resumes it once the project is ready', async () => {
         answerWith([card(CARD_A, SESSION_A, false, 'other')], CARD_A);
-        projectAnswers['other'] = { get_auth_status: () => NO_PROVIDER };
+        projectAnswers['other'] = { get_provider_readiness: () => NO_PROVIDER };
         const projectState = TestBed.inject(ProjectStateService);
 
         await startApp();
@@ -868,7 +870,7 @@ describe('ChatStateService', () => {
 
       it('restores the cards of another project while the default project has no provider', async () => {
         answerWith([card(CARD_A, SESSION_A, false, 'other'), card(CARD_B, SESSION_B)], CARD_A);
-        projectAnswers['test'] = { get_auth_status: () => NO_PROVIDER };
+        projectAnswers['test'] = { get_provider_readiness: () => NO_PROVIDER };
 
         await startApp();
         await vi.waitFor(() => expect(indexOfCall('resume_conversation', 'other')).not.toBe(-1));
@@ -880,7 +882,7 @@ describe('ChatStateService', () => {
 
       it('leaves a held card alone when it was closed before its project became ready', async () => {
         answerWith([card(CARD_A, SESSION_A, false, 'other'), card(CARD_B, SESSION_B)], CARD_B);
-        projectAnswers['other'] = { get_auth_status: () => NO_PROVIDER };
+        projectAnswers['other'] = { get_provider_readiness: () => NO_PROVIDER };
         const projectState = TestBed.inject(ProjectStateService);
         await startApp();
 
@@ -1139,7 +1141,7 @@ describe('ChatStateService', () => {
 
       it('saves a card while the default project has no provider', async () => {
         answerWith([], null);
-        projectAnswers['test'] = { get_auth_status: () => NO_PROVIDER };
+        projectAnswers['test'] = { get_provider_readiness: () => NO_PROVIDER };
 
         await startApp();
         TestBed.tick();

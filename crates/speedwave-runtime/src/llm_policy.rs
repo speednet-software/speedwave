@@ -3,8 +3,7 @@ use crate::settings::{Limits, ProjectSettings};
 
 pub(crate) const MANAGED_LLM_ERROR: &str = "LLM providers are managed by your organization.";
 
-/// Restricts the LLM settings.
-pub fn restrict_settings(settings: &mut ProjectSettings, limits: &Limits) {
+pub(crate) fn restrict_settings(settings: &mut ProjectSettings, limits: &Limits) {
     if !limits.restricts_llm_to_anthropic() {
         return;
     }

@@ -23,7 +23,7 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
 function setupMockTauri(mockTauri: MockTauriService): void {
   mockTauri.invokeHandler = async (cmd: string) => {
     switch (cmd) {
-      case 'get_auth_status':
+      case 'get_provider_readiness':
         return { api_key_configured: false, oauth_authenticated: false };
       case 'get_access_settings':
         return { read_only: false, read_only_locked: false };

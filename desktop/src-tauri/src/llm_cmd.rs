@@ -13,18 +13,12 @@ pub(crate) use usage::{
     get_usage_for_response,
 };
 
-use speedwave_runtime::api::llm_policy;
-use speedwave_runtime::api::settings::{self, Limits, ProjectSettings};
+use speedwave_runtime::api::settings::{self, Limits};
 
 pub(crate) const DISCOVERY_TIMEOUT_SECS: u64 = 5;
 
 pub(crate) fn load_limits() -> Result<Limits, String> {
     settings::limits().map_err(|e| e.to_string())
-}
-
-pub(crate) fn restrict_to_llm_policy(project_settings: &mut ProjectSettings) -> Result<(), String> {
-    llm_policy::restrict_settings(project_settings, &load_limits()?);
-    Ok(())
 }
 
 pub(crate) fn build_llm_probe_client_with_auth(
