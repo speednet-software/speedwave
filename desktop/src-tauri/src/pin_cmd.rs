@@ -1,11 +1,10 @@
 use std::path::Path;
-
 use std::sync::Arc;
 
 use crate::types::check_project;
 use speedwave_runtime::api::chat::{ensure_effort_pin_migrated, ChatService};
 use speedwave_runtime::api::claude_settings;
-use speedwave_runtime::api::settings::{self, ProjectSettings};
+use speedwave_runtime::api::settings;
 
 fn resolve_project_name(project_id: &str) -> Result<String, String> {
     check_project(project_id)?;

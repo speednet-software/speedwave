@@ -207,6 +207,7 @@ pub(crate) async fn get_context_usage(
 }
 
 #[cfg(test)]
+#[expect(clippy::expect_used, reason = "test assertions may expect freely")]
 mod tests {
     fn extract_fn_body<'a>(source: &'a str, fn_signature: &str) -> &'a str {
         let after_sig = source

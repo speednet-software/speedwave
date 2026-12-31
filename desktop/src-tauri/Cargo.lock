@@ -8341,7 +8341,6 @@ dependencies = [
  "speedwave-crypto",
  "speedwave-fs",
  "speedwave-migrations",
- "speedwave-pii-engine",
  "speedwave-runtime",
  "speedwave-secret-store",
  "speedwave-version",
