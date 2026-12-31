@@ -25,11 +25,12 @@ Settings an owner sets in the claude.ai console (**Organization settings > Claud
 
 In any other project Speedwave's own policy wins: Claude Code does not fetch the console settings, and telemetry is enforced only through `managed-config.json` below. A change that moves a project across these conditions, such as turning on a PII policy, takes effect after the restart that **Apply** starts.
 
-Some console settings stop a session from starting or working. Speedwave shows Claude Code's own message unchanged:
+Some console settings stop a session from starting or working. When Claude Code reports one, Speedwave shows its message unchanged:
 
 - A setting that disables bypass-permissions mode. Speedwave starts Claude Code with `--dangerously-skip-permissions`.
 - A list of allowed models that does not contain the chosen model.
 - A failed fetch of the console settings at start.
+- A list of MCP servers that leaves out or denies Speedwave's hub: `allowedMcpServers` without an entry for `speedwave-hub`, or `deniedMcpServers` with one. Every integration reaches Claude Code through this one server, so the session starts without any integration. An allowlist with `serverUrl` entries has to match the hub by URL; its name is not enough there ([Claude Code documentation](https://code.claude.com/docs/en/managed-mcp)).
 
 If the console sets `ANTHROPIC_BASE_URL` or `HTTPS_PROXY`, the conversation can go around Speedwave's proxy. The console can also turn on sending the content of the conversation to the telemetry collector. Speedwave does not block either of these yet.
 

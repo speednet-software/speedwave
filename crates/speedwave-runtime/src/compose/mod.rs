@@ -1,4 +1,4 @@
-use crate::claude_managed::{managed_env, managed_settings_path, proxy_address, ProxyAddress};
+use crate::claude_managed::{managed_settings, proxy_address, ProxyAddress};
 use crate::config::{ResolvedClaudeConfig, ResolvedIntegrationsConfig};
 use crate::consts;
 use crate::defaults;
@@ -359,11 +359,10 @@ fn render_text(
 
     yaml = inject_claude_env(&yaml, &resolved_config.env)?;
 
-    if managed_env(resolved_config).is_some() {
-        let src = managed_settings_path(data_dir, project_name);
+    if let Some(settings) = managed_settings(data_dir, project_name, resolved_config) {
         let mount = format!(
             "{}:/etc/claude-code/{}:ro",
-            to_engine_path(&src)?,
+            to_engine_path(&settings.host_path)?,
             crate::consts::MANAGED_SETTINGS_FILE
         );
         let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&yaml)?;
@@ -1195,7 +1194,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial(host_addressing)]
-    fn managed_settings_mount_present_only_when_locked() {
+    fn managed_settings_mount_follows_locked_telemetry_without_an_anthropic_login() {
         let data_dir = tempfile::tempdir().unwrap();
         let project = format!("mdm-mount-{}", std::process::id());
         let tmp = tempfile::tempdir().unwrap();

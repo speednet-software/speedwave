@@ -41,9 +41,7 @@ pub(super) fn host(
     crate::pii_policy::write_policy_config_in(data_dir, project, &inputs.policy_content)?;
     crate::access_policy::write_access_config_in(data_dir, project, &inputs.access_content)?;
 
-    if let Some(env) = crate::claude_managed::managed_env(request.resolved) {
-        crate::claude_managed::write_managed_settings(data_dir, project, &env)?;
-    }
+    crate::claude_managed::write_managed_settings(data_dir, project, request.resolved)?;
     oauth_compat::write_bearer_files(data_dir, project, &inputs.oauth_compat_ids)?;
 
     if let Some(rt) = runtime {

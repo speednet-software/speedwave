@@ -52,7 +52,7 @@ pub(super) fn gather(
         log::warn!("Failed to list installed plugins: {e}");
         Vec::new()
     });
-    let expected_paths = SecurityExpectedPaths::compute(&project_dir)?.with_config(&resolved);
+    let expected_paths = SecurityExpectedPaths::compute(&project_dir, &resolved)?;
 
     let prereq_violations = os_prereqs::check_os_prereqs();
 

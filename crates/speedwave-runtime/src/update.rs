@@ -314,8 +314,7 @@ pub fn rollback_containers(
         .dir
         .clone();
     let (resolved, _integrations) = config::resolve_project_config(project)?;
-    let expected_paths =
-        compose::SecurityExpectedPaths::compute(&project_dir)?.with_config(&resolved);
+    let expected_paths = compose::SecurityExpectedPaths::compute(&project_dir, &resolved)?;
     let snapshot_violations = SecurityCheck::run(
         &snapshot.compose_yml,
         project,
@@ -645,7 +644,8 @@ mod tests {
             "services:\n  claude:\n    environment: [ANTHROPIC_BASE_URL=http://proxy:4000]\n";
         let tmp = tempfile::tempdir().unwrap();
         let locked = with_locked_telemetry(anthropic_login_without_policies());
-        let expected_paths = compose::SecurityExpectedPaths::from_raw("/test").with_config(&locked);
+        let expected_paths =
+            compose::SecurityExpectedPaths::compute(tmp.path().to_str().unwrap(), &locked).unwrap();
         let violations = compose::SecurityCheck::run_with_data_dir(
             stale_snapshot_yaml,
             "test",

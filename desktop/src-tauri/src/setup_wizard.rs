@@ -984,8 +984,7 @@ mod tests {
             };
             if key.to_lowercase() == "https_proxy" {
                 assert_eq!(
-                    value,
-                    consts::CLAUDE_OFFLINE_HTTPS_PROXY,
+                    value, "http://127.0.0.1:1",
                     "{key} must route to the closed local port"
                 );
                 seen_https_proxy_keys.push(key.to_string());

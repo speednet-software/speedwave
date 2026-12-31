@@ -34,13 +34,10 @@ impl SecurityExpectedPaths {
         &self.project_engine_path
     }
 
-    /// Computes the expected engine-format paths for a project directory.
-    pub fn compute(project_dir: &str) -> anyhow::Result<Self> {
-        Ok(Self {
-            project_engine_path: to_engine_path(std::path::Path::new(project_dir))?,
-            telemetry_locked: false,
-            proxy_address: ProxyAddress::NotUsed,
-        })
+    /// Computes what `SecurityCheck::run` expects of a project.
+    pub fn compute(project_dir: &str, resolved: &ResolvedClaudeConfig) -> anyhow::Result<Self> {
+        let project_engine_path = to_engine_path(std::path::Path::new(project_dir))?;
+        Ok(Self::from_raw(&project_engine_path).with_config(resolved))
     }
 
     /// Create from explicit paths (for tests in this crate and downstream crates).
@@ -52,8 +49,7 @@ impl SecurityExpectedPaths {
         }
     }
 
-    /// Sets what `SecurityCheck::run` expects of the managed settings of a project.
-    pub fn with_config(mut self, resolved: &ResolvedClaudeConfig) -> Self {
+    fn with_config(mut self, resolved: &ResolvedClaudeConfig) -> Self {
         self.telemetry_locked = resolved.telemetry.any_locked;
         self.proxy_address = proxy_address(resolved);
         self
@@ -694,12 +690,7 @@ impl SecurityCheck {
             Self::check_proxy_volumes(&doc, project),
             Self::check_proxy_ner_url(&doc),
             Self::check_secret_slot_mounts(&doc, project),
-            Self::check_claude_managed_settings(
-                &doc,
-                data_dir,
-                project,
-                expected_paths.telemetry_locked,
-            ),
+            Self::check_claude_managed_settings(&doc, data_dir, project, expected_paths),
             Self::check_claude_proxy_address(&doc, data_dir, project, expected_paths.proxy_address),
             Self::check_hub_policy_mount(&doc, project),
             Self::check_hub_secrets_mount(&doc, project),
@@ -1495,14 +1486,11 @@ impl SecurityCheck {
         violations
     }
 
-    /// When present, the managed-settings mount must be `:ro` at the exact target
-    /// and sourced from `<data_dir>/claude-managed/<project>/` (ADR-076). When
-    /// `telemetry_locked` is true the mount is REQUIRED, not merely validated if present.
     fn check_claude_managed_settings(
         doc: &serde_yaml_ng::Value,
         data_dir: &std::path::Path,
         project: &str,
-        telemetry_locked: bool,
+        expected_paths: &SecurityExpectedPaths,
     ) -> Vec<SecurityViolation> {
         let mut violations = Vec::new();
         let Some(services) = get_services(doc) else {
@@ -1518,7 +1506,9 @@ impl SecurityCheck {
             .unwrap_or_default();
         let target = managed_settings_target();
         let expected_source = match to_engine_path(&crate::claude_managed::managed_settings_path(
-            data_dir, project,
+            data_dir,
+            project,
+            expected_paths.proxy_address,
         )) {
             Ok(p) => p,
             Err(e) => {
@@ -1558,7 +1548,7 @@ impl SecurityCheck {
                 }
             }
         }
-        if !found && telemetry_locked {
+        if !found && expected_paths.telemetry_locked {
             violations.push(SecurityViolation {
                 container: "claude".into(),
                 rule: SecurityRule::ManagedSettingsMount,
@@ -2975,11 +2965,16 @@ mod tests {
         serde_yaml_ng::from_str(&yaml).unwrap()
     }
 
-    fn managed_source(data_dir: &std::path::Path, project: &str) -> String {
-        to_engine_path(&crate::claude_managed::managed_settings_path(
-            data_dir, project,
-        ))
-        .unwrap()
+    fn managed_source(data_dir: &std::path::Path, file: &str) -> String {
+        to_engine_path(&data_dir.join("claude-managed").join("p").join(file)).unwrap()
+    }
+
+    fn unlocked() -> SecurityExpectedPaths {
+        SecurityExpectedPaths::from_raw("/p")
+    }
+
+    fn locked() -> SecurityExpectedPaths {
+        unlocked().with_config(&with_locked_telemetry(anthropic_login_without_policies()))
     }
 
     #[test]
@@ -2987,10 +2982,10 @@ mod tests {
         let data_dir = std::path::Path::new("/data");
         let mount = format!(
             "{}:/etc/claude-code/managed-settings.json:ro",
-            managed_source(data_dir, "p")
+            managed_source(data_dir, "managed-settings.json")
         );
         let doc = claude_doc_with_volume(&mount);
-        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", false);
+        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", &unlocked());
         assert!(v.is_empty(), "correct mount must pass, got: {v:?}");
     }
 
@@ -2999,10 +2994,10 @@ mod tests {
         let data_dir = std::path::Path::new("/data");
         let mount = format!(
             "{}:/etc/claude-code/managed-settings.json:rw",
-            managed_source(data_dir, "p")
+            managed_source(data_dir, "managed-settings.json")
         );
         let doc = claude_doc_with_volume(&mount);
-        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", false);
+        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", &unlocked());
         assert!(
             v.iter()
                 .any(|x| x.rule == SecurityRule::ManagedSettingsMount),
@@ -3022,7 +3017,7 @@ mod tests {
         .unwrap();
         let mount = format!("{bad}:/etc/claude-code/managed-settings.json:ro");
         let doc = claude_doc_with_volume(&mount);
-        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", false);
+        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", &unlocked());
         assert!(
             v.iter()
                 .any(|x| x.rule == SecurityRule::ManagedSettingsMount),
@@ -3339,7 +3334,7 @@ mod tests {
     #[test]
     fn claude_full_renderer_volume_set_passes() {
         let data_dir = std::path::Path::new("/host/.speedwave");
-        let managed = managed_source(data_dir, "p");
+        let managed = managed_source(data_dir, "managed-settings.json");
         let plugin_resources = plugin_resources_source(data_dir, "figma");
         let ide_lock = ide_lock_source(data_dir, "p");
         let yaml = format!(
@@ -3366,7 +3361,7 @@ mod tests {
     fn managed_settings_absent_is_ok_when_not_locked() {
         let data_dir = std::path::Path::new("/data");
         let doc = claude_doc_with_volume("/data/foo:/workspace:rw");
-        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", false);
+        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", &unlocked());
         assert!(
             v.is_empty(),
             "no managed-settings mount = no violation when policy doesn't lock"
@@ -3377,7 +3372,7 @@ mod tests {
     fn managed_settings_absent_fails_when_locked() {
         let data_dir = std::path::Path::new("/data");
         let doc = claude_doc_with_volume("/data/foo:/workspace:rw");
-        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", true);
+        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", &locked());
         assert!(
             v.iter()
                 .any(|x| x.rule == SecurityRule::ManagedSettingsMount),
@@ -3390,7 +3385,7 @@ mod tests {
         let data_dir = std::path::Path::new("/data");
         let doc: serde_yaml_ng::Value =
             serde_yaml_ng::from_str("services:\n  claude:\n    image: x\n").unwrap();
-        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", true);
+        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", &locked());
         assert!(
             v.iter()
                 .any(|x| x.rule == SecurityRule::ManagedSettingsMount),
@@ -3403,10 +3398,10 @@ mod tests {
         let data_dir = std::path::Path::new("/data");
         let mount = format!(
             "{}:/etc/claude-code/managed-settings.json:ro",
-            managed_source(data_dir, "p")
+            managed_source(data_dir, "managed-settings.json")
         );
         let doc = claude_doc_with_volume(&mount);
-        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", true);
+        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", &locked());
         assert!(
             v.is_empty(),
             "correct mount under lock must pass, got: {v:?}"
@@ -3469,9 +3464,7 @@ mod tests {
     fn run_requires_managed_settings_mount_when_expected_paths_lock_telemetry() {
         let doc = "services:\n  claude:\n    environment: [ANTHROPIC_BASE_URL=x]\n";
         let data_dir = std::path::Path::new("/data");
-        let expected = SecurityExpectedPaths::from_raw("/p")
-            .with_config(&with_locked_telemetry(anthropic_login_without_policies()));
-        let v = SecurityCheck::run_with_data_dir(doc, "p", &[], &expected, data_dir);
+        let v = SecurityCheck::run_with_data_dir(doc, "p", &[], &locked(), data_dir);
         assert!(
             v.iter()
                 .any(|x| x.rule == SecurityRule::ManagedSettingsMount),
@@ -3509,32 +3502,33 @@ mod tests {
             .collect()
     }
 
-    fn write_managed_file(data_dir: &std::path::Path, content: &str) {
-        let path = crate::claude_managed::managed_settings_path(data_dir, "p");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, content).unwrap();
+    fn write_address_file(data_dir: &std::path::Path, content: &str) {
+        let dir = data_dir.join("claude-managed").join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("proxy-address.json"), content).unwrap();
     }
 
-    fn claude_with_managed_mount(data_dir: &std::path::Path) -> serde_yaml_ng::Value {
+    fn claude_with_managed_mount(data_dir: &std::path::Path, file: &str) -> serde_yaml_ng::Value {
         let mount = format!(
             "{}:/etc/claude-code/managed-settings.json:ro",
-            managed_source(data_dir, "p")
+            managed_source(data_dir, file)
         );
         serde_yaml_ng::to_value(serde_json::json!({ "volumes": [mount] })).unwrap()
     }
 
-    const PROXY_ADDRESS_FILE: &str = r#"{ "env": { "ANTHROPIC_BASE_URL": "http://proxy:4000" } }"#;
+    const ADDRESS_FILE_CONTENT: &str =
+        r#"{ "env": { "ANTHROPIC_BASE_URL": "http://proxy:4000" } }"#;
     const NO_PROXY_ADDRESS: &str =
         "claude has no ANTHROPIC_BASE_URL and managed-settings.json does not set the proxy address";
 
     #[test]
     fn a_managed_file_with_the_proxy_address_replaces_the_environment_variable() {
         let tmp = tempfile::tempdir().unwrap();
-        write_managed_file(tmp.path(), PROXY_ADDRESS_FILE);
+        write_address_file(tmp.path(), ADDRESS_FILE_CONTENT);
 
         let messages = managed_settings_violations(
             &anthropic_login_without_policies(),
-            claude_with_managed_mount(tmp.path()),
+            claude_with_managed_mount(tmp.path(), "proxy-address.json"),
             tmp.path(),
         );
 
@@ -3551,12 +3545,12 @@ mod tests {
         ] {
             let tmp = tempfile::tempdir().unwrap();
             if let Some(content) = content {
-                write_managed_file(tmp.path(), content);
+                write_address_file(tmp.path(), content);
             }
 
             let messages = managed_settings_violations(
                 &anthropic_login_without_policies(),
-                claude_with_managed_mount(tmp.path()),
+                claude_with_managed_mount(tmp.path(), "proxy-address.json"),
                 tmp.path(),
             );
 
@@ -3565,9 +3559,34 @@ mod tests {
     }
 
     #[test]
+    fn a_mount_of_the_file_of_the_other_mode_is_a_violation() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_address_file(tmp.path(), ADDRESS_FILE_CONTENT);
+        let login = anthropic_login_without_policies();
+        let locked = with_locked_telemetry(anthropic_login_without_policies());
+        for (resolved, mounted, expected) in [
+            (&login, "managed-settings.json", "proxy-address.json"),
+            (&locked, "proxy-address.json", "managed-settings.json"),
+        ] {
+            let mut claude = claude_with_managed_mount(tmp.path(), mounted);
+            claude["environment"] =
+                serde_yaml_ng::from_str("[ANTHROPIC_BASE_URL=http://proxy:4000]").unwrap();
+
+            assert_eq!(
+                managed_settings_violations(resolved, claude, tmp.path()),
+                [format!(
+                    "managed-settings source '{}' != expected '{}'",
+                    managed_source(tmp.path(), mounted),
+                    managed_source(tmp.path(), expected)
+                )]
+            );
+        }
+    }
+
+    #[test]
     fn a_missing_managed_mount_without_the_environment_variable_is_a_violation() {
         let tmp = tempfile::tempdir().unwrap();
-        write_managed_file(tmp.path(), PROXY_ADDRESS_FILE);
+        write_address_file(tmp.path(), ADDRESS_FILE_CONTENT);
         let claude = serde_yaml_ng::from_str("volumes: []").unwrap();
 
         let messages =
@@ -3579,17 +3598,25 @@ mod tests {
     #[test]
     fn a_protected_project_needs_the_address_in_the_environment() {
         let tmp = tempfile::tempdir().unwrap();
-        write_managed_file(tmp.path(), PROXY_ADDRESS_FILE);
+        write_address_file(tmp.path(), ADDRESS_FILE_CONTENT);
         let protected = with_pii_policy(anthropic_login_without_policies());
 
         let without_variable = managed_settings_violations(
             &protected,
-            claude_with_managed_mount(tmp.path()),
+            claude_with_managed_mount(tmp.path(), "proxy-address.json"),
             tmp.path(),
         );
         assert_eq!(
             without_variable,
-            ["claude has no ANTHROPIC_BASE_URL and this project must not take organization settings"]
+            [
+                format!(
+                    "managed-settings source '{}' != expected '{}'",
+                    managed_source(tmp.path(), "proxy-address.json"),
+                    managed_source(tmp.path(), "managed-settings.json")
+                ),
+                "claude has no ANTHROPIC_BASE_URL and this project must not take organization settings"
+                    .to_string(),
+            ]
         );
 
         for environment in [
@@ -3619,7 +3646,7 @@ mod tests {
     fn managed_settings_unresolvable_source_fails_closed() {
         let data_dir = std::path::Path::new(r"\\fileserver\share");
         let doc = claude_doc_with_volume("/data/foo:/workspace:rw");
-        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", false);
+        let v = SecurityCheck::check_claude_managed_settings(&doc, data_dir, "p", &unlocked());
         assert!(
             v.iter()
                 .any(|x| x.rule == SecurityRule::ManagedSettingsMount),

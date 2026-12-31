@@ -91,17 +91,19 @@ fn configured_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
             );
         }
     }
-    let needs_direct = active
-        .is_some_and(|entry| entry.kind == LlmProviderKind::Local && entry.has_custom_headers);
-    if proxied && needs_direct {
-        log::info!("custom headers configured, using the direct (non-proxy) path");
-    }
-    let route = if proxied && active.is_some() && !needs_direct {
+    let route = if proxied && active.is_some() && !custom_headers_skip_proxy(llm) {
         LlmRoute::Proxy
     } else {
         LlmRoute::Direct
     };
     Ok(route)
+}
+
+fn custom_headers_skip_proxy(llm: &LlmConfig) -> bool {
+    llm.proxy_enabled.unwrap_or(true)
+        && llm
+            .active_provider()
+            .is_some_and(|entry| entry.kind == LlmProviderKind::Local && entry.has_custom_headers)
 }
 
 pub(super) fn claude_llm_env_in(
@@ -119,6 +121,9 @@ pub(super) fn claude_llm_env_in(
 pub(super) fn claude_llm_plain_env(
     llm: &LlmConfig,
 ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+    if custom_headers_skip_proxy(llm) {
+        log::info!("custom headers configured, using the direct (non-proxy) path");
+    }
     match llm_route(llm)? {
         LlmRoute::NoProvider => Ok(no_provider_llm_env().plain),
         LlmRoute::Proxy => proxy_llm_env(llm).map(|env| env.plain),
