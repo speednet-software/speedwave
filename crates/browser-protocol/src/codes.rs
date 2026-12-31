@@ -1,4 +1,4 @@
-use crate::wire::wire_enum;
+use speedwave_secure_channel::wire_enum;
 
 /// Direction of a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

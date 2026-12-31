@@ -1,24 +1,7 @@
+use speedwave_secure_channel::{OlderSide, VersionRange};
+
 use crate::codes::ErrorCode;
 use crate::consts::{PROTOCOL_CURRENT, PROTOCOL_PREVIOUS};
-
-/// Protocol version range.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VersionRange {
-    /// Lowest version.
-    pub min: u32,
-    /// Highest version.
-    pub max: u32,
-}
-
-impl VersionRange {
-    /// The range of this build.
-    pub fn local() -> Self {
-        Self {
-            min: PROTOCOL_PREVIOUS.unwrap_or(PROTOCOL_CURRENT),
-            max: PROTOCOL_CURRENT,
-        }
-    }
-}
 
 /// Side to update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,17 +22,20 @@ impl UpdateSide {
     }
 }
 
+/// The version range of this build.
+pub fn local_version_range() -> VersionRange {
+    VersionRange {
+        min: PROTOCOL_PREVIOUS.unwrap_or(PROTOCOL_CURRENT),
+        max: PROTOCOL_CURRENT,
+    }
+}
+
 /// Negotiates the version.
 pub fn negotiate(desktop: VersionRange, extension: VersionRange) -> Result<u32, UpdateSide> {
-    let low = desktop.min.max(extension.min);
-    let high = desktop.max.min(extension.max);
-    if desktop.min <= desktop.max && extension.min <= extension.max && low <= high {
-        Ok(high)
-    } else if extension.max < desktop.max {
-        Err(UpdateSide::Extension)
-    } else {
-        Err(UpdateSide::Desktop)
-    }
+    speedwave_secure_channel::negotiate(desktop, extension).map_err(|older| match older {
+        OlderSide::Peer => UpdateSide::Extension,
+        OlderSide::Local => UpdateSide::Desktop,
+    })
 }
 
 #[cfg(test)]
@@ -62,9 +48,9 @@ mod tests {
 
     #[test]
     fn local_range_is_v1_only() {
-        assert_eq!(VersionRange::local(), range(1, 1));
+        assert_eq!(local_version_range(), range(1, 1));
         assert_eq!(
-            negotiate(VersionRange::local(), VersionRange::local()),
+            negotiate(local_version_range(), local_version_range()),
             Ok(1)
         );
     }

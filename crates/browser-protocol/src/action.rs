@@ -1,15 +1,15 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use speedwave_secure_channel::{nullable, push_lp, Digest};
 
-use crate::body::{Digest, EmptyBody, OpPrepareBody};
+use crate::body::{EmptyBody, OpPrepareBody};
 use crate::codes::{Chord, HistoryStep, Key, Modifier, MouseButton};
 use crate::consts::{
     MAX_ACTION_TEXT_CHARS, MAX_CHORD_REPEAT, MAX_HOST_PATH_CHARS, MAX_OPTIONS, MAX_OPTION_CHARS,
     MAX_PREPARE_TTL_MS, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, MAX_WAIT_MS, MAX_WAIT_TEXT_CHARS,
 };
-use crate::frame::push_lp;
-use crate::wire::{nullable, LinkRef, PageUrl, SessionId};
+use crate::wire::{LinkRef, PageUrl, SessionId};
 
 const ACTION_DIGEST_LABEL: &[u8] = b"speedwave-browser-action-v1";
 

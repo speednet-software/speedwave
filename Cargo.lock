@@ -6596,14 +6596,12 @@ name = "speedwave-browser-protocol"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
- "hkdf",
  "hmac 0.13.0",
- "p256",
  "schemars",
  "serde",
  "serde_json",
  "sha2 0.11.3",
- "subtle",
+ "speedwave-secure-channel",
  "zeroize",
 ]
 
