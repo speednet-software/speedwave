@@ -182,6 +182,22 @@ teardown() {
     [ -f "$DEST/build-context/containers/claude-adapter/src/main.rs" ]
 }
 
+@test "bundle script vendors crates/codex-adapter into containers/crates for the codex build context" {
+    local DEST="$SHARED_DEST"
+    [ -f "$DEST/build-context/containers/crates/codex-adapter/Cargo.toml" ]
+    [ -d "$DEST/build-context/containers/crates/codex-adapter/src" ]
+    [ -f "$DEST/build-context/containers/crates/codex-adapter/tests/support/fake_codex.rs" ]
+    [ ! -d "$DEST/build-context/containers/crates/codex-adapter/target" ]
+    [ -f "$DEST/build-context/containers/codex-adapter/Cargo.lock" ]
+    [ -f "$DEST/build-context/containers/codex-adapter/src/main.rs" ]
+}
+
+@test "bundle script vendors the Codex container prepare and setup scripts into containers/crates for the codex build context" {
+    local DEST="$SHARED_DEST"
+    [ -s "$DEST/build-context/containers/crates/speedwave-runtime/harnesses/codex/container/prepare.sh" ]
+    [ -s "$DEST/build-context/containers/crates/speedwave-runtime/harnesses/codex/container/setup.sh" ]
+}
+
 @test "bundle script vendors the Claude Code container setup script into containers/crates for the claude build context" {
     local DEST="$SHARED_DEST"
     [ -s "$DEST/build-context/containers/crates/speedwave-runtime/harnesses/claude-code/container/setup.sh" ]
@@ -260,14 +276,16 @@ EOF
 
     REAL_TAR="$real_tar" TAR_STUB_LOG="$stub_log" PATH="$stub_dir:$PATH" run "$SCRIPT"
     [ "$status" -eq 0 ]
-    [ "$(wc -l <"$stub_log" | tr -d ' ')" -eq 7 ]
+    [ "$(wc -l <"$stub_log" | tr -d ' ')" -eq 9 ]
     [ -f "$DEST/build-context/containers/proxy/src/main.rs" ]
     [ -f "$DEST/build-context/containers/crates/pii-engine/Cargo.toml" ]
     [ -f "$DEST/build-context/containers/crates/access-policy/Cargo.toml" ]
     [ -f "$DEST/build-context/containers/crates/speedwave-crypto/Cargo.toml" ]
     [ -f "$DEST/build-context/containers/crates/claude-code-adapter/Cargo.toml" ]
+    [ -f "$DEST/build-context/containers/crates/codex-adapter/Cargo.toml" ]
     [ -f "$DEST/build-context/containers/crates/harness-protocol/Cargo.toml" ]
     [ -s "$DEST/build-context/containers/crates/speedwave-runtime/harnesses/claude-code/container/setup.sh" ]
+    [ -s "$DEST/build-context/containers/crates/speedwave-runtime/harnesses/codex/container/setup.sh" ]
 }
 
 @test "bundle script creates mcp-servers with tsconfig.base.json" {
