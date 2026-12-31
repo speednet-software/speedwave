@@ -542,7 +542,7 @@ export class ModelSelectorComponent {
         if (!force && this.probedKey === key && held) {
           this.discoveredOptions.set(this.discoveredOptionsFrom(held));
         } else {
-          const res = await this.discovered.refresh(provider, baseUrl);
+          const res = await this.discovered.refresh(this.projectId(), provider, baseUrl);
           if (!latest()) return;
           if (!res) {
             this.discoveredOptions.set([]);
