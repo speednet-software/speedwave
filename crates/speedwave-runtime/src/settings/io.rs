@@ -30,6 +30,39 @@ pub(super) fn read<T: DeserializeOwned + Default>(path: &Path) -> Result<T, Sett
     }
 }
 
+pub(super) fn read_lifted<T: DeserializeOwned + Default>(
+    path: &Path,
+    lift: impl FnOnce(&mut Value) -> Result<(), String>,
+) -> Result<T, SettingsError> {
+    match read_text(path)? {
+        Some(text) => parse_lifted(path, &text, lift),
+        None => Ok(T::default()),
+    }
+}
+
+fn read_text(path: &Path) -> Result<Option<String>, SettingsError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(SettingsError::io(path, e)),
+    }
+}
+
+fn parse_lifted<T: DeserializeOwned>(
+    path: &Path,
+    text: &str,
+    lift: impl FnOnce(&mut Value) -> Result<(), String>,
+) -> Result<T, SettingsError> {
+    let parsed: Value = serde_json::from_str(text).map_err(|e| SettingsError::corrupt(path, &e))?;
+    let mut lifted = parsed.clone();
+    lift(&mut lifted).map_err(|reason| SettingsError::invalid(path, reason))?;
+    if lifted == parsed {
+        serde_json::from_str(text).map_err(|e| SettingsError::corrupt(path, &e))
+    } else {
+        serde_json::from_value(lifted).map_err(|e| SettingsError::invalid(path, e))
+    }
+}
+
 pub(super) fn exists(path: &Path) -> bool {
     path.exists()
 }

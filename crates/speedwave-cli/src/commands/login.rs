@@ -56,10 +56,10 @@ fn select_anthropic_in(
     settings: &mut ProjectSettings,
     evidence: config::AnthropicEvidence,
 ) -> bool {
-    let claude = settings.claude.get_or_insert_with(Default::default);
-    let llm = claude.llm.get_or_insert_with(Default::default);
-    let migrated = config::migrate_llm(llm, evidence);
+    let mut llm = settings.llm_view().unwrap_or_default();
+    let migrated = config::migrate_llm(&mut llm, evidence);
     let selected = llm.set_active_to_anthropic();
+    settings.set_llm_view(&llm);
     selected || migrated
 }
 
@@ -133,8 +133,8 @@ mod tests {
         }
     }
 
-    fn llm_of(settings: &ProjectSettings) -> &config::LlmConfig {
-        settings.claude.as_ref().unwrap().llm.as_ref().unwrap()
+    fn llm_of(settings: &ProjectSettings) -> config::LlmConfig {
+        settings.llm_view().unwrap()
     }
 
     #[test]

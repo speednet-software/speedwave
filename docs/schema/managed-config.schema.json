@@ -102,12 +102,69 @@
               "type": "null"
             }
           ],
-          "description": "LLM provider/model configuration."
+          "description": "LLM configuration of an older release: read and lifted into `ProjectSettings::llm`, never written.",
+          "writeOnly": true
         },
         "settings": {
           "description": "Patch merged into `~/.claude/settings.json`."
         }
       },
+      "type": "object"
+    },
+    "Configuration": {
+      "description": "One LLM configuration. Key values never live here, only presence flags.",
+      "properties": {
+        "base_url": {
+          "description": "Address of a server the person runs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "context_tokens": {
+          "description": "Context window of the model, when known.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "has_api_key": {
+          "default": false,
+          "description": "A key is stored.",
+          "type": "boolean"
+        },
+        "has_custom_headers": {
+          "default": false,
+          "description": "Custom headers are stored.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Unique slug of the configuration.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind",
+          "description": "What the configuration connects to."
+        },
+        "model": {
+          "description": "The model the configuration routes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The name the person sees.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name"
+      ],
       "type": "object"
     },
     "ConsentMode": {
@@ -124,6 +181,31 @@
           "type": "string"
         }
       ]
+    },
+    "DefaultPair": {
+      "description": "The harness, model and configuration new chats and the CLI start with.",
+      "properties": {
+        "configuration_id": {
+          "description": "The configuration the harness runs on.",
+          "type": "string"
+        },
+        "harness": {
+          "description": "Slug of the harness plugin.",
+          "type": "string"
+        },
+        "model": {
+          "description": "The model, or none for the account default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "harness",
+        "configuration_id"
+      ],
+      "type": "object"
     },
     "GitForgeIntegrationConfig": {
       "properties": {
@@ -338,6 +420,41 @@
         "alias"
       ],
       "type": "object"
+    },
+    "Kind": {
+      "description": "The kind of an LLM configuration.",
+      "oneOf": [
+        {
+          "const": "anthropic_oauth",
+          "description": "Anthropic through a Claude subscription.",
+          "type": "string"
+        },
+        {
+          "const": "anthropic_api_key",
+          "description": "Anthropic through an API key.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "A server the user runs, speaking Anthropic Messages.",
+          "type": "string"
+        },
+        {
+          "const": "open_router",
+          "description": "OpenRouter.",
+          "type": "string"
+        },
+        {
+          "const": "chatgpt_oauth",
+          "description": "OpenAI through a ChatGPT subscription.",
+          "type": "string"
+        },
+        {
+          "const": "openai_api_key",
+          "description": "OpenAI through an API key.",
+          "type": "string"
+        }
+      ]
     },
     "Limits": {
       "additionalProperties": false,
@@ -567,6 +684,43 @@
           "type": "string"
         }
       ]
+    },
+    "LlmSettings": {
+      "description": "The LLM configurations of a project and the default pair new chats start with.",
+      "properties": {
+        "configurations": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Configuration"
+          },
+          "type": "array"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DefaultPair"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "proxy_enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version"
+      ],
+      "type": "object"
     },
     "ManagedMachine": {
       "additionalProperties": false,
@@ -1015,6 +1169,17 @@
             }
           ],
           "description": "Integration toggles."
+        },
+        "llm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LlmSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "LLM configurations and the default pair."
         },
         "plugin_settings": {
           "additionalProperties": true,

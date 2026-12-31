@@ -76,6 +76,7 @@ pub(super) fn split(legacy: &LegacyConfig) -> (MachineSettings, Vec<(String, Pro
                 entry.name.clone(),
                 ProjectSettings {
                     claude: entry.claude.clone(),
+                    llm: None,
                     integrations: entry.integrations.clone(),
                     plugin_settings: entry.plugin_settings.clone(),
                     policy: entry.policy.clone(),

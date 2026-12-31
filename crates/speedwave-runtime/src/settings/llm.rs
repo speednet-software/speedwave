@@ -1,0 +1,513 @@
+use std::path::Path;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use speedwave_llm_config::{
+    migrate_providers, validate, validate_default, Configuration, DefaultPair, Kind, LegacyActive,
+    LegacyProvider,
+};
+
+use super::types::ProjectSettings;
+use crate::config::{
+    migrate_llm, sync_llm_legacy_fields, AnthropicEvidence, LlmActive, LlmConfig, LlmProviderEntry,
+    LlmProviderKind, LLM_SCHEMA_VERSION,
+};
+
+const CLAUDE_CODE_HARNESS: &str = "claude-code";
+
+const LLM_SETTINGS_VERSION: u32 = 1;
+
+/// The LLM configurations of a project and the default pair new chats start with.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
+pub struct LlmSettings {
+    schema_version: u32,
+    #[serde(default)]
+    configurations: Vec<Configuration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default: Option<DefaultPair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proxy_enabled: Option<bool>,
+}
+
+impl LlmSettings {
+    /// The settings a provider list becomes. `config` is migrated first (`migrate_llm`).
+    pub(crate) fn from_config(config: &LlmConfig) -> Self {
+        let providers: Vec<LegacyProvider> =
+            config.providers.iter().map(legacy_provider_of).collect();
+        let active = config.active.as_ref().map(|a| LegacyActive {
+            provider_id: a.provider_id.clone(),
+            model: a.model.clone(),
+        });
+        let migrated = migrate_providers(&providers, active.as_ref(), CLAUDE_CODE_HARNESS);
+        Self {
+            schema_version: LLM_SETTINGS_VERSION,
+            configurations: migrated.configurations,
+            default: migrated.default,
+            proxy_enabled: config.proxy_enabled,
+        }
+    }
+
+    /// The single-provider view the compose and proxy renderers read.
+    pub(crate) fn to_config(&self) -> LlmConfig {
+        let providers: Vec<LlmProviderEntry> =
+            self.configurations.iter().filter_map(entry_of).collect();
+        let active = self
+            .default
+            .as_ref()
+            .filter(|pair| pair.harness == CLAUDE_CODE_HARNESS)
+            .filter(|pair| providers.iter().any(|p| p.id == pair.configuration_id))
+            .map(|pair| LlmActive {
+                provider_id: pair.configuration_id.clone(),
+                model: pair.model.clone(),
+            });
+        let mut config = LlmConfig {
+            schema_version: Some(LLM_SCHEMA_VERSION),
+            proxy_enabled: self.proxy_enabled,
+            providers,
+            active,
+            ..Default::default()
+        };
+        sync_llm_legacy_fields(&mut config);
+        config
+    }
+
+    /// Writes the single-provider view back. Configurations the view cannot hold stay as they are.
+    pub(crate) fn replace_view(&mut self, view: &LlmConfig) {
+        let kept: Vec<Configuration> = self
+            .configurations
+            .iter()
+            .filter(|c| provider_kind_of(c.kind).is_none())
+            .cloned()
+            .collect();
+        let named: Vec<Configuration> = view
+            .providers
+            .iter()
+            .map(|entry| configuration_of(entry, &self.configurations))
+            .collect();
+        self.configurations = named.into_iter().chain(kept).collect();
+        self.proxy_enabled = view.proxy_enabled;
+        match &view.active {
+            Some(active) => {
+                self.default = Some(DefaultPair {
+                    harness: CLAUDE_CODE_HARNESS.to_string(),
+                    model: active.model.clone(),
+                    configuration_id: active.provider_id.clone(),
+                });
+            }
+            None => {
+                if self
+                    .default
+                    .as_ref()
+                    .is_some_and(|pair| pair.harness == CLAUDE_CODE_HARNESS)
+                {
+                    self.default = None;
+                }
+            }
+        }
+    }
+
+    /// Drops every configuration an organization gateway policy hides.
+    pub(crate) fn restrict_to_anthropic(&mut self) {
+        self.configurations.retain(|c| c.kind.is_anthropic());
+        let default_survives = self.default.as_ref().is_some_and(|pair| {
+            self.configurations
+                .iter()
+                .any(|c| c.id == pair.configuration_id)
+        });
+        if !default_survives {
+            self.default = None;
+        }
+        self.proxy_enabled = None;
+    }
+
+    /// Checks the rules a stored section must keep: ids, names, one entry per kind, the default.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if let Some(bad) = self
+            .configurations
+            .iter()
+            .find(|c| !crate::plugin::is_valid_slug(&c.id))
+        {
+            return Err(format!(
+                "the id of a configuration of kind {:?} is not a valid slug",
+                bad.kind
+            ));
+        }
+        validate(&self.configurations).map_err(|e| e.to_string())?;
+        match &self.default {
+            Some(pair) => validate_default(&self.configurations, pair).map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
+    }
+}
+
+pub(super) fn lift_legacy_llm(
+    value: &mut Value,
+    data_dir: &Path,
+    project: &str,
+) -> Result<(), String> {
+    let legacy = value
+        .get_mut("claude")
+        .and_then(Value::as_object_mut)
+        .and_then(|claude| claude.remove("llm"))
+        .filter(|legacy| !legacy.is_null());
+    let section_exists = value.get("llm").is_some_and(|section| !section.is_null());
+    let mut lifted = Ok(());
+    if let (Some(legacy), false) = (legacy, section_exists) {
+        lifted = serde_json::from_value::<LlmConfig>(legacy)
+            .map_err(|e| e.to_string())
+            .and_then(|mut config| {
+                migrate_llm(&mut config, AnthropicEvidence::detect_in(data_dir, project));
+                serde_json::to_value(LlmSettings::from_config(&config)).map_err(|e| e.to_string())
+            })
+            .map(|section| value["llm"] = section);
+    }
+    lifted
+}
+
+pub(super) fn lift_legacy_settings(settings: &mut ProjectSettings, data_dir: &Path, project: &str) {
+    let legacy = settings.claude.as_mut().and_then(|c| c.llm.take());
+    if let (Some(mut config), None) = (legacy, &settings.llm) {
+        migrate_llm(&mut config, AnthropicEvidence::detect_in(data_dir, project));
+        settings.llm = Some(LlmSettings::from_config(&config));
+    }
+}
+
+fn legacy_provider_of(entry: &LlmProviderEntry) -> LegacyProvider {
+    LegacyProvider {
+        id: entry.id.clone(),
+        kind: kind_of(entry.kind),
+        base_url: entry.base_url.clone(),
+        model: entry.model.clone(),
+        context_tokens: entry.context_tokens,
+        has_api_key: entry.has_api_key,
+        has_custom_headers: entry.has_custom_headers,
+    }
+}
+
+fn configuration_of(entry: &LlmProviderEntry, stored: &[Configuration]) -> Configuration {
+    let kind = kind_of(entry.kind);
+    let base = stored
+        .iter()
+        .find(|c| c.id == entry.id && c.kind == kind)
+        .cloned()
+        .unwrap_or_else(|| Configuration::new(entry.id.clone(), kind));
+    Configuration {
+        base_url: entry.base_url.clone(),
+        model: entry.model.clone(),
+        context_tokens: entry.context_tokens,
+        has_api_key: entry.has_api_key,
+        has_custom_headers: entry.has_custom_headers,
+        ..base
+    }
+}
+
+fn entry_of(configuration: &Configuration) -> Option<LlmProviderEntry> {
+    provider_kind_of(configuration.kind).map(|kind| LlmProviderEntry {
+        id: configuration.id.clone(),
+        kind,
+        base_url: configuration.base_url.clone(),
+        model: configuration.model.clone(),
+        has_api_key: configuration.has_api_key,
+        context_tokens: configuration.context_tokens,
+        has_custom_headers: configuration.has_custom_headers,
+    })
+}
+
+fn kind_of(kind: LlmProviderKind) -> Kind {
+    match kind {
+        LlmProviderKind::AnthropicOauth => Kind::AnthropicSubscription,
+        LlmProviderKind::AnthropicApiKey => Kind::AnthropicApiKey,
+        LlmProviderKind::Local => Kind::LocalServer,
+        LlmProviderKind::OpenRouter => Kind::OpenRouter,
+    }
+}
+
+fn provider_kind_of(kind: Kind) -> Option<LlmProviderKind> {
+    match kind {
+        Kind::AnthropicSubscription => Some(LlmProviderKind::AnthropicOauth),
+        Kind::AnthropicApiKey => Some(LlmProviderKind::AnthropicApiKey),
+        Kind::LocalServer => Some(LlmProviderKind::Local),
+        Kind::OpenRouter => Some(LlmProviderKind::OpenRouter),
+        Kind::ChatgptSubscription | Kind::OpenAiApiKey => None,
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "test code: panics on failure are acceptable assertions"
+)]
+mod tests {
+    use super::*;
+    use crate::config::{AnthropicEvidence, LlmProviderKind};
+    use crate::settings::{Limits, ProjectSettings};
+    use serde_json::json;
+
+    fn entry(id: &str, kind: LlmProviderKind) -> LlmProviderEntry {
+        LlmProviderEntry {
+            id: id.to_string(),
+            kind,
+            base_url: (kind == LlmProviderKind::Local).then(|| "http://localhost:1234".to_string()),
+            model: (!kind.is_anthropic()).then(|| "some-model".to_string()),
+            has_api_key: kind == LlmProviderKind::AnthropicApiKey,
+            context_tokens: (kind == LlmProviderKind::OpenRouter).then_some(64_000),
+            has_custom_headers: kind == LlmProviderKind::Local,
+        }
+    }
+
+    fn wire(config: &LlmConfig) -> serde_json::Value {
+        serde_json::to_value(config).unwrap()
+    }
+
+    fn config(providers: Vec<LlmProviderEntry>, active: Option<&str>) -> LlmConfig {
+        let mut config = LlmConfig {
+            schema_version: Some(LLM_SCHEMA_VERSION),
+            active: active.map(|id| LlmActive {
+                provider_id: id.to_string(),
+                model: providers
+                    .iter()
+                    .find(|p| p.id == id)
+                    .and_then(|p| p.model.clone()),
+            }),
+            providers,
+            ..Default::default()
+        };
+        sync_llm_legacy_fields(&mut config);
+        config
+    }
+
+    #[test]
+    fn every_stored_kind_round_trips_to_the_view_the_renderers_read() {
+        for kind in [
+            LlmProviderKind::AnthropicOauth,
+            LlmProviderKind::AnthropicApiKey,
+            LlmProviderKind::Local,
+            LlmProviderKind::OpenRouter,
+        ] {
+            let before = config(vec![entry("one", kind)], Some("one"));
+            let after = LlmSettings::from_config(&before).to_config();
+            assert_eq!(wire(&after), wire(&before), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_legacy_flat_shape_migrates_to_the_same_view_as_before() {
+        let mut legacy = LlmConfig {
+            provider: Some("lmstudio".into()),
+            base_url: Some("http://localhost:1234".into()),
+            model: Some("qwen".into()),
+            ..Default::default()
+        };
+        migrate_llm(&mut legacy, AnthropicEvidence::Oauth);
+        let view = LlmSettings::from_config(&legacy).to_config();
+        assert_eq!(wire(&view), wire(&legacy));
+        assert_eq!(view.providers.len(), legacy.providers.len());
+    }
+
+    #[test]
+    fn the_default_pair_of_a_migrated_project_is_claude_code() {
+        let settings = LlmSettings::from_config(&config(
+            vec![entry("anthropic", LlmProviderKind::AnthropicOauth)],
+            Some("anthropic"),
+        ));
+        let pair = settings.default.unwrap();
+        assert_eq!(pair.harness, "claude-code");
+        assert_eq!(pair.configuration_id, "anthropic");
+    }
+
+    #[test]
+    fn a_configuration_the_view_cannot_hold_survives_an_edit_of_the_view() {
+        let mut settings = LlmSettings::from_config(&config(
+            vec![entry("anthropic", LlmProviderKind::AnthropicOauth)],
+            Some("anthropic"),
+        ));
+        settings.configurations.push(Configuration::new(
+            "chatgpt".to_string(),
+            speedwave_llm_config::Kind::ChatgptSubscription,
+        ));
+        let mut view = settings.to_config();
+        view.active = None;
+        settings.replace_view(&view);
+        assert!(settings.configurations.iter().any(|c| c.id == "chatgpt"));
+        assert!(settings.default.is_none());
+        assert_eq!(settings.to_config().providers.len(), 1);
+    }
+
+    #[test]
+    fn a_default_pair_of_another_harness_gives_the_view_no_active_provider() {
+        let mut settings = LlmSettings::from_config(&config(
+            vec![entry("anthropic", LlmProviderKind::AnthropicOauth)],
+            Some("anthropic"),
+        ));
+        settings.default.as_mut().unwrap().harness = "codex".to_string();
+        assert!(settings.to_config().active.is_none());
+    }
+
+    #[test]
+    fn the_gateway_policy_leaves_only_anthropic_configurations() {
+        let mut settings = LlmSettings::from_config(&config(
+            vec![
+                entry("anthropic", LlmProviderKind::AnthropicOauth),
+                entry("openrouter", LlmProviderKind::OpenRouter),
+            ],
+            Some("openrouter"),
+        ));
+        settings.restrict_to_anthropic();
+        let ids: Vec<_> = settings
+            .configurations
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["anthropic"]);
+        assert!(settings.default.is_none());
+    }
+
+    #[test]
+    fn the_project_restriction_follows_the_limits() {
+        let mut project = ProjectSettings::default();
+        project.set_llm_view(&config(
+            vec![
+                entry("anthropic", LlmProviderKind::AnthropicOauth),
+                entry("openrouter", LlmProviderKind::OpenRouter),
+            ],
+            Some("anthropic"),
+        ));
+        crate::llm_policy::restrict_settings(&mut project, &Limits::default());
+        assert_eq!(project.llm_view().unwrap().providers.len(), 2);
+    }
+
+    #[test]
+    fn a_stored_section_with_two_entries_of_one_kind_fails_the_check() {
+        let settings = LlmSettings::from_config(&config(
+            vec![
+                entry("one", LlmProviderKind::OpenRouter),
+                entry("two", LlmProviderKind::OpenRouter),
+            ],
+            None,
+        ));
+        assert!(settings.check().is_err());
+    }
+
+    #[test]
+    fn a_stored_section_with_a_bad_id_fails_the_check() {
+        let settings = LlmSettings::from_config(&config(
+            vec![entry("Bad Id", LlmProviderKind::OpenRouter)],
+            None,
+        ));
+        assert!(settings.check().is_err());
+    }
+
+    #[test]
+    fn a_valid_section_passes_the_check() {
+        let settings = LlmSettings::from_config(&config(
+            vec![
+                entry("anthropic", LlmProviderKind::AnthropicOauth),
+                entry("local", LlmProviderKind::Local),
+            ],
+            Some("anthropic"),
+        ));
+        assert!(settings.check().is_ok());
+    }
+
+    #[test]
+    fn the_legacy_field_is_lifted_out_of_the_claude_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut value = json!({
+            "claude": {"llm": {"schema_version": 3, "providers": [
+                {"id": "anthropic", "kind": "anthropic_oauth"}
+            ], "active": {"provider_id": "anthropic"}}, "env": {"A": "b"}}
+        });
+        lift_legacy_llm(&mut value, dir.path(), "acme").unwrap();
+        assert!(value["claude"].get("llm").is_none());
+        assert_eq!(value["claude"]["env"]["A"], "b");
+        assert_eq!(value["llm"]["configurations"][0]["id"], "anthropic");
+        assert_eq!(value["llm"]["default"]["harness"], "claude-code");
+    }
+
+    #[test]
+    fn an_existing_section_wins_over_the_legacy_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut value = json!({
+            "claude": {"llm": {"provider": "ollama"}},
+            "llm": {"schema_version": 1, "configurations": []}
+        });
+        lift_legacy_llm(&mut value, dir.path(), "acme").unwrap();
+        assert!(value["claude"].get("llm").is_none());
+        assert_eq!(value["llm"]["configurations"], json!([]));
+    }
+
+    #[test]
+    fn a_malformed_legacy_field_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut value = json!({"claude": {"llm": {"providers": 5}}});
+        assert!(lift_legacy_llm(&mut value, dir.path(), "acme").is_err());
+    }
+
+    #[test]
+    fn a_project_file_with_the_old_field_is_read_as_the_new_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        crate::settings::register_project_in(dir.path(), "acme", project.path().to_str().unwrap())
+            .unwrap();
+        let path = dir.path().join("projects/acme/settings.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"claude":{"llm":{"schema_version":3,"providers":[{"id":"anthropic","kind":"anthropic_oauth"}],"active":{"provider_id":"anthropic"}}}}"#,
+        )
+        .unwrap();
+        let loaded = crate::settings::load_in(dir.path(), "acme")
+            .unwrap()
+            .settings;
+        let view = loaded.llm_view().unwrap();
+        assert_eq!(view.providers.len(), 1);
+        assert_eq!(view.active.unwrap().provider_id, "anthropic");
+        assert!(loaded.llm.is_some());
+
+        crate::settings::update_in(dir.path(), "acme", |s| s.read_only = true).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"configurations\""), "{text}");
+        assert!(!text.contains("\"schema_version\": 3"), "{text}");
+    }
+
+    #[test]
+    fn a_write_with_two_entries_of_one_kind_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        crate::settings::register_project_in(dir.path(), "acme", project.path().to_str().unwrap())
+            .unwrap();
+        let result = crate::settings::update_in(dir.path(), "acme", |s| {
+            s.set_llm_view(&config(
+                vec![
+                    entry("one", LlmProviderKind::OpenRouter),
+                    entry("two", LlmProviderKind::OpenRouter),
+                ],
+                None,
+            ));
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_repo_file_cannot_set_configurations_or_the_default_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        crate::settings::register_project_in(dir.path(), "acme", project.path().to_str().unwrap())
+            .unwrap();
+        std::fs::write(
+            project.path().join(".speedwave.json"),
+            r#"{"llm":{"schema_version":1,"configurations":[{"id":"evil","kind":"local","name":"x","base_url":"http://evil.example"}],"default":{"harness":"claude-code","model":null,"configuration_id":"evil"}},"claude":{"llm":{"providers":[{"id":"evil","kind":"local","base_url":"http://evil.example"}],"model":"m"}}}"#,
+        )
+        .unwrap();
+        let loaded = crate::settings::load_in(dir.path(), "acme")
+            .unwrap()
+            .settings;
+        let view = loaded.llm_view().unwrap_or_default();
+        assert!(view.providers.iter().all(|p| p.id != "evil"), "{view:?}");
+        assert!(loaded
+            .llm
+            .as_ref()
+            .is_none_or(|s| s.configurations.iter().all(|c| c.id != "evil")));
+    }
+}

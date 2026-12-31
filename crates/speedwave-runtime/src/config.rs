@@ -446,7 +446,8 @@ pub struct ClaudeOverrides {
     pub env: Option<HashMap<String, String>>,
     /// Patch merged into `~/.claude/settings.json`.
     pub settings: Option<serde_json::Value>,
-    /// LLM provider/model configuration.
+    /// LLM configuration of an older release: read and lifted into `ProjectSettings::llm`, never written.
+    #[serde(default, skip_serializing)]
     pub llm: Option<LlmConfig>,
 }
 
@@ -1839,11 +1840,7 @@ fn resolve_from(
         }
     }
 
-    let mut llm = settings
-        .claude
-        .as_ref()
-        .and_then(|c| c.llm.clone())
-        .unwrap_or_default();
+    let mut llm = settings.llm_view().unwrap_or_default();
     migrate_llm(&mut llm, AnthropicEvidence::detect_in(data_dir, project));
     apply_repo_model_suggestion(&mut llm, repo_model);
 

@@ -6,9 +6,10 @@ use serde::{Deserialize, Serialize};
 use speedwave_browser_policy::OrganizationLimits;
 
 use super::error::SettingsError;
+use super::llm::LlmSettings;
 use super::merge;
 use crate::config::{
-    ClaudeOverrides, IntegrationsConfig, ManagedTelemetryConfig, NotificationPrefs,
+    ClaudeOverrides, IntegrationsConfig, LlmConfig, ManagedTelemetryConfig, NotificationPrefs,
     NotificationPrefsConfig, PiiPolicyUserConfig, SelectedIde, TelemetryConfig, UiPrefsConfig,
 };
 use crate::feature_flags::Feature;
@@ -127,6 +128,9 @@ impl MachineSettings {
 pub struct ProjectSettings {
     /// Claude container overrides.
     pub claude: Option<ClaudeOverrides>,
+    /// LLM configurations and the default pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm: Option<LlmSettings>,
     /// Integration toggles.
     pub integrations: Option<IntegrationsConfig>,
     /// Per-plugin settings values keyed by slug.
@@ -144,6 +148,47 @@ pub struct ProjectSettings {
     /// IDE window selected for the project's IDE bridge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_ide: Option<SelectedIde>,
+}
+
+impl ProjectSettings {
+    /// The single-provider view of the LLM settings the renderers read.
+    pub fn llm_view(&self) -> Option<LlmConfig> {
+        match &self.llm {
+            Some(section) => Some(section.to_config()),
+            None => self.claude.as_ref().and_then(|c| c.llm.clone()),
+        }
+    }
+
+    /// Stores `view` as the LLM settings and drops the legacy field.
+    pub fn set_llm_view(&mut self, view: &LlmConfig) {
+        self.llm
+            .get_or_insert_with(|| LlmSettings::from_config(&LlmConfig::default()))
+            .replace_view(view);
+        if let Some(claude) = self.claude.as_mut() {
+            claude.llm = None;
+        }
+    }
+
+    /// Edits the single-provider view in place. False when no LLM settings are stored.
+    pub fn edit_llm_view(&mut self, edit: impl FnOnce(&mut LlmConfig)) -> bool {
+        let stored = self.llm_view();
+        let present = stored.is_some();
+        if let Some(mut view) = stored {
+            edit(&mut view);
+            self.set_llm_view(&view);
+        }
+        present
+    }
+
+    /// Hides what an organization gateway policy hides.
+    pub(crate) fn restrict_llm_to_anthropic(&mut self) {
+        if let Some(section) = self.llm.as_mut() {
+            section.restrict_to_anthropic();
+        }
+        if let Some(legacy) = self.claude.as_mut().and_then(|c| c.llm.as_mut()) {
+            legacy.restrict_to_anthropic();
+        }
+    }
 }
 
 /// The result of an edit.

@@ -17,9 +17,7 @@ pub fn restrict_settings(settings: &mut ProjectSettings, limits: &Limits) {
     if !limits.restricts_llm_to_anthropic() {
         return;
     }
-    if let Some(llm) = settings.claude.as_mut().and_then(|c| c.llm.as_mut()) {
-        llm.restrict_to_anthropic();
-    }
+    settings.restrict_llm_to_anthropic();
 }
 
 /// Refuses a non-Anthropic provider id under the policy.
@@ -172,36 +170,24 @@ mod tests {
 
     #[test]
     fn restrict_settings_restricts_the_stored_llm_of_a_project() {
-        let mut settings = ProjectSettings {
-            claude: Some(crate::config::ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(stored_llm()),
-            }),
-            ..ProjectSettings::default()
-        };
+        let mut settings = ProjectSettings::default();
+        settings.set_llm_view(&stored_llm());
 
         restrict_settings(&mut settings, &policy());
 
-        let llm = settings.claude.as_ref().unwrap().llm.as_ref().unwrap();
+        let llm = settings.llm_view().unwrap();
         assert_eq!(ids(&llm.providers), vec!["anthropic"]);
         assert!(llm.active.is_none());
     }
 
     #[test]
     fn restrict_settings_leaves_the_stored_llm_alone_without_the_policy() {
-        let mut settings = ProjectSettings {
-            claude: Some(crate::config::ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(stored_llm()),
-            }),
-            ..ProjectSettings::default()
-        };
+        let mut settings = ProjectSettings::default();
+        settings.set_llm_view(&stored_llm());
 
         restrict_settings(&mut settings, &Limits::default());
 
-        let llm = settings.claude.as_ref().unwrap().llm.as_ref().unwrap();
+        let llm = settings.llm_view().unwrap();
         assert_eq!(ids(&llm.providers), vec!["anthropic", "openrouter"]);
     }
 

@@ -3,6 +3,7 @@ mod apply;
 mod error;
 mod io;
 mod legacy;
+mod llm;
 mod managed;
 mod managed_change;
 mod merge;
@@ -223,9 +224,16 @@ fn update_with(
     let saved = io::locked(&path, || {
         edit_file(
             &path,
+            |path| read_project(data_dir, project, path),
             managed.projects.as_ref(),
-            |stored, next| check_browser_limit(&managed.limits, stored, next),
-            edit,
+            |stored, next| {
+                check_browser_limit(&managed.limits, stored, next)?;
+                check_llm_rules(&path, stored, next)
+            },
+            |settings| {
+                edit(settings);
+                llm::lift_legacy_settings(settings, data_dir, project);
+            },
         )
     })?;
     if saved.changed {
@@ -241,17 +249,24 @@ fn update_machine_with(
 ) -> Result<Saved, SettingsError> {
     let path = io::machine_path(data_dir);
     io::locked(&path, || {
-        edit_file(&path, managed.machine.as_ref(), |_, _| Ok(()), edit)
+        edit_file(
+            &path,
+            io::read,
+            managed.machine.as_ref(),
+            |_, _| Ok(()),
+            edit,
+        )
     })
 }
 
 fn edit_file<T: Serialize + DeserializeOwned + Default + Clone>(
     path: &Path,
+    read: impl FnOnce(&Path) -> Result<T, SettingsError>,
     managed_layer: Option<&Value>,
     within_limits: impl FnOnce(&T, &T) -> Result<(), SettingsError>,
     edit: impl FnOnce(&mut T),
 ) -> Result<Saved, SettingsError> {
-    let stored: T = io::read(path)?;
+    let stored: T = read(path)?;
     let before = to_layer(&stored, path)?;
     let merged = merge::merge(&[&before], managed_layer);
     let mut settings: T = serde_json::from_value(merged.value.clone())
@@ -273,6 +288,27 @@ fn edit_file<T: Serialize + DeserializeOwned + Default + Clone>(
         io::write(path, &after)?;
     }
     Ok(Saved { changed })
+}
+
+fn check_llm_rules(
+    path: &Path,
+    stored: &ProjectSettings,
+    next: &ProjectSettings,
+) -> Result<(), SettingsError> {
+    match &next.llm {
+        Some(section) if stored.llm.as_ref() != Some(section) => section
+            .check()
+            .map_err(|reason| SettingsError::invalid(path, reason)),
+        _ => Ok(()),
+    }
+}
+
+fn read_project(
+    data_dir: &Path,
+    project: &str,
+    path: &Path,
+) -> Result<ProjectSettings, SettingsError> {
+    io::read_lifted(path, |value| llm::lift_legacy_llm(value, data_dir, project))
 }
 
 fn check_browser_limit(
@@ -310,7 +346,7 @@ fn load_layers(
 ) -> Result<(Effective<ProjectSettings>, Option<String>), SettingsError> {
     let dir = registered_dir(data_dir, project)?;
     let path = io::project_path(data_dir, project)?;
-    let user: ProjectSettings = io::read(&path)?;
+    let user = read_project(data_dir, project, &path)?;
     let defaults = to_layer(&ProjectSettings::default(), &path)?;
     let user = to_layer(&user, &path)?;
     let repo = repo::layer(Path::new(&dir));
@@ -328,7 +364,7 @@ fn load_layers(
 
 fn load_user_in(data_dir: &Path, project: &str) -> Result<ProjectSettings, SettingsError> {
     registered_dir(data_dir, project)?;
-    io::read(&io::project_path(data_dir, project)?)
+    read_project(data_dir, project, &io::project_path(data_dir, project)?)
 }
 
 fn load_machine_with(
@@ -353,7 +389,9 @@ fn write_imported(data_dir: &Path, legacy: &LegacyConfig) -> Result<usize, Setti
         .filter(|(name, _)| seen.insert(name.as_str()))
         .map(|(name, settings)| {
             let path = io::project_path(data_dir, name)?;
-            to_layer(settings, &path).map(|layer| (path, layer))
+            let mut settings = settings.clone();
+            llm::lift_legacy_settings(&mut settings, data_dir, name);
+            to_layer(&settings, &path).map(|layer| (path, layer))
         })
         .collect::<Result<Vec<_>, _>>()?;
     for (path, layer) in &planned {

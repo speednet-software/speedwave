@@ -84,14 +84,14 @@ fn probe_argv(plugin: &HarnessPlugin) -> Vec<String> {
 }
 
 fn active_provider_is_subscription(settings: &ProjectSettings) -> bool {
-    let llm = settings.claude.as_ref().and_then(|c| c.llm.as_ref());
-    match llm {
+    let llm = settings.llm_view();
+    match llm.as_ref() {
         Some(llm) if !llm.providers.is_empty() => llm
             .active_provider()
             .is_some_and(|entry| entry.kind == LlmProviderKind::AnthropicOauth),
         Some(llm) if llm.schema_version.is_some() => false,
         _ => {
-            let provider = llm.and_then(|l| l.provider.as_deref());
+            let provider = llm.as_ref().and_then(|l| l.provider.as_deref());
             provider.is_some() && !config::is_local_provider(provider)
         }
     }
