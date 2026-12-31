@@ -155,7 +155,6 @@ describe('MermaidRendererService', () => {
     expect(config).toMatchObject({
       startOnLoad: false,
       securityLevel: 'strict',
-      htmlLabels: false,
       suppressErrorRendering: true,
       logLevel: 'fatal',
       maxTextSize: 50_000,
@@ -163,9 +162,12 @@ describe('MermaidRendererService', () => {
       theme: 'base',
       darkMode: true,
       fontFamily: 'Test Sans, sans-serif',
-      themeVariables: { background: '#123456', textColor: '#abcdef' },
+      themeVariables: {
+        background: '#123456',
+        edgeLabelBackground: '#123456',
+        textColor: '#abcdef',
+      },
     });
-    expect(config.themeCSS).toBe('.edgeLabel .label rect.background{opacity:1;fill:#123456}');
     expect(config.secure).toEqual(
       expect.arrayContaining([
         'secure',
