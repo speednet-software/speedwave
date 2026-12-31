@@ -25,7 +25,7 @@ fn inputs() -> LaunchInputs {
             .chain(["--extra".to_string()])
             .collect(),
         provider: provider(LlmProviderKind::AnthropicOauth),
-        model_pin: Some("opus".to_string()),
+        saved_model: Some("opus".to_string()),
         model_picker: None,
         effort_pin: Some("high".to_string()),
         rendered_model: None,
@@ -38,7 +38,6 @@ fn inputs() -> LaunchInputs {
 fn request() -> SessionRequest {
     SessionRequest {
         project: "acme".to_string(),
-        model_override: None,
         selection: None,
         resume: None,
         resume_snapshot: None,
@@ -74,22 +73,32 @@ fn the_flags_a_launch_adds_follow_the_flags_of_the_project() {
     );
 }
 
+fn asking_for(model: &str, inputs: LaunchInputs) -> LaunchInputs {
+    LaunchInputs {
+        conversation: Some(selection("claude-code", Some(model), "anthropic").into()),
+        ..inputs
+    }
+}
+
 #[test]
-fn a_tab_model_beats_the_pin_and_a_bad_one_is_refused() {
-    let mut chosen = request();
-    chosen.model_override = Some("sonnet".to_string());
-    assert_eq!(
-        start_of(assemble(&chosen, inputs()).expect("a plan"))["model"],
-        "sonnet"
-    );
-    chosen.model_override = Some("not a model".to_string());
-    let Err(error) = assemble(&chosen, inputs()) else {
+fn the_model_of_the_pair_beats_the_saved_one_and_a_bad_one_is_refused() {
+    let plan = assemble(&request(), asking_for("sonnet", inputs())).expect("a plan");
+    assert_eq!(start_of(plan)["model"], "sonnet");
+
+    let Err(error) = assemble(&request(), asking_for("not a model", inputs())) else {
         panic!("refused");
     };
     assert_eq!(
         error.to_string(),
         "not an Anthropic model id or alias: not a model"
     );
+}
+
+#[test]
+fn a_conversation_on_the_account_default_ignores_the_saved_model() {
+    let plan = assemble(&request(), asking_for("default", inputs())).expect("a plan");
+
+    assert_eq!(start_of(plan)["model"], "default");
 }
 
 #[test]
@@ -176,22 +185,6 @@ fn selection(harness: &str, model: Option<&str>, configuration: &str) -> Default
     }
 }
 
-#[test]
-fn the_model_of_the_pair_launches_the_session_unless_the_tab_chose_another() {
-    let on_sonnet = || LaunchInputs {
-        conversation: Some(selection("claude-code", Some("sonnet"), "anthropic").into()),
-        ..inputs()
-    };
-    let mut choosing = request();
-    choosing.model_override = Some("haiku".to_string());
-
-    let of_the_pair = start_of(assemble(&request(), on_sonnet()).expect("a plan"));
-    let of_the_tab = start_of(assemble(&choosing, on_sonnet()).expect("a plan"));
-
-    assert_eq!(of_the_pair["model"], "sonnet");
-    assert_eq!(of_the_tab["model"], "haiku");
-}
-
 fn start_on(
     applied: crate::config::LlmConfig,
     switch_to: Option<ConversationPair>,
@@ -267,29 +260,33 @@ fn a_routed_session_runs_on_the_model_and_the_window_it_is_served_with() {
 
 #[test]
 fn an_anthropic_session_runs_on_the_model_it_launched_with() {
-    let conversation_of = |tab_model| {
-        let on_the_account_default = LaunchInputs {
-            conversation: Some(selection("claude-code", None, "anthropic").into()),
-            model_pin: Some("claude-sonnet-5".to_string()),
-            ..inputs()
-        };
-        started_with(tab_model, on_the_account_default)
+    let conversation_of = |inputs| {
+        assemble(&request(), inputs)
             .expect("a plan")
             .conversation
             .expect("a pair")
             .pair
             .model
     };
+    let on_the_account_default = |saved: Option<&str>| LaunchInputs {
+        conversation: Some(selection("claude-code", None, "anthropic").into()),
+        saved_model: saved.map(str::to_string),
+        ..inputs()
+    };
 
-    assert_eq!(conversation_of(None).as_deref(), Some("claude-sonnet-5"));
+    for (saved, runs) in [
+        (Some("claude-sonnet-5"), "claude-sonnet-5"),
+        (Some("fable"), "claude-fable-5-2"),
+        (None, "default"),
+    ] {
+        assert_eq!(
+            conversation_of(on_the_account_default(saved)).as_deref(),
+            Some(runs)
+        );
+    }
     assert_eq!(
-        conversation_of(Some("claude-opus-5[1m]")).as_deref(),
+        conversation_of(asking_for("claude-opus-5[1m]", inputs())).as_deref(),
         Some("claude-opus-5[1m]")
-    );
-    assert_eq!(conversation_of(Some("default")).as_deref(), Some("default"));
-    assert_eq!(
-        conversation_of(Some("fable")).as_deref(),
-        Some("claude-fable-5-2")
     );
 }
 
@@ -313,14 +310,16 @@ fn under_a_pin_of(model: &str) -> LaunchInputs {
     }
 }
 
-fn started_with(tab_model: Option<&str>, inputs: LaunchInputs) -> Result<Plan, String> {
-    let mut asking = request();
-    asking.model_override = tab_model.map(str::to_string);
-    assemble(&asking, inputs).map_err(|e| e.to_string())
+fn started_with(model: Option<&str>, inputs: LaunchInputs) -> Result<Plan, String> {
+    let inputs = match model {
+        Some(model) => asking_for(model, inputs),
+        None => inputs,
+    };
+    assemble(&request(), inputs).map_err(|e| e.to_string())
 }
 
 #[test]
-fn a_tab_model_off_the_organization_pin_of_the_model_is_refused_and_names_the_policy() {
+fn a_model_off_the_organization_pin_of_the_model_is_refused_and_names_the_policy() {
     let Err(error) = started_with(Some("claude-sonnet-5"), under_a_pin_of("claude-opus-5")) else {
         panic!("refused");
     };
@@ -334,7 +333,7 @@ fn a_tab_model_off_the_organization_pin_of_the_model_is_refused_and_names_the_po
 #[test]
 fn the_pinned_model_runs_whatever_the_project_saved_and_the_session_keeps_the_pin() {
     let mut saved_elsewhere = under_a_pin_of("claude-opus-5");
-    saved_elsewhere.model_pin = Some("claude-sonnet-5".to_string());
+    saved_elsewhere.saved_model = Some("claude-sonnet-5".to_string());
 
     let plan = started_with(None, saved_elsewhere).expect("a plan");
 
@@ -343,7 +342,7 @@ fn the_pinned_model_runs_whatever_the_project_saved_and_the_session_keeps_the_pi
 }
 
 #[test]
-fn a_tab_model_that_names_the_pinned_one_differently_starts_under_the_pin() {
+fn a_model_that_names_the_pinned_one_differently_starts_under_the_pin() {
     let launched = |model| {
         start_of(started_with(Some(model), under_a_pin_of("claude-opus-5")).expect("a plan"))
             ["model"]

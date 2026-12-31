@@ -135,14 +135,6 @@ impl AnthropicModelInfo {
     }
 }
 
-pub(crate) fn is_selectable_anthropic_model_id(id: &str) -> bool {
-    let base = id.strip_suffix(ONE_MILLION_SUFFIX);
-    ANTHROPIC_MODELS.iter().any(|m| match base {
-        Some(b) => m.id == b && m.one_million_context != OneMillionContext::Never,
-        None => m.id == id,
-    })
-}
-
 /// The id Speedwave pins and sends for a catalog model: `<id>[1m]` where the plan buys
 /// the 1M window, the bare id otherwise. A non-catalog id passes through.
 pub fn anthropic_wire_model_id(catalog_id: &str, plan: AnthropicPlan) -> String {
@@ -177,14 +169,6 @@ pub const CLAUDE_CODE_MODEL_ALIASES: &[&str] = &[
     "haiku",
     "opusplan",
 ];
-
-pub(crate) fn is_claude_code_model_setting(value: &str) -> bool {
-    let claude_id = value.strip_prefix("claude-").is_some_and(|rest| {
-        !rest.is_empty() && !rest.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
-    });
-    let alias = value.strip_suffix(ONE_MILLION_SUFFIX).unwrap_or(value);
-    claude_id || CLAUDE_CODE_MODEL_ALIASES.contains(&alias)
-}
 
 pub(crate) fn is_model_alias(value: &str) -> bool {
     let alias = value.strip_suffix(ONE_MILLION_SUFFIX).unwrap_or(value);
@@ -1030,7 +1014,7 @@ mod tests {
     }
 
     #[test]
-    fn every_wire_model_id_the_policy_produces_is_selectable() {
+    fn a_wire_model_id_names_the_1m_window_only_of_a_model_that_has_one() {
         for m in ANTHROPIC_MODELS {
             for plan in [
                 AnthropicPlan::Pro,
@@ -1041,7 +1025,12 @@ mod tests {
                 AnthropicPlan::Unknown,
             ] {
                 let wire = anthropic_wire_model_id(m.id, plan);
-                assert!(is_selectable_anthropic_model_id(&wire), "{wire} ({plan:?})");
+                let with_window = wire.strip_suffix(ONE_MILLION_SUFFIX);
+                assert_eq!(with_window.unwrap_or(&wire), m.id, "{plan:?}");
+                assert!(
+                    with_window.is_none() || m.one_million_context != OneMillionContext::Never,
+                    "{wire} ({plan:?})"
+                );
             }
         }
     }
@@ -1427,50 +1416,6 @@ mod tests {
     }
 
     #[test]
-    fn is_selectable_anthropic_model_id_accepts_every_selector_shape() {
-        for m in ANTHROPIC_MODELS {
-            assert!(is_selectable_anthropic_model_id(m.id), "{} must pass", m.id);
-            assert_eq!(
-                is_selectable_anthropic_model_id(&format!("{}[1m]", m.id)),
-                m.has_1m(),
-                "{}[1m] must pass exactly when has_1m()",
-                m.id
-            );
-        }
-    }
-
-    #[test]
-    fn is_selectable_anthropic_model_id_rejects_ids_outside_the_catalog() {
-        for foreign in [
-            "",
-            "gpt-4o-mini",
-            "unsloth/Qwen3.6-35B-A3B",
-            "claude-fable-5[2m]",
-            "[1m]",
-            "claude-opus-9",
-            "claude-opus-5[1m][1m]",
-            "claude-haiku-4-5-20251001",
-            "opus",
-            "default",
-        ] {
-            assert!(!is_selectable_anthropic_model_id(foreign), "{foreign:?}");
-        }
-    }
-
-    #[test]
-    fn is_selectable_anthropic_model_id_accepts_the_legacy_rows() {
-        for id in [
-            "claude-opus-4-8",
-            "claude-opus-4-7[1m]",
-            "claude-opus-4-6",
-            "claude-sonnet-4-6",
-            "claude-sonnet-4-6[1m]",
-        ] {
-            assert!(is_selectable_anthropic_model_id(id), "{id}");
-        }
-    }
-
-    #[test]
     fn resolve_model_alias_maps_each_documented_alias_to_its_latest_entry() {
         assert_eq!(resolve_model_alias("opus"), "claude-opus-5-5");
         assert_eq!(resolve_model_alias("sonnet"), "claude-sonnet-5-5");
@@ -1511,45 +1456,9 @@ mod tests {
     }
 
     #[test]
-    fn resolve_model_alias_haiku_1m_resolves_to_a_selectable_price() {
+    fn resolve_model_alias_keeps_the_1m_suffix_of_haiku() {
         let resolved = resolve_model_alias("haiku[1m]");
         assert_eq!(resolved, "claude-haiku-5-5[1m]");
-        assert!(is_selectable_anthropic_model_id(&resolved));
-    }
-
-    #[test]
-    fn resolve_model_alias_fable_1m_is_selectable_because_latest_fable_has_a_1m_price() {
-        let resolved = resolve_model_alias("fable[1m]");
-        assert!(is_selectable_anthropic_model_id(&resolved));
-    }
-
-    #[test]
-    fn claude_code_model_setting_keeps_what_the_entrypoint_guard_keeps() {
-        for alias in CLAUDE_CODE_MODEL_ALIASES {
-            assert!(is_claude_code_model_setting(alias), "{alias}");
-            assert!(
-                is_claude_code_model_setting(&format!("{alias}[1m]")),
-                "{alias}[1m]"
-            );
-        }
-        for kept in [
-            "claude-fable-5",
-            "claude-opus-4-8[1m]",
-            "claude-opus-4-1-20250805",
-        ] {
-            assert!(is_claude_code_model_setting(kept), "{kept}");
-        }
-        for foreign in [
-            "",
-            "claude-",
-            "claude-a\nb",
-            "Opus",
-            "opus[1m][1m]",
-            "gpt-5",
-            "llama3.3",
-        ] {
-            assert!(!is_claude_code_model_setting(foreign), "{foreign:?}");
-        }
     }
 
     #[test]

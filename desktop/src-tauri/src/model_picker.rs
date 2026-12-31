@@ -894,6 +894,14 @@ mod tests {
         }
     }
 
+    fn saved_pin(data_dir: &Path) -> Option<String> {
+        let settings = speedwave_runtime::api::claude_home::claude_config_dir(data_dir, "proj")
+            .join("settings.json");
+        let text = std::fs::read_to_string(settings).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value["model"].as_str().map(str::to_string)
+    }
+
     #[test]
     fn normalize_pin_for_session_rewrites_a_plan_dependent_pin_to_the_reported_variant() {
         let tmp = tempfile::tempdir().unwrap();
@@ -916,13 +924,13 @@ mod tests {
             Some(&info),
         );
         assert_eq!(
-            claude_settings::get_model_pin(tmp.path(), "proj").as_deref(),
+            saved_pin(tmp.path()).as_deref(),
             Some("claude-opus-4-6[1m]")
         );
 
         normalize_pin_for_session(tmp.path(), "proj", LlmProviderKind::AnthropicOauth, None);
         assert_eq!(
-            claude_settings::get_model_pin(tmp.path(), "proj").as_deref(),
+            saved_pin(tmp.path()).as_deref(),
             Some("claude-opus-4-6[1m]"),
             "an unknown plan must not downgrade a plan-dependent pin"
         );
@@ -944,7 +952,7 @@ mod tests {
             Some(&info),
         );
         assert_eq!(
-            claude_settings::get_model_pin(tmp.path(), "proj").as_deref(),
+            saved_pin(tmp.path()).as_deref(),
             Some("claude-opus-5-5"),
             "a native-1M model's pin must not be rewritten just because the live \
              session only lists its legacy [1m] alias"
@@ -974,7 +982,7 @@ mod tests {
             Some(&info),
         );
         assert_eq!(
-            claude_settings::get_model_pin(tmp.path(), "proj").as_deref(),
+            saved_pin(tmp.path()).as_deref(),
             Some("claude-sonnet-5[1m]"),
             "a legacy `[1m]` pin is the same native model as the bare id Claude Code \
              now reports and must not be migrated"

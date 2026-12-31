@@ -5,24 +5,20 @@ import { TauriService } from './tauri.service';
 import {
   applyChatEffort,
   cancelQueuedMessage,
-  clearModelPin,
   closeChatTab,
   getConversation,
   getConversationCost,
   getChatPair,
   getDefaultLlmPair,
   getEffortPin,
-  getModelPin,
   getUsageForResponse,
   listLlmConfigurations,
   listLlmPairs,
   queueMessage,
-  restoreModelPin,
   resumeConversation,
   retryLastTurn,
   sendMessage,
   setEffortPin,
-  setModelPin,
   startChat,
   stopChat,
   submitQuestionAnswer,
@@ -167,36 +163,25 @@ interface EffortPick extends ProjectPick {
 
 interface ModelPick extends ProjectPick {
   wireId: string;
-  pair: ChatSelection | null;
+  pair: ChatSelection;
   sel: ModelSelectionInput;
-  clearsPin: boolean;
 }
 
 interface TabChoice {
   pick: ChatSelection | null;
-  tabModel: string | null;
   conversationPair: ChatSelection | null;
-}
-
-interface SavedSelection {
-  pick: ChatSelection | null;
-  tabModel: string | null;
-  unrun: UnrunPair | null;
-  pin: string | null;
 }
 
 interface UnrunPair {
   earlier: TabChoice | null;
 }
 
-interface DroppedPickSave {
-  pick: ModelPick;
-  before: SavedSelection;
-  savesAfter: number;
+interface PairBeforePick {
+  pick: ChatSelection | null;
+  unrun: UnrunPair | null;
 }
 
 interface LaunchPair {
-  model: string | null;
   selection?: ChatSelection;
 }
 
@@ -389,10 +374,9 @@ export class ChatSessionStore {
   private _effortSave: Promise<void> = Promise.resolve();
   private _effortApply: Promise<void> = Promise.resolve();
   private _modelRequest = 0;
-  private _modelSaves = 0;
-  private _modelSave: Promise<void> = Promise.resolve();
   private _modelApply: Promise<void> = Promise.resolve();
   private readonly _modelWork = new Set<Promise<unknown>>();
+  private commandTurn: number | null = null;
   private _interruptedForRestart = false;
   private _confirmedModel: { catalogId: string; generation: number } | null = null;
   readonly pendingModelOverride: Signal<string | null> = computed(
@@ -420,68 +404,26 @@ export class ChatSessionStore {
   }
 
   private dropPendingPicks(): void {
-    const model = this._pendingModelPick();
+    this.takePendingPairWithoutSwitch();
     this.clearPendingPicks();
-    if (model) void this.persistModelPick(model);
   }
 
-  private detachPendingModelPick(): Promise<DroppedPickSave | null> {
-    const pick = this._pendingModelPick();
-    if (!pick) return Promise.resolve(null);
-    this._pendingModelPick.set(null);
-    let dropped: DroppedPickSave | null = null;
-    const saving = this.persistModelPick(pick, this._lastKnownSessionId, async () => {
-      const before = await this.readSavedSelection(pick);
-      dropped = { pick, before, savesAfter: this._modelSaves + 1 };
-    });
-    return saving.then((saved) => (saved ? dropped : null));
+  private takePendingPairWithoutSwitch(): PairBeforePick | null {
+    const pending = this._pendingModelPick();
+    const before = pending ? { pick: this._pick(), unrun: this.unrun } : null;
+    if (pending) {
+      this._pendingModelPick.set(null);
+      this.namePair(pending.pair, this._lastKnownSessionId);
+    }
+    return before;
   }
 
-  private returnToKeptSession(
-    view: ConversationView,
-    droppedPick: Promise<DroppedPickSave | null>
-  ): void {
-    void this.chainModelSave(async () => {
-      const dropped = await droppedPick;
-      if (!dropped || dropped.savesAfter !== this._modelSaves) return;
-      await this.writeSavedSelection(dropped.pick, dropped.before);
-    });
+  private returnToKeptSession(view: ConversationView, before: PairBeforePick | null): void {
+    if (before && this._pick() === view.pendingModelPick?.pair) {
+      this._pick.set(before.pick);
+      this.unrun = before.unrun;
+    }
     this.restoreConversationView(view);
-  }
-
-  private async readSavedSelection(pick: ModelPick): Promise<SavedSelection> {
-    let pin: string | null = null;
-    if (pick.pair === null) {
-      try {
-        pin =
-          (await getModelPin<string | null>(this.deps.tauri, { projectId: pick.project })) ?? null;
-      } catch (e: unknown) {
-        this.deps.log.warn(`[chat-state] reading the saved model pin failed: ${String(e)}`);
-      }
-    }
-    return { pick: this._pick(), tabModel: this._tabModel(), unrun: this.unrun, pin };
-  }
-
-  private async writeSavedSelection(pick: ModelPick, saved: SavedSelection): Promise<void> {
-    this._pick.set(saved.pick);
-    this._tabModel.set(saved.tabModel);
-    this.unrun = saved.unrun;
-    if (pick.pair === null) {
-      try {
-        await restoreModelPin(this.deps.tauri, { projectId: pick.project, model: saved.pin });
-      } catch (e: unknown) {
-        this.deps.log.warn(`[chat-state] restoring the saved model pin failed: ${String(e)}`);
-      }
-    }
-  }
-
-  private chainModelSave<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.trackModelWork(this._modelSave.then(work));
-    this._modelSave = run.then(
-      () => undefined,
-      () => undefined
-    );
-    return run;
   }
 
   private trackModelWork<T>(work: Promise<T>): Promise<T> {
@@ -632,9 +574,6 @@ export class ChatSessionStore {
   private readonly _modelSelectionError = signal('');
   readonly modelSelectionError: Signal<string> = this._modelSelectionError.asReadonly();
 
-  private readonly _tabModel = signal<string | null>(null);
-  readonly tabModel: Signal<string | null> = this._tabModel.asReadonly();
-
   private readonly _pickedModel = signal('');
   /** Catalog id of this tab's last composer pick (optimistic badge source). */
   readonly pickedModel: Signal<string> = this._pickedModel.asReadonly();
@@ -703,12 +642,10 @@ export class ChatSessionStore {
     this.unrun = {
       earlier: this.unrun?.earlier ?? {
         pick: this._pick(),
-        tabModel: this._tabModel(),
         conversationPair: this._conversationPair(),
       },
     };
     this._pick.set(pair);
-    this._tabModel.set(null);
     if (sessionId !== null && sessionId === this._lastKnownSessionId) {
       this._conversationPair.set(pair);
     }
@@ -752,57 +689,16 @@ export class ChatSessionStore {
   async applyModelSelection(sel: ModelSelectionInput): Promise<void> {
     this._modelSelectionError.set('');
     this._pairError.set('');
-    const isAnthropic = isAnthropicKind(sel.kind);
-    const clearsPin = isAnthropic && sel.isDefault;
+    const wireId = isAnthropicKind(sel.kind) && sel.isDefault ? DEFAULT_ALIAS : sel.wireId;
     const pick: ModelPick = {
-      wireId: clearsPin ? DEFAULT_ALIAS : sel.wireId,
-      pair: isAnthropic ? null : pairOf(sel),
+      wireId,
+      pair: pairOf(sel, wireId),
       project: this.project,
       request: ++this._modelRequest,
       sel,
-      clearsPin,
     };
     this._pickedModel.set(sel.catalogId);
     await this.takeModelPick(pick, false);
-  }
-
-  private async persistModelPick(
-    pick: ModelPick,
-    sessionId: string | null = this._lastKnownSessionId,
-    beforeSave?: () => Promise<void>
-  ): Promise<boolean> {
-    const outcome = await this.chainModelSave(async () => {
-      await beforeSave?.();
-      return this.saveModelPick(pick, sessionId);
-    });
-    if (!outcome.saved && this.isNewestModelPick(pick)) {
-      this.reportSelectionFailure('model selection persist', outcome.error);
-    }
-    return outcome.saved;
-  }
-
-  private async saveModelPick(pick: ModelPick, sessionId: string | null): Promise<PinSave> {
-    try {
-      if (pick.pair) {
-        this.namePair(pick.pair, sessionId);
-      } else {
-        this._tabModel.set(pick.wireId);
-        await this.persistProjectDefault(pick);
-      }
-      this._modelSaves += 1;
-      return { saved: true };
-    } catch (error: unknown) {
-      return { saved: false, error };
-    }
-  }
-
-  private async persistProjectDefault(pick: ModelPick): Promise<void> {
-    const projectId = pick.project;
-    if (pick.clearsPin) {
-      await clearModelPin(this.deps.tauri, { projectId });
-    } else {
-      await setModelPin(this.deps.tauri, { projectId, model: pick.wireId });
-    }
   }
 
   private async takeModelPick(pick: ModelPick, released: boolean): Promise<void> {
@@ -811,14 +707,13 @@ export class ChatSessionStore {
       return;
     }
     this._pendingModelPick.set(null);
-    const toRunningProcess = released && (pick.pair === null || this.hasConversation());
+    const toRunningProcess = released && (isAnthropicKind(pick.sel.kind) || this.hasConversation());
     if (this.hasLiveSession() || toRunningProcess) {
       await this.switchLiveModel(pick);
-      return;
+    } else {
+      this.namePair(pick.pair, null);
+      await this.respawnIdleSession();
     }
-    if (!(await this.persistModelPick(pick))) return;
-    if (this.chatBusy() || this.hasLiveSession()) return;
-    await this.respawnIdleSession();
   }
 
   private switchLiveModel(pick: ModelPick): Promise<void> {
@@ -841,14 +736,12 @@ export class ChatSessionStore {
         project: pick.project,
         tabId: this.tabId,
         model: pick.wireId,
-        ...(pick.pair ? { contextTokens: pick.sel.contextTokens } : {}),
+        contextTokens: pick.pair.context_tokens,
       });
     } catch (e: unknown) {
       if (!this.isNewestModelPick(pick)) return;
-      const saved = await this.persistModelPick(pick, conversation());
-      if (saved && sameConversation() && this.isNewestModelPick(pick)) {
-        this.reportSelectionFailure('model switch', e);
-      }
+      this.namePair(pick.pair, conversation());
+      if (sameConversation()) this.reportSelectionFailure('model switch', e);
       return;
     }
     if (answer.outcome === 'refused') {
@@ -856,15 +749,15 @@ export class ChatSessionStore {
       if (sameConversation()) this.takeBackRefusedPick(pick, answer.reason);
       return;
     }
-    const saved = await this.persistModelPick(pick, conversation());
-    if (pick.pair) this.unrun = null;
+    this.namePair(pick.pair, conversation());
+    this.unrun = null;
     if (!sameConversation()) return;
     void this.refreshChatPair();
     if (answer.outcome === 'confirmed') {
       this._confirmedModel = { catalogId: pick.sel.catalogId, generation };
       this.appendControlChip('model', pick.wireId);
       this.notifyChange();
-    } else if (saved && this.isNewestModelPick(pick)) {
+    } else if (this.isNewestModelPick(pick)) {
       this._modelSelectionError.set(MODEL_SWITCH_UNCONFIRMED);
     }
   }
@@ -1361,33 +1254,6 @@ export class ChatSessionStore {
     this.notifyChange();
   }
 
-  private recordTypedModelCommand(text: string): void {
-    const match = /^\/model\s+(\S+)$/.exec(text.trim());
-    if (!match) return;
-    void this.persistTypedModelDefault(match[1]);
-  }
-
-  private async persistTypedModelDefault(model: string): Promise<void> {
-    const projectId = this.project ?? '';
-    if (model === DEFAULT_ALIAS) {
-      this._tabModel.set(DEFAULT_ALIAS);
-      try {
-        await clearModelPin(this.deps.tauri, { projectId });
-      } catch (err: unknown) {
-        this.deps.log.warn(
-          `[chat-state] typed /model project default persist failed: ${String(err)}`
-        );
-      }
-      return;
-    }
-    try {
-      await restoreModelPin(this.deps.tauri, { projectId, model });
-      this._tabModel.set(model);
-    } catch (err: unknown) {
-      this.deps.log.warn(`[chat-state] typed /model rejected: ${String(err)}`);
-    }
-  }
-
   private notifyChange(): void {
     this.rebuildStateTree();
   }
@@ -1500,7 +1366,7 @@ export class ChatSessionStore {
     launch: (pair: LaunchPair) => Promise<unknown>
   ): Promise<void> {
     if (this.unrun) void this.refreshChatPair();
-    let next: LaunchPair | null = launchPairOf(pair(), this._tabModel());
+    let next: LaunchPair | null = launchPairOf(pair());
     while (next !== null) next = await this.tryLaunch(generation, pair, next, launch);
   }
 
@@ -1518,10 +1384,10 @@ export class ChatSessionStore {
     } catch (err) {
       const refusal = String(err);
       if (current() && !isNotAuthenticatedError(refusal)) {
-        const earlier = this.unrun?.earlier;
+        const earlier = pair() === this._pick() ? this.unrun?.earlier : null;
         if (earlier) {
           this.leaveRefusedPair(earlier, pairNotSwitched(withoutSessionKeptMarker(refusal)));
-          next = launchPairOf(pair(), this._tabModel());
+          next = launchPairOf(pair());
         } else {
           next = await this.defaultInsteadOf(launched, current);
         }
@@ -1545,10 +1411,10 @@ export class ChatSessionStore {
       const reason = byDefault && this.reasonToLeave(launched, byDefault, harnesses);
       if (reason && current()) {
         this.leaveRefusedPair(
-          { pick: null, tabModel: null, conversationPair: byDefault },
+          { pick: null, conversationPair: byDefault },
           backOnDefaultPair(reason)
         );
-        next = { model: null, selection: byDefault };
+        next = { selection: byDefault };
       }
     } catch (err) {
       this.deps.log.warn(
@@ -1564,23 +1430,18 @@ export class ChatSessionStore {
     harnesses: HarnessChoice[]
   ): string | null {
     const pair = launched.selection ?? byDefault;
-    const model = launched.model ?? pair.model ?? null;
     let reason: string | null = null;
-    if (!samePair({ ...pair, model }, byDefault)) {
+    if (!samePair(pair, byDefault)) {
       const models = harnesses.find((harness) => harness.slug === pair.harness)?.models ?? [];
       const own = models.filter((choice) => choice.configuration_id === pair.configuration_id);
       const named = own.filter((choice) => namesModel(choice, pair.model ?? null));
-      const refused = [...named, ...own.filter((choice) => namesModel(choice, model))].find(
-        (choice) => choice.unavailable
-      );
+      const refused = named.find((choice) => choice.unavailable);
       const ofAll = own.every((choice) => choice.unavailable)
         ? own[0]
         : models.find((choice) => choice.unavailable?.by_policy);
-      const unlisted = named.length === 0;
       if (refused) reason = refused.unavailable?.reason ?? null;
-      else if (own.length === 0 || (unlisted && this.usesAnthropic()))
-        reason = PAIR_NO_LONGER_AVAILABLE;
-      else if (unlisted) reason = ofAll?.unavailable?.reason ?? null;
+      else if (own.length === 0) reason = PAIR_NO_LONGER_AVAILABLE;
+      else if (named.length === 0) reason = ofAll?.unavailable?.reason ?? null;
     }
     return reason;
   }
@@ -1588,7 +1449,6 @@ export class ChatSessionStore {
   private leaveRefusedPair(to: TabChoice, reason: string): void {
     this.unrun = { earlier: null };
     this._pick.set(to.pick);
-    this._tabModel.set(to.tabModel);
     if (this.hasLiveSession()) this._conversationPair.set(to.conversationPair);
     this._pickedModel.set('');
     this._pairError.set(reason);
@@ -1609,7 +1469,6 @@ export class ChatSessionStore {
       : this.newConversationBlockedReason();
     if (blocked) throw new Error(blocked);
     const prior = this.captureConversationView();
-    void this.detachPendingModelPick();
     this.resetForNewConversation();
     this.initialized = true;
     this._sessionGeneration += 1;
@@ -1656,7 +1515,6 @@ export class ChatSessionStore {
       );
     }
     const isControlSend = chatInput.attachments.length === 0 && isControlShaped(chatInput.text);
-    if (isControlSend) this.recordTypedModelCommand(chatInput.text);
     this.openTurn(isControlSend ? null : displayBlocks);
     this.requestAutoScroll();
     this.notifyChange();
@@ -2111,6 +1969,7 @@ export class ChatSessionStore {
           void this.flushDeferredQueue(chunk.data.session_id);
         }
         this.releasePendingPicks();
+        if (this.commandTurn === this._turnId) void this.refreshChatPair();
         if (contextUsage) {
           this._lastContextTokens = contextTokensFrom(contextUsage);
         }
@@ -2258,6 +2117,7 @@ export class ChatSessionStore {
     }
     this.isStreaming = true;
     this._turnId += 1;
+    this.commandTurn = userBlocks === null ? this._turnId : null;
     this._currentBlocks = [];
   }
 
@@ -2503,7 +2363,6 @@ export class ChatSessionStore {
         sessionId,
         userUuid,
         tabId: this.tabId,
-        model: this._tabModel(),
       });
       void this.refreshChatPair();
     } catch (err) {
@@ -2605,7 +2464,7 @@ export class ChatSessionStore {
     }
     const prior = this.captureConversationView();
     const wasEnded = this._sessionEnded();
-    const droppedPick = this.detachPendingModelPick();
+    const beforePick = this.takePendingPairWithoutSwitch();
     this.resetForNewConversation();
     this.beginTranscriptLoad();
     const endStartingSession = this.beginStartingSession();
@@ -2670,7 +2529,7 @@ export class ChatSessionStore {
       this.deps.log.error(`[chat-state] resumeConversation failed: ${String(err)}`);
       const msg = String(err);
       sessionKept = msg.includes(SESSION_KEPT_MARKER);
-      if (sessionKept) this.returnToKeptSession(prior, droppedPick);
+      if (sessionKept) this.returnToKeptSession(prior, beforePick);
       if (isNotAuthenticatedError(msg)) {
         outcome = 'auth';
         await this.deps.projectState.retryAuth(this.project);
@@ -2694,7 +2553,8 @@ export class ChatSessionStore {
       this.releaseForReadySession();
       return true;
     }
-    if (!sessionKept) this.dropPendingPicks();
+    if (sessionKept) void this.refreshChatPair();
+    else this.dropPendingPicks();
     this.returnStartSlot();
     return false;
   }
@@ -3024,12 +2884,13 @@ function completeToolBlock(
   return updateToolBlock(blocks, data.tool_id, (t) => finishedTool(t, data.content, data.is_error));
 }
 
-function pairOf(sel: ModelSelectionInput): ChatSelection {
+function pairOf(sel: ModelSelectionInput, wireId: string): ChatSelection {
+  const anthropic = isAnthropicKind(sel.kind);
   return {
     harness: sel.harness,
-    model: sel.catalogId,
+    model: anthropic ? wireId : sel.catalogId,
     configuration_id: sel.providerId,
-    context_tokens: sel.contextTokens,
+    context_tokens: anthropic ? null : sel.contextTokens,
   };
 }
 
@@ -3042,9 +2903,8 @@ function selectionOf(pair: ChatPair): ChatSelection {
   };
 }
 
-function launchPairOf(selection: ChatSelection | null, tabModel: string | null): LaunchPair {
-  if (selection === null) return { model: tabModel };
-  return { model: tabModel ?? (selection.model ? null : DEFAULT_ALIAS), selection };
+function launchPairOf(selection: ChatSelection | null): LaunchPair {
+  return selection ? { selection } : {};
 }
 
 function samePair(a: DefaultPair, b: DefaultPair): boolean {

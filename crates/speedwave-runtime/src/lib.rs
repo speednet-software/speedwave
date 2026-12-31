@@ -134,10 +134,7 @@ pub mod api {
     }
     /// Items of `claude_settings` that other crates use.
     pub mod claude_settings {
-        pub use crate::claude_settings::{
-            clear_model_pin, get_model_picker, get_model_pin, normalize_model_pin,
-            restore_model_pin, set_model_pin, take_legacy_effort_pin,
-        };
+        pub use crate::claude_settings::{normalize_model_pin, take_legacy_effort_pin};
     }
     /// Items of `cloudstorage` that other crates use.
     pub mod cloudstorage {
@@ -299,10 +296,12 @@ pub mod api {
     pub mod llm_selection {
         pub use crate::llm_selection::{
             available_pairs, default_choice, default_pair, harness_choices, interactive_launch,
-            set_default_pair, set_default_selection, InteractiveLaunch, SelectionError,
+            saved_model, set_default_pair, set_default_selection, InteractiveLaunch,
+            SelectionError,
         };
         pub use speedwave_llm_config::{
-            ConversationPair, DefaultPair, HarnessChoice, Pair, PinDeparture, ResolveError,
+            is_valid_model, ConversationPair, DefaultPair, HarnessChoice, Pair, PinDeparture,
+            ResolveError,
         };
     }
     /// Items of `log_file` that other crates use.

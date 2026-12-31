@@ -21,7 +21,6 @@ const MSG_SESSION_KEPT: &str = "the running chat session was kept";
 pub(crate) async fn start_chat(
     project: String,
     tab_id: String,
-    model: Option<String>,
     selection: Option<ConversationPair>,
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, SharedChatSessions>,
@@ -36,7 +35,6 @@ pub(crate) async fn start_chat(
             &project,
             &tab_id,
             None,
-            model.as_deref(),
             selection.as_ref(),
             registry,
             app_handle,
@@ -50,7 +48,6 @@ pub(crate) async fn resume_conversation(
     project: String,
     session_id: String,
     tab_id: String,
-    model: Option<String>,
     selection: Option<ConversationPair>,
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, SharedChatSessions>,
@@ -66,7 +63,6 @@ pub(crate) async fn resume_conversation(
             &project,
             &tab_id,
             Some(&session_id),
-            model.as_deref(),
             selection.as_ref(),
             registry,
             app_handle,
@@ -79,7 +75,6 @@ fn start_session_inner(
     project: &str,
     tab_id: &str,
     resume_session_id: Option<&str>,
-    model_override: Option<&str>,
     selection: Option<&ConversationPair>,
     registry: SharedChatSessions,
     app_handle: tauri::AppHandle,
@@ -100,8 +95,8 @@ fn start_session_inner(
     let asked = selection
         .cloned()
         .or_else(|| entry.pair_of(resume_session_id?));
-    let checked = harness_session::check_start(project, asked.as_ref(), model_override)
-        .map_err(kept_session_error)?;
+    let checked =
+        harness_session::check_start(project, asked.as_ref()).map_err(kept_session_error)?;
 
     session_refresh::refresh_before_session(&app_handle, project);
     ide_bridges::ensure_ide_bridge_running(
@@ -155,7 +150,6 @@ fn start_session_inner(
                 app_handle,
                 resume_session_id,
                 allow_log_truncate,
-                model_override,
                 checked.conversation().cloned(),
             )
             .map_err(|e| e.to_string())
@@ -428,19 +422,17 @@ pub(crate) async fn switch_chat_model(
 }
 
 fn validate_model_pick(model: &str) -> Result<(), String> {
-    if model.is_empty() {
-        return Err("model must not be empty".to_string());
-    }
     if model.len() > harness_session::MAX_MODEL_LEN {
         return Err(format!(
             "model id is longer than {} bytes",
             harness_session::MAX_MODEL_LEN
         ));
     }
-    if model.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err("model id must not contain whitespace or control characters".to_string());
+    if speedwave_runtime::api::llm_selection::is_valid_model(model) {
+        Ok(())
+    } else {
+        Err("the model is not a model id".to_string())
     }
-    Ok(())
 }
 
 fn switch_model_inner(

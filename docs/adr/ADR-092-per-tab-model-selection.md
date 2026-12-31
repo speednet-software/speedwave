@@ -1,7 +1,7 @@
 # ADR-092: Per-tab model selection with a settings.json-backed project default
 
 Date: 2026-09-24
-Status: Accepted; decisions 1-3 revised 2026-10-11 (see the last amendment)
+Status: Accepted; decisions 1-3 revised 2026-10-11 (see the amendment of that date); superseded in part by [ADR-146](ADR-146-llm-configurations-and-the-default-pair.md): the saved model as the default of new tabs, the writes of a composer pick and a typed `/model` to it, and `resolveLaunchModel` with the tab model beside the pair (decisions 1-3); an explicit `--model` on every spawn holds
 Refs: SPEED-388
 
 ## Context

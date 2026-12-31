@@ -38,6 +38,8 @@ pub struct ModelChoice {
     pub configuration_id: String,
     /// The name the person sees.
     pub configuration_name: String,
+    /// The saved model an account default starts.
+    pub saved_model: Option<String>,
     /// Why a session cannot start on it now, none when it can.
     pub unavailable: Option<ModelUnavailable>,
 }
@@ -183,6 +185,7 @@ pub struct Pairs {
     harnesses: Vec<String>,
     pairs: Vec<Pair>,
     open_configurations: Vec<String>,
+    account_configurations: Vec<String>,
 }
 
 impl Pairs {
@@ -209,14 +212,18 @@ impl Pairs {
                 }));
             }
         }
+        let ids_of = |wanted: fn(Kind) -> bool| {
+            configurations
+                .iter()
+                .filter(|configuration| wanted(configuration.kind))
+                .map(|configuration| configuration.id.clone())
+                .collect()
+        };
         Self {
             harnesses: enabled.harnesses().iter().map(|h| h.slug.clone()).collect(),
             pairs,
-            open_configurations: configurations
-                .iter()
-                .filter(|configuration| configuration.kind.has_open_model_list())
-                .map(|configuration| configuration.id.clone())
-                .collect(),
+            open_configurations: ids_of(Kind::has_open_model_list),
+            account_configurations: ids_of(Kind::is_anthropic),
         }
     }
 
@@ -255,6 +262,7 @@ impl Pairs {
     pub fn choices(
         &self,
         enabled: &EnabledHarnesses<'_>,
+        saved: Option<&str>,
         unavailable: impl Fn(&Pair) -> Option<ModelUnavailable>,
     ) -> Vec<HarnessChoice> {
         enabled
@@ -262,14 +270,19 @@ impl Pairs {
             .iter()
             .map(|harness| {
                 let models: Vec<ModelChoice> = self
-                    .pairs
-                    .iter()
-                    .filter(|pair| pair.harness == harness.slug)
+                    .offered_by(&harness.slug)
+                    .into_iter()
                     .map(|pair| ModelChoice {
-                        model: pair.model.clone(),
-                        configuration_id: pair.configuration_id.clone(),
-                        configuration_name: pair.configuration_name.clone(),
-                        unavailable: unavailable(pair),
+                        unavailable: unavailable(&pair),
+                        saved_model: saved
+                            .filter(|_| pair.model.is_none())
+                            .filter(|_| {
+                                self.account_configurations.contains(&pair.configuration_id)
+                            })
+                            .map(str::to_string),
+                        model: pair.model,
+                        configuration_id: pair.configuration_id,
+                        configuration_name: pair.configuration_name,
                     })
                     .collect();
                 let unavailable = models.is_empty().then(|| harness_unavailable(harness));
@@ -282,6 +295,24 @@ impl Pairs {
                 }
             })
             .collect()
+    }
+
+    fn offered_by(&self, harness: &str) -> Vec<Pair> {
+        let mut offered: Vec<Pair> = Vec::new();
+        for pair in self.pairs.iter().filter(|pair| pair.harness == harness) {
+            let first_of_account = self.account_configurations.contains(&pair.configuration_id)
+                && offered
+                    .iter()
+                    .all(|earlier| earlier.configuration_id != pair.configuration_id);
+            if first_of_account && pair.model.is_some() {
+                offered.push(Pair {
+                    model: None,
+                    ..pair.clone()
+                });
+            }
+            offered.push(pair.clone());
+        }
+        offered
     }
 
     /// The one pair a request names.
@@ -868,7 +899,7 @@ mod tests {
     fn choices(experimental: bool, configurations: &[Configuration]) -> Vec<HarnessChoice> {
         let all = harnesses();
         let enabled = EnabledHarnesses::of(&all, experimental);
-        Pairs::of(&enabled, configurations, offered).choices(&enabled, |_| None)
+        Pairs::of(&enabled, configurations, offered).choices(&enabled, Some("saved"), |_| None)
     }
 
     fn choice<'a>(choices: &'a [HarnessChoice], slug: &str) -> &'a HarnessChoice {
@@ -895,9 +926,16 @@ mod tests {
             .collect();
         assert_eq!(claude_code.name, "Claude Code");
         assert!(claude_code.unavailable.is_none());
+        let saved: Vec<Option<&str>> = claude_code
+            .models
+            .iter()
+            .map(|m| m.saved_model.as_deref())
+            .collect();
+        assert_eq!(saved, [Some("saved"), None, None, None, None]);
         assert_eq!(
             models,
             [
+                (String::new(), "Anthropic subscription"),
                 ("opus".to_string(), "Anthropic subscription"),
                 ("sonnet".to_string(), "Anthropic subscription"),
                 ("shared-model".to_string(), "OpenRouter"),
@@ -917,7 +955,8 @@ mod tests {
             })
         };
 
-        let listed = Pairs::of(&enabled, &configurations(), offered).choices(&enabled, refused);
+        let listed =
+            Pairs::of(&enabled, &configurations(), offered).choices(&enabled, None, refused);
 
         let reasons: Vec<(&str, Option<&str>)> = choice(&listed, "claude-code")
             .models
@@ -932,6 +971,7 @@ mod tests {
         assert_eq!(
             reasons,
             [
+                ("anthropic", None),
                 ("anthropic", None),
                 ("anthropic", None),
                 ("openrouter", None),

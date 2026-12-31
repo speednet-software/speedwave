@@ -60,6 +60,10 @@ import { SETTLED_PENDING_CHANGES } from '../testing/pending-changes';
 
 const APPLIED = { status: 'applied', applied: ['claude'], note: null };
 
+function pairModel(store: ChatSessionStore): string | null {
+  return store.card().pair?.model ?? null;
+}
+
 describe('ChatSessionStore', () => {
   let store: ChatSessionStore;
   let mockTauri: MockTauriService;
@@ -613,9 +617,7 @@ describe('ChatSessionStore', () => {
       contextTokens: 32_768,
     };
     const PROJECT_WRITES = [
-      'set_provider_model',
       'set_default_llm_pair',
-      'set_model_pin',
       'update_llm_configuration',
       'apply_pending_changes',
     ];
@@ -624,7 +626,7 @@ describe('ChatSessionStore', () => {
 
     let byDefault: ChatSelection;
     let ran: (ChatSelection & { session: string | null }) | null;
-    let refuse: (pair: ChatSelection, model: string | null) => string | null;
+    let refuse: (pair: ChatSelection) => string | null;
     let listed: ModelChoice[];
     let calls: [string, Args][];
 
@@ -661,7 +663,7 @@ describe('ChatSessionStore', () => {
 
     function launch(args: Args, remembered: ChatSelection | null, session: string | null): void {
       const pair = (args?.['selection'] as ChatSelection | undefined) ?? remembered ?? byDefault;
-      const refusal = refuse(pair, (args?.['model'] as string | null) ?? null);
+      const refusal = refuse(pair);
       if (refusal !== null) throw refusal;
       ran = { ...pair, session };
     }
@@ -762,14 +764,12 @@ describe('ChatSessionStore', () => {
         await store.init();
         await settle();
         byDefault = OAUTH;
-        refuse = (pair, model) =>
-          model !== null && pair === OAUTH && !model.startsWith('claude-') ? 'unknown model' : null;
 
         await startNewChat();
 
         expect(argsOf('start_chat')).toEqual([
-          { project: 'test', tabId: 'test-tab-id', model: null },
-          { project: 'test', tabId: 'test-tab-id', model: null },
+          { project: 'test', tabId: 'test-tab-id' },
+          { project: 'test', tabId: 'test-tab-id' },
         ]);
         expect(store.chatPair()?.configuration_id).toBe('subscription');
         expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
@@ -788,7 +788,7 @@ describe('ChatSessionStore', () => {
         await settle();
 
         expect(argsOf('start_chat')).toEqual([
-          { project: 'test', tabId: 'test-tab-id', model: null, selection: OAUTH },
+          { project: 'test', tabId: 'test-tab-id', selection: OAUTH },
         ]);
         expect(store.card().pair).toEqual(OAUTH);
 
@@ -796,7 +796,7 @@ describe('ChatSessionStore', () => {
         expect(argsOf('start_chat').at(-1)).toMatchObject({ selection: OAUTH });
       });
 
-      it('starts on the account default when the picked pair names no model', async () => {
+      it('passes a picked pair without a model as it is', async () => {
         const accountDefault = { ...OAUTH, model: null };
         store.chooseSelection(accountDefault);
         await store.init();
@@ -806,7 +806,6 @@ describe('ChatSessionStore', () => {
           {
             project: 'test',
             tabId: 'test-tab-id',
-            model: DEFAULT_ALIAS,
             selection: accountDefault,
           },
         ]);
@@ -856,7 +855,6 @@ describe('ChatSessionStore', () => {
             project: 'test',
             sessionId: 'session-1',
             tabId: 'test-tab-id',
-            model: null,
             selection: { ...OPEN_ROUTER, context_tokens: null },
           },
         ]);
@@ -878,8 +876,24 @@ describe('ChatSessionStore', () => {
         await settle();
 
         expect(argsOf('resume_conversation')).toEqual([
-          { project: 'test', sessionId: 'session-2', tabId: 'test-tab-id', model: null },
+          { project: 'test', sessionId: 'session-2', tabId: 'test-tab-id' },
         ]);
+      });
+
+      it('leaves a pick for the next chat alone when the resume of a conversation fails', async () => {
+        store.chooseSelection(QWEN);
+        refuse = () => 'container is not running';
+
+        const resumed = await store.resumeConversation('session-1');
+        await settle();
+
+        expect(resumed).toBe(false);
+        expect(argsOf('resume_conversation')).toHaveLength(1);
+        expect(store.pairError()).toBe('');
+        refuse = () => null;
+        TestBed.inject(ProjectStateService).setStatus('test', 'ready');
+        await startNewChat();
+        expect(argsOf('start_chat').at(-1)).toMatchObject({ selection: QWEN });
       });
 
       it('gives way to the default pair in the next empty chat of the tab', async () => {
@@ -887,9 +901,7 @@ describe('ChatSessionStore', () => {
 
         await startNewChat();
 
-        expect(argsOf('start_chat')).toEqual([
-          { project: 'test', tabId: 'test-tab-id', model: null },
-        ]);
+        expect(argsOf('start_chat')).toEqual([{ project: 'test', tabId: 'test-tab-id' }]);
       });
 
       it('takes a routed model live, for this tab only', async () => {
@@ -919,7 +931,6 @@ describe('ChatSessionStore', () => {
           {
             project: 'test',
             tabId: 'test-tab-id',
-            model: null,
             selection: { ...OPEN_ROUTER, model: 'vendor/model-b', context_tokens: 32_768 },
           },
         ]);
@@ -982,7 +993,6 @@ describe('ChatSessionStore', () => {
           project: 'test',
           sessionId: 'session-1',
           tabId: 'test-tab-id',
-          model: null,
           selection: OAUTH,
         });
         expect(store.pairError()).toBe(
@@ -1008,7 +1018,9 @@ describe('ChatSessionStore', () => {
 
         await store.retryLastAssistant();
 
-        expect(argsOf('retry_last_turn')).toMatchObject([{ model: null }]);
+        expect(argsOf('retry_last_turn')).toEqual([
+          { sessionId: expect.any(String), userUuid: expect.any(String), tabId: 'test-tab-id' },
+        ]);
       });
     });
 
@@ -1025,7 +1037,6 @@ describe('ChatSessionStore', () => {
             project: 'test',
             sessionId: 'session-1',
             tabId: 'test-tab-id',
-            model: null,
             selection: QWEN,
           },
         ]);
@@ -1048,7 +1059,7 @@ describe('ChatSessionStore', () => {
         await store.resumeConversation('session-1');
 
         expect(argsOf('resume_conversation')).toEqual([
-          { project: 'test', sessionId: 'session-1', tabId: 'test-tab-id', model: null },
+          { project: 'test', sessionId: 'session-1', tabId: 'test-tab-id' },
         ]);
       });
 
@@ -1098,7 +1109,7 @@ describe('ChatSessionStore', () => {
         await settle();
 
         expect(argsOf('start_chat')).toEqual([
-          { project: 'test', tabId: 'test-tab-id', model: null, selection: QWEN },
+          { project: 'test', tabId: 'test-tab-id', selection: QWEN },
         ]);
         expect(argsOf('switch_chat_model')).toEqual([]);
         expect(projectWrites()).toEqual([]);
@@ -1116,7 +1127,6 @@ describe('ChatSessionStore', () => {
         expect(argsOf('start_chat')[1]).toEqual({
           project: 'test',
           tabId: 'test-tab-id',
-          model: null,
         });
         expect(store.pairError()).toBe(
           'The chat was not switched and keeps its earlier model: unknown model'
@@ -1151,7 +1161,7 @@ describe('ChatSessionStore', () => {
         expect(projectWrites()).toEqual([]);
       });
 
-      it('shows the model of the pair and not an earlier pick once the default moved', async () => {
+      it('stays the pair of the next new chat of the tab once the default moved', async () => {
         byDefault = OAUTH;
         await startNewChat();
         await store.applyModelSelection({
@@ -1167,7 +1177,7 @@ describe('ChatSessionStore', () => {
         await startNewChat();
 
         expect(store.pickedModel()).toBe('');
-        expect(store.chatPair()).toMatchObject(OPEN_ROUTER);
+        expect(store.chatPair()).toMatchObject({ ...OAUTH, model: 'claude-haiku-4-5' });
       });
     });
 
@@ -1209,7 +1219,9 @@ describe('ChatSessionStore', () => {
           kind: 'anthropic_oauth',
         });
         await settle();
-        expect(argsOf('start_chat').at(-1)).toMatchObject({ model: 'claude-haiku-4-5' });
+        expect(argsOf('start_chat').at(-1)).toMatchObject({
+          selection: { ...OAUTH, model: 'claude-haiku-4-5' },
+        });
 
         store.chooseSelection(QWEN);
         await startNewChat();
@@ -1217,7 +1229,6 @@ describe('ChatSessionStore', () => {
         expect(argsOf('start_chat').at(-1)).toEqual({
           project: 'test',
           tabId: 'test-tab-id',
-          model: null,
           selection: QWEN,
         });
       });
@@ -1296,11 +1307,11 @@ describe('ChatSessionStore', () => {
       });
       await settle();
       listed = [choice(OAUTH), choice(haiku, reason)];
-      refuse = (_, model) => (model === 'claude-haiku-4-5' ? reason : null);
+      refuse = (pair) => (pair.model === 'claude-haiku-4-5' ? reason : null);
 
       await startNewChat();
 
-      expect(argsOf('start_chat').at(-1)).toMatchObject({ model: null, selection: OAUTH });
+      expect(argsOf('start_chat').at(-1)).toMatchObject({ selection: OAUTH });
       expect(store.pairError()).toContain(reason);
       expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('ready');
     });
@@ -1604,10 +1615,13 @@ describe('ChatSessionStore', () => {
       expect(store.messages[0].blocks[0]).toEqual({ type: 'text', content: 'Retry me' });
     });
 
-    it('restarts a dead session for the send retry on the tab model', async () => {
-      (store as unknown as { _tabModel: { set(model: string | null): void } })._tabModel.set(
-        'claude-haiku-4-5'
-      );
+    it('restarts a dead session for the send retry on the pair of the tab', async () => {
+      const picked: ChatSelection = {
+        harness: 'claude-code',
+        model: 'claude-haiku-4-5',
+        configuration_id: 'anthropic',
+      };
+      store.chooseSelection(picked);
       let sendAttempt = 0;
       const starts: unknown[] = [];
       mockTauri.invokeHandler = async (cmd: string, args?: unknown) => {
@@ -1625,7 +1639,7 @@ describe('ChatSessionStore', () => {
 
       await store.sendMessage('Retry me');
 
-      expect(starts).toEqual([{ project: 'test', tabId: store.tabId, model: 'claude-haiku-4-5' }]);
+      expect(starts).toEqual([{ project: 'test', tabId: store.tabId, selection: picked }]);
     });
 
     it('sends nothing while a resume runs, from its wait for a container restart to its end', async () => {
@@ -2447,51 +2461,44 @@ describe('ChatSessionStore', () => {
   });
 
   describe('a typed /model command', () => {
-    it('sets the tab model and persists the project default via restore_model_pin', async () => {
-      mockTauri.invokeHandler = async () => undefined;
-      const spy = vi.spyOn(mockTauri, 'invoke');
-
-      await store.sendMessage({ text: '/model opus', attachments: [] });
-
-      expect(store.tabModel()).toBe('opus');
-      expect(spy).toHaveBeenCalledWith('restore_model_pin', {
-        projectId: 'test',
-        model: 'opus',
+    function turnEnds(): void {
+      store.handleStreamChunk({
+        chunk_type: 'Result',
+        data: { session_id: 'session-1', total_cost: 0 },
       });
-    });
+    }
 
-    it('typing /model default sets the tab model to the alias and clears the project pin', async () => {
+    async function pairReadsAfter(open: () => Promise<void> | void): Promise<number> {
       mockTauri.invokeHandler = async () => undefined;
+      await runOn(makeChatPair('anthropic_oauth'));
       const spy = vi.spyOn(mockTauri, 'invoke');
+      await open();
+      const reads = (): number => spy.mock.calls.filter(([cmd]) => cmd === 'get_chat_pair').length;
+      const before = reads();
+      turnEnds();
+      return reads() - before;
+    }
 
-      await store.sendMessage({ text: '/model default', attachments: [] });
-
-      expect(store.tabModel()).toBe(DEFAULT_ALIAS);
-      expect(spy).toHaveBeenCalledWith('clear_model_pin', { projectId: 'test' });
+    it('reads the pair of the session once its turn ends, sent or drained from the queue', async () => {
+      expect(
+        await pairReadsAfter(() => store.sendMessage({ text: '/model opus', attachments: [] }))
+      ).toBe(1);
+      expect(
+        await pairReadsAfter(() =>
+          store.handleStreamChunk({
+            chunk_type: 'QueueDrained',
+            data: { session_id: 'session-1', text: '/model opus' },
+          })
+        )
+      ).toBe(1);
     });
 
-    it('a typed /model the backend rejects leaves the tab model unchanged', async () => {
-      mockTauri.invokeHandler = async (cmd: string) =>
-        cmd === 'restore_model_pin'
-          ? Promise.reject(new Error('settings.json is locked'))
-          : undefined;
-
-      await store.sendMessage({ text: '/model foo', attachments: [] });
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(store.tabModel()).toBeNull();
-      expect(mockLogger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('typed /model rejected')
+    it('is the only kind of turn that does', async () => {
+      const read = await pairReadsAfter(() =>
+        store.sendMessage({ text: 'hello', attachments: [] })
       );
-    });
 
-    it('a typed /model the backend accepts sets the tab model', async () => {
-      mockTauri.invokeHandler = async () => undefined;
-
-      await store.sendMessage({ text: '/model opus', attachments: [] });
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(store.tabModel()).toBe('opus');
+      expect(read).toBe(0);
     });
   });
 
@@ -3870,15 +3877,11 @@ describe('ChatSessionStore', () => {
       await new Promise((r) => setTimeout(r, 0));
 
       expect(store.pendingModelOverride()).toBeNull();
-      expect(invokeSpy).toHaveBeenCalledWith('set_model_pin', {
-        projectId: 'test',
-        model: 'claude-haiku-4-5',
-      });
       const startCall = invokeSpy.mock.calls.find(([cmd]) => cmd === 'start_chat');
-      expect(startCall?.[1]).toEqual({
+      expect(startCall?.[1]).toMatchObject({
         project: 'test',
         tabId: store.tabId,
-        model: 'claude-haiku-4-5',
+        selection: { model: 'claude-haiku-4-5', configuration_id: 'anthropic' },
       });
     });
 
@@ -4250,7 +4253,6 @@ describe('ChatSessionStore', () => {
           project: 'test',
           sessionId: LIVE,
           tabId: store.tabId,
-          model: null,
         });
         expect(store.deferredEffort()).toBeNull();
         expect(store.lastKnownSessionId).toBe(LIVE);
@@ -4779,18 +4781,9 @@ describe('ChatSessionStore', () => {
           .map(([, args]) => (args as { model: string }).model);
       }
 
-      function pinStore(initial: string | null): () => string | null {
-        (store as unknown as { _tabModel: { set(model: string | null): void } })._tabModel.set(
-          initial
-        );
-        return () => store.tabModel();
-      }
-
-      const touchesProjectPin = (cmd: string) => cmd.endsWith('_model_pin');
-
       function launchModelOf(calls: unknown[][], command: string): unknown {
         const call = calls.find(([cmd]) => cmd === command);
-        return (call?.[1] as { model?: unknown } | undefined)?.model;
+        return (call?.[1] as { selection?: ChatSelection } | undefined)?.selection?.model;
       }
 
       it('a pick queued while a turn streamed survives a resume the backend kept and reaches that session at its next turn end', async () => {
@@ -4849,25 +4842,11 @@ describe('ChatSessionStore', () => {
         expect(switchedModels(invokeSpy.mock.calls)).toEqual(['claude-sonnet-5']);
       });
 
-      it('a resume the backend carried out drops the picks queued while a turn streamed: the resumed process launches with their pins', async () => {
+      it('a pick queued in one conversation starts the next new chat and not another conversation the tab resumes', async () => {
         liveConversation();
         await Promise.resolve();
-        const pin = pinStore('claude-fable-5');
         await queueWhileStreaming();
         const { resumed, resuming, invokeSpy } = resumeStarting();
-        await vi.waitFor(() => {
-          expect(
-            indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'resume_conversation')
-          ).toBeGreaterThan(-1);
-        });
-        const calls = invokeSpy.mock.calls;
-        expect(launchModelOf(calls, 'resume_conversation')).toBe('claude-haiku-4-5');
-        expect(invokeSpy).toHaveBeenCalledWith('get_model_pin', { projectId: 'test' });
-        expect(invokeSpy).toHaveBeenCalledWith('set_model_pin', {
-          projectId: 'test',
-          model: 'claude-haiku-4-5',
-        });
-
         resumed.resolve();
         await resuming;
 
@@ -4879,23 +4858,25 @@ describe('ChatSessionStore', () => {
           data: { session_id: 'sess-older' },
         } as never);
         await new Promise((r) => setTimeout(r, 0));
+        const calls = invokeSpy.mock.calls;
+        expect(launchModelOf(calls, 'resume_conversation')).toBeUndefined();
         expect(indexOfCall(calls, switchedModel)).toBe(-1);
         expect(indexOfCall(calls, (cmd) => cmd === 'apply_chat_effort')).toBe(-1);
-        expect(calls.filter(([cmd]: unknown[]) => cmd === 'restore_model_pin')).toHaveLength(0);
-        expect(pin()).toBe('claude-haiku-4-5');
+
+        store.resetForNewConversation();
+        await store.init();
+        await vi.waitFor(() => expect(launchModelOf(calls, 'start_chat')).toBe('claude-haiku-4-5'));
       });
 
       const sonnetPick = { ...haikuPick, catalogId: 'claude-sonnet-5', wireId: 'claude-sonnet-5' };
 
       async function keptResumeOfAQueuedHaikuPick(): Promise<{
-        pin: () => string | null;
         invokeSpy: ReturnType<typeof vi.spyOn>;
       }> {
         liveConversation();
         await Promise.resolve();
-        const pin = pinStore(null);
         await store.applyModelSelection(sonnetPick);
-        expect(pin()).toBe('claude-sonnet-5');
+        expect(pairModel(store)).toBe('claude-sonnet-5');
         await queueWhileStreaming();
         const { resumed, resuming, invokeSpy } = resumeStarting();
         await vi.waitFor(() => {
@@ -4903,12 +4884,11 @@ describe('ChatSessionStore', () => {
             indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'resume_conversation')
           ).toBeGreaterThan(-1);
         });
-        expect(pin()).toBe('claude-haiku-4-5');
         resumed.reject(new Error(`${SESSION_KEPT_MARKER}: container images are still building`));
         await resuming;
-        await vi.waitFor(() => expect(pin()).toBe('claude-sonnet-5'));
+        expect(pairModel(store)).toBe('claude-sonnet-5');
         expect(store.pendingModelOverride()).toBe('claude-haiku-4-5');
-        return { pin, invokeSpy };
+        return { invokeSpy };
       }
 
       function turnEnds(): void {
@@ -4916,8 +4896,8 @@ describe('ChatSessionStore', () => {
         store.handleStreamChunk({ chunk_type: 'Result', data: { session_id: LIVE } } as never);
       }
 
-      it('a restored pick Claude Code refuses after a kept resume leaves the pin and the badge on the model the session runs', async () => {
-        const { pin, invokeSpy } = await keptResumeOfAQueuedHaikuPick();
+      it('a restored pick Claude Code refuses after a kept resume leaves the pair and the badge on the model the session runs', async () => {
+        const { invokeSpy } = await keptResumeOfAQueuedHaikuPick();
         overrideInvoke('switch_chat_model', async () => ({
           outcome: 'refused',
           reason: 'model not available',
@@ -4931,26 +4911,25 @@ describe('ChatSessionStore', () => {
         await vi.waitFor(() => {
           expect(indexOfCall(invokeSpy.mock.calls, appliedEffort('max'))).toBeGreaterThan(-1);
         });
-        expect(pin()).toBe('claude-sonnet-5');
+        expect(pairModel(store)).toBe('claude-sonnet-5');
         expect(store.modelSelectionError()).toBe(
           modelSwitchRefused(TestBed.inject(HarnessService).name(), 'model not available')
         );
       });
 
-      it('a restored pick Claude Code confirms after a kept resume saves its pin again', async () => {
-        const { pin, invokeSpy } = await keptResumeOfAQueuedHaikuPick();
+      it('a restored pick Claude Code confirms after a kept resume becomes the model of the conversation', async () => {
+        const { invokeSpy } = await keptResumeOfAQueuedHaikuPick();
 
         turnEnds();
 
-        await vi.waitFor(() => expect(pin()).toBe('claude-haiku-4-5'));
+        await vi.waitFor(() => expect(pairModel(store)).toBe('claude-haiku-4-5'));
         expect(switchedModels(invokeSpy.mock.calls)).toEqual(['claude-haiku-4-5']);
         expect(store.pickedModel()).toBe('claude-haiku-4-5');
       });
 
-      it('the write-back after a kept resume never undoes a switch the session confirmed after the resume began', async () => {
+      it('a kept resume shows the switch the session confirmed after the resume began', async () => {
         liveConversation();
         await Promise.resolve();
-        const pin = pinStore(null);
         const sonnetAnswer = createDeferred<ModelSwitchOutcome>();
         let asked = false;
         overrideInvoke('switch_chat_model', () => {
@@ -4960,25 +4939,18 @@ describe('ChatSessionStore', () => {
         const switching = store.applyModelSelection(sonnetPick);
         await vi.waitFor(() => expect(asked).toBe(true));
         await queueWhileStreaming();
-        const { resumed, resuming, invokeSpy } = resumeStarting();
-        await vi.waitFor(() => expect(pin()).toBe('claude-haiku-4-5'));
+        const { resumed, resuming } = resumeStarting();
+        await Promise.resolve();
 
         sonnetAnswer.resolve({ outcome: 'confirmed' });
         await switching;
-        await vi.waitFor(() => {
-          expect(
-            indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'resume_conversation')
-          ).toBeGreaterThan(-1);
-        });
-        expect(pin()).toBe('claude-sonnet-5');
+        overrideInvoke('get_chat_pair', async () =>
+          makeChatPair('anthropic_oauth', { model: 'claude-sonnet-5', of_session: true })
+        );
         resumed.reject(new Error(`${SESSION_KEPT_MARKER}: container images are still building`));
         await resuming;
-        await new Promise((r) => setTimeout(r, 0));
 
-        expect(
-          invokeSpy.mock.calls.filter(([cmd]: unknown[]) => cmd === 'restore_model_pin')
-        ).toHaveLength(0);
-        expect(pin()).toBe('claude-sonnet-5');
+        await vi.waitFor(() => expect(pairModel(store)).toBe('claude-sonnet-5'));
       });
 
       it('a routed pick refused after a kept resume leaves the tab on the model the session runs', async () => {
@@ -5221,35 +5193,6 @@ describe('ChatSessionStore', () => {
         }
       });
 
-      it("an older model pick's failed switch is not reported, the newer pick's failed save is", async () => {
-        liveConversation();
-        await Promise.resolve();
-        const olderSwitch = createDeferred<ModelSwitchOutcome>();
-        let switches = 0;
-        overrideInvoke('switch_chat_model', () =>
-          ++switches === 1 ? olderSwitch.promise : Promise.resolve({ outcome: 'confirmed' })
-        );
-        overrideInvoke('set_model_pin', rejected('settings.json is locked'));
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-        const older = store.applyModelSelection(haikuPick);
-        await vi.waitFor(() => expect(switches).toBe(1));
-        const newer = store.applyModelSelection({
-          ...haikuPick,
-          catalogId: 'claude-sonnet-5',
-          wireId: 'claude-sonnet-5',
-        });
-        olderSwitch.reject(new Error('chat session is busy'));
-        await older;
-        await newer;
-
-        const saved = invokeSpy.mock.calls
-          .filter(([cmd]) => cmd === 'set_model_pin')
-          .map(([, args]) => (args as { model: string }).model);
-        expect(saved).toEqual(['claude-sonnet-5']);
-        expect(store.modelSelectionError()).toContain('settings.json is locked');
-      });
-
       it("an older model pick's failed switch shows no error once a newer pick waits behind it", async () => {
         liveConversation();
         await Promise.resolve();
@@ -5317,8 +5260,7 @@ describe('ChatSessionStore', () => {
             .filter(([cmd]) => cmd === command)
             .map(([, args]) => (args as { model: string }).model);
         expect(models('switch_chat_model')).toEqual(['claude-sonnet-5']);
-        expect(store.tabModel()).toBe('claude-sonnet-5');
-        expect(models('set_model_pin')).toEqual(['claude-sonnet-5']);
+        expect(pairModel(store)).toBe('claude-sonnet-5');
         expect(store.modelSelectionError()).toBe('');
       });
 
@@ -5402,12 +5344,6 @@ describe('ChatSessionStore', () => {
           wireId: 'claude-sonnet-5',
         };
         const answered = (outcome: ModelSwitchOutcome) => async () => outcome;
-        let tabModelWrites: () => (string | null)[] = () => [];
-        beforeEach(() => {
-          const internals = store as unknown as { _tabModel: { set(model: string | null): void } };
-          const set = vi.spyOn(internals._tabModel, 'set');
-          tabModelWrites = () => set.mock.calls.map(([model]) => model);
-        });
 
         it('a refused pick is not saved, shows the reason and gives the badge back to the launch model', async () => {
           liveConversation();
@@ -5416,13 +5352,11 @@ describe('ChatSessionStore', () => {
             'switch_chat_model',
             answered({ outcome: 'refused', reason: 'API Error: 429 Usage credits are required' })
           );
-          const invokeSpy = vi.spyOn(mockTauri, 'invoke');
           const messagesBefore = store.messagesFromState().length;
 
           await store.applyModelSelection(haikuPick);
 
-          expect(tabModelWrites()).toEqual([]);
-          expect(indexOfCall(invokeSpy.mock.calls, touchesProjectPin)).toBe(-1);
+          expect(pairModel(store)).toBeNull();
           expect(store.modelSelectionError()).toBe(
             modelSwitchRefused(
               TestBed.inject(HarnessService).name(),
@@ -5450,7 +5384,7 @@ describe('ChatSessionStore', () => {
           await newer;
 
           expect(store.pickedModel()).toBe('claude-sonnet-5');
-          expect(store.tabModel()).toBe('claude-sonnet-5');
+          expect(pairModel(store)).toBe('claude-sonnet-5');
         });
 
         it('a refused pick gives the badge back to the pick the session confirmed last', async () => {
@@ -5505,10 +5439,10 @@ describe('ChatSessionStore', () => {
 
           expect(store.modelSelectionError()).toBe('');
           expect(store.pickedModel()).toBe('claude-haiku-4-5');
-          expect(tabModelWrites()).toEqual([]);
+          expect(pairModel(store)).toBeNull();
         });
 
-        it('a pick whose session was replaced while it waited is saved and shows no error in the new conversation', async () => {
+        it('a pick whose session was replaced while it waited waits for the next new chat and shows no error in the new conversation', async () => {
           liveConversation();
           await Promise.resolve();
           const answer = createDeferred<ModelSwitchOutcome>();
@@ -5526,7 +5460,11 @@ describe('ChatSessionStore', () => {
 
           expect(store.modelSelectionError()).toBe('');
           expect(store.pickedModel()).toBe('claude-haiku-4-5');
-          expect(tabModelWrites()).toEqual(['claude-haiku-4-5']);
+          store.resetForNewConversation();
+          await store.init();
+          await vi.waitFor(() =>
+            expect(launchModelOf(invokeSpy.mock.calls, 'start_chat')).toBe('claude-haiku-4-5')
+          );
         });
 
         it('a refusal after the session reported another model gives the badge back to what it reported', async () => {
@@ -5597,16 +5535,11 @@ describe('ChatSessionStore', () => {
           liveConversation();
           await Promise.resolve();
           overrideInvoke('switch_chat_model', answered({ outcome: 'unconfirmed' }));
-          const invokeSpy = vi.spyOn(mockTauri, 'invoke');
           const messagesBefore = store.messagesFromState().length;
 
           await store.applyModelSelection(haikuPick);
 
-          expect(tabModelWrites()).toEqual(['claude-haiku-4-5']);
-          expect(invokeSpy).toHaveBeenCalledWith('set_model_pin', {
-            projectId: 'test',
-            model: 'claude-haiku-4-5',
-          });
+          expect(pairModel(store)).toBe('claude-haiku-4-5');
           expect(store.modelSelectionError()).toBe(MODEL_SWITCH_UNCONFIRMED);
           expect(store.messagesFromState()).toHaveLength(messagesBefore);
           expect(store.pickedModel()).toBe('claude-haiku-4-5');
@@ -5619,15 +5552,10 @@ describe('ChatSessionStore', () => {
             'switch_chat_model',
             rejected('chat session ended before the control response')
           );
-          const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
           await store.applyModelSelection(haikuPick);
 
-          expect(tabModelWrites()).toEqual(['claude-haiku-4-5']);
-          expect(invokeSpy).toHaveBeenCalledWith('set_model_pin', {
-            projectId: 'test',
-            model: 'claude-haiku-4-5',
-          });
+          expect(pairModel(store)).toBe('claude-haiku-4-5');
           expect(store.modelSelectionError()).toContain('chat session ended');
           expect(store.pickedModel()).toBe('claude-haiku-4-5');
         });
@@ -5639,7 +5567,6 @@ describe('ChatSessionStore', () => {
             'switch_chat_model',
             answered({ outcome: 'refused', reason: 'model not changed' })
           );
-          const invokeSpy = vi.spyOn(mockTauri, 'invoke');
           store.isStreaming = true;
           await store.applyModelSelection(haikuPick);
           expect(store.pendingModelOverride()).toBe('claude-haiku-4-5');
@@ -5651,8 +5578,7 @@ describe('ChatSessionStore', () => {
               modelSwitchRefused(TestBed.inject(HarnessService).name(), 'model not changed')
             );
           });
-          expect(tabModelWrites()).toEqual([]);
-          expect(indexOfCall(invokeSpy.mock.calls, touchesProjectPin)).toBe(-1);
+          expect(pairModel(store)).toBeNull();
         });
 
         it('a pick a New chat drops is saved before the new session starts, which launches with it', async () => {
@@ -5661,18 +5587,14 @@ describe('ChatSessionStore', () => {
           const invokeSpy = vi.spyOn(mockTauri, 'invoke');
           store.isStreaming = true;
           await store.applyModelSelection(haikuPick);
-          expect(tabModelWrites()).toEqual([]);
+          expect(pairModel(store)).toBeNull();
 
           store.resetForNewConversation();
           await store.init();
 
-          expect(tabModelWrites()).toEqual(['claude-haiku-4-5']);
+          expect(pairModel(store)).toBe('claude-haiku-4-5');
           await vi.waitFor(() => {
             expect(launchModelOf(invokeSpy.mock.calls, 'start_chat')).toBe('claude-haiku-4-5');
-          });
-          expect(invokeSpy).toHaveBeenCalledWith('set_model_pin', {
-            projectId: 'test',
-            model: 'claude-haiku-4-5',
           });
         });
 
@@ -5936,12 +5858,10 @@ describe('ChatSessionStore', () => {
       });
 
       const commands = invokeSpy.mock.calls.map(([cmd]) => cmd);
-      expect(commands).not.toContain('set_model_pin');
       expect(commands).not.toContain('send_message');
       const sent = invokeSpy.mock.calls.find(([cmd]) => cmd === 'switch_chat_model');
       expect((sent?.[1] as { model?: string } | undefined)?.model).toBe(DEFAULT_ALIAS);
-      expect(invokeSpy).toHaveBeenCalledWith('clear_model_pin', { projectId: 'test' });
-      expect(store.tabModel()).toBe(DEFAULT_ALIAS);
+      expect(pairModel(store)).toBe(DEFAULT_ALIAS);
     });
 
     it('picking the Default row mid-stream queues the default alias for this tab', async () => {
@@ -5966,8 +5886,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('a Default flag on a proxy-routed pick is ignored: the tab is pinned to its model', async () => {
-      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
       await store.applyModelSelection({
         catalogId: 'qwen3',
         wireId: 'local/qwen3',
@@ -5978,12 +5896,10 @@ describe('ChatSessionStore', () => {
         contextTokens: null,
       });
 
-      const commands = invokeSpy.mock.calls.map(([cmd]) => cmd);
       expect(store.card().pair?.model).toBe('qwen3');
-      expect(commands).not.toContain('clear_model_pin');
     });
 
-    it('a confirmed live pick sets the tab model and persists the project default via set_model_pin', async () => {
+    it('a confirmed live pick becomes the model of the conversation', async () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -6006,15 +5922,12 @@ describe('ChatSessionStore', () => {
         project: 'test',
         tabId: store.tabId,
         model: 'claude-opus-5[1m]',
+        contextTokens: null,
       });
-      expect(invokeSpy).toHaveBeenCalledWith('set_model_pin', {
-        projectId: 'test',
-        model: 'claude-opus-5[1m]',
-      });
-      expect(store.tabModel()).toBe('claude-opus-5[1m]');
+      expect(pairModel(store)).toBe('claude-opus-5[1m]');
     });
 
-    it('an unconfirmed Default-row pick records the tab override and clears the project pin', async () => {
+    it('an unconfirmed Default-row pick keeps the tab on the account default', async () => {
       mockTauri.invokeHandler = async (cmd: string) =>
         cmd === 'switch_chat_model' ? { outcome: 'unconfirmed' } : undefined;
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -6035,36 +5948,7 @@ describe('ChatSessionStore', () => {
         contextTokens: null,
       });
 
-      expect(store.tabModel()).toBe(DEFAULT_ALIAS);
-      expect(invokeSpy).toHaveBeenCalledWith('clear_model_pin', { projectId: 'test' });
-    });
-
-    it('a failed project-default write surfaces the error though the tab already switched', async () => {
-      const original = mockTauri.invokeHandler;
-      mockTauri.invokeHandler = async (cmd, args) => {
-        if (cmd === 'set_model_pin') throw new Error('unknown Anthropic model');
-        return original(cmd, args);
-      };
-      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-      store.handleStreamChunk({
-        chunk_type: 'SystemInit',
-        data: { model: 'claude-haiku-4-5', session_id: 'sess-live' },
-      });
-      await Promise.resolve();
-      invokeSpy.mockClear();
-
-      await store.applyModelSelection({
-        catalogId: 'claude-opus-5',
-        wireId: 'claude-opus-5[1m]',
-        harness: 'claude-code',
-        providerId: 'anthropic',
-        kind: 'anthropic_oauth',
-        isDefault: false,
-        contextTokens: null,
-      });
-
-      expect(store.modelSelectionError()).toBe('unknown Anthropic model');
-      expect(store.tabModel()).toBe('claude-opus-5[1m]');
+      expect(pairModel(store)).toBe(DEFAULT_ALIAS);
     });
 
     it('applyModelSelection during a streaming turn queues the switch instead of silently dropping it', async () => {
@@ -9166,6 +9050,7 @@ describe('ChatSessionStore', () => {
         project: 'test',
         tabId: store.tabId,
         model: 'claude-haiku-4-5',
+        contextTokens: null,
       });
       expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'send_message')).toHaveLength(0);
       expect(store.isStreaming).toBe(false);
@@ -9211,7 +9096,6 @@ describe('ChatSessionStore', () => {
         isDefault: false,
         contextTokens: null,
       });
-      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'set_model_pin')).toHaveLength(0);
       let modelSend = invokeSpy.mock.calls.find(([cmd]) => cmd === 'switch_chat_model');
       expect(modelSend).toBeUndefined();
       expect(store.pendingModelOverride()).toBe('claude-haiku-4-5');
@@ -9229,12 +9113,12 @@ describe('ChatSessionStore', () => {
         expect(modelSend).toBeDefined();
       });
       await vi.waitFor(() => {
-        expect(store.tabModel()).toBe('claude-haiku-4-5');
+        expect(pairModel(store)).toBe('claude-haiku-4-5');
       });
       expect(store.pendingModelOverride()).toBeNull();
     });
 
-    it('a still-session-less streaming pick waits unsaved, respawns nothing, and at the turn end switches, then saves the pin', async () => {
+    it('a still-session-less streaming pick waits unsaved, respawns nothing, and at the turn end switches, then becomes the model of the tab', async () => {
       store.isStreaming = true;
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
@@ -9249,7 +9133,7 @@ describe('ChatSessionStore', () => {
       });
 
       const commands = (): string[] => invokeSpy.mock.calls.map(([cmd]) => cmd as string);
-      expect(store.tabModel()).toBeNull();
+      expect(pairModel(store)).toBeNull();
       expect(commands()).not.toContain('start_chat');
       expect(store.pendingModelOverride()).toBe('claude-sonnet-5');
 
@@ -9258,22 +9142,19 @@ describe('ChatSessionStore', () => {
         data: { session_id: 'sess-first' },
       } as never);
       await vi.waitFor(() => {
-        expect(store.tabModel()).toBe('claude-sonnet-5');
+        expect(pairModel(store)).toBe('claude-sonnet-5');
       });
       expect(invokeSpy).toHaveBeenCalledWith('switch_chat_model', {
         project: 'test',
         tabId: store.tabId,
         model: 'claude-sonnet-5',
-      });
-      expect(invokeSpy).toHaveBeenCalledWith('set_model_pin', {
-        projectId: 'test',
-        model: 'claude-sonnet-5',
+        contextTokens: null,
       });
       expect(commands()).not.toContain('start_chat');
       expect(store.pendingModelOverride()).toBeNull();
     });
 
-    it('records the tab model only after Claude Code accepted the live switch', async () => {
+    it('takes the picked model only after Claude Code accepted the live switch', async () => {
       const calls: string[] = [];
       let answer!: () => void;
       vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
@@ -9300,14 +9181,14 @@ describe('ChatSessionStore', () => {
         contextTokens: null,
       });
       await vi.waitFor(() => expect(calls).toEqual(['switch_chat_model']));
-      expect(store.tabModel()).toBeNull();
+      expect(pairModel(store)).toBeNull();
       answer();
       await pending;
-      expect(store.tabModel()).toBe('claude-opus-4-8');
-      expect(calls).toEqual(['switch_chat_model', 'set_model_pin', 'get_chat_pair']);
+      expect(pairModel(store)).toBe('claude-opus-4-8');
+      expect(calls).toEqual(['switch_chat_model', 'get_chat_pair']);
     });
 
-    it('a live anthropic selection switches with set_model and persists the project default once confirmed', async () => {
+    it('a live anthropic selection switches with set_model', async () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       const sent: string[] = [];
       vi.spyOn(store, 'sendMessage').mockImplementation(async (input) => {
@@ -9333,15 +9214,11 @@ describe('ChatSessionStore', () => {
         tabId: store.tabId,
         model: 'claude-opus-4-8',
       });
-      expect(store.tabModel()).toBe('claude-opus-4-8');
+      expect(pairModel(store)).toBe('claude-opus-4-8');
       expect(store.pickedModel()).toBe('claude-opus-4-8');
-      expect(invokeSpy).toHaveBeenCalledWith('set_model_pin', {
-        projectId: 'test',
-        model: 'claude-opus-4-8',
-      });
     });
 
-    it('records the tab model, persists the project default, and sends no live switch when the tab has no session', async () => {
+    it('starts the tab on the picked model and sends no live switch when the tab has no session', async () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
       await store.applyModelSelection({
@@ -9354,11 +9231,7 @@ describe('ChatSessionStore', () => {
         contextTokens: null,
       });
 
-      expect(store.tabModel()).toBe('claude-opus-4-8');
-      expect(invokeSpy).toHaveBeenCalledWith('set_model_pin', {
-        projectId: 'test',
-        model: 'claude-opus-4-8',
-      });
+      expect(pairModel(store)).toBe('claude-opus-4-8');
       expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'switch_chat_model')).toHaveLength(0);
       expect(store.pendingModelOverride()).toBeNull();
     });
@@ -9384,14 +9257,10 @@ describe('ChatSessionStore', () => {
       const startCalls = invokeSpy.mock.calls
         .map((call, i) => ({ cmd: call[0], args: call[1], i }))
         .filter(({ cmd }) => cmd === 'start_chat');
-      expect(invokeSpy).toHaveBeenCalledWith('set_model_pin', {
-        projectId: 'test',
-        model: 'claude-sonnet-5',
-      });
-      expect(startCalls.at(-1)?.args).toEqual({
+      expect(startCalls.at(-1)?.args).toMatchObject({
         project: 'test',
         tabId: store.tabId,
-        model: 'claude-sonnet-5',
+        selection: { model: 'claude-sonnet-5', configuration_id: 'anthropic' },
       });
       expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'apply_pending_changes')).toHaveLength(
         0
@@ -9399,7 +9268,7 @@ describe('ChatSessionStore', () => {
       expect(store.pendingModelOverride()).toBeNull();
     });
 
-    it('a later resume in this tab still carries the tab model override', async () => {
+    it('a later resume of another conversation does not carry the pick of the tab', async () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
       await store.applyModelSelection({
@@ -9418,7 +9287,6 @@ describe('ChatSessionStore', () => {
         project: 'test',
         sessionId: 'old-sess',
         tabId: store.tabId,
-        model: 'claude-sonnet-5',
       });
     });
 
@@ -9481,67 +9349,6 @@ describe('ChatSessionStore', () => {
       expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'apply_pending_changes')).toHaveLength(
         0
       );
-    });
-
-    describe('when the chat is claimed while a routed respawn waits for an earlier save', () => {
-      let calls: string[];
-      let pinSaved: Deferred<void>;
-
-      const routedPick = {
-        catalogId: 'llama4',
-        wireId: 'my-ollama/llama4',
-        harness: 'claude-code',
-        providerId: 'my-ollama',
-        kind: 'local' as const,
-        isDefault: false,
-        contextTokens: null,
-      };
-
-      beforeEach(async () => {
-        await TestBed.inject(ProjectStateService).init();
-        await store.init();
-        await new Promise((r) => setTimeout(r, 0));
-        calls = [];
-        pinSaved = createDeferred<void>();
-        mockTauri.invokeHandler = async (cmd: string) => {
-          calls.push(cmd);
-          if (cmd === 'set_model_pin') await pinSaved.promise;
-          return undefined;
-        };
-        void store.applyModelSelection({
-          ...routedPick,
-          catalogId: 'claude-haiku-4-5',
-          wireId: 'claude-haiku-4-5',
-          kind: 'anthropic_oauth',
-        });
-        await vi.waitFor(() => expect(calls).toContain('set_model_pin'));
-      });
-
-      it('a conversation resumed meanwhile keeps the chat: no fresh respawn replaces it', async () => {
-        const pick = store.applyModelSelection(routedPick);
-        const resume = store.resumeConversation('sess-resumed');
-        pinSaved.resolve();
-        await pick;
-        await resume;
-        await new Promise((r) => setTimeout(r, 0));
-
-        expect(calls).toContain('resume_conversation');
-        expect(calls).not.toContain('start_chat');
-        expect(store.lastKnownSessionId).toBe('sess-resumed');
-      });
-
-      it('a turn sent meanwhile keeps its messages: the respawn does not reset them', async () => {
-        const pick = store.applyModelSelection(routedPick);
-        void store.sendMessage('what number did I give you?');
-        await vi.waitFor(() => expect(calls).toContain('send_message'));
-        pinSaved.resolve();
-        await pick;
-        await new Promise((r) => setTimeout(r, 0));
-
-        expect(store.isStreaming).toBe(true);
-        expect(store.messages.map((m) => m.role)).toEqual(['user']);
-        expect(calls).not.toContain('start_chat');
-      });
     });
   });
   describe('task plan', () => {

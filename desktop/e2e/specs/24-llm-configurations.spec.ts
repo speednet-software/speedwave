@@ -1,6 +1,7 @@
 import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
 import { applyPendingChangesAndWait, RESTART_WAIT_MS } from '../helpers/shell';
 import {
+  LOCAL_CONFIGURATION,
   configurationOfKind,
   configureLocalProvider,
   lastAssistantText,
@@ -18,7 +19,6 @@ import { invokeOr } from '../helpers/tauri-invoke';
 import { localLlmUnreachable } from '../helpers/preflight';
 
 const E2E_PROJECT_NAME = 'e2e-test';
-const LOCAL_CONFIGURATION = 'e2e local server';
 
 interface TabPair {
   harness: string;

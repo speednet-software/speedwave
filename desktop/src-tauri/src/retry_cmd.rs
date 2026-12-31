@@ -38,14 +38,9 @@ impl std::fmt::Display for RetryError {
 impl std::error::Error for RetryError {}
 
 pub(crate) trait SessionDriver {
-    fn check(&mut self, model: Option<&str>) -> Result<(), String>;
+    fn check(&mut self) -> Result<(), String>;
     fn stop(&mut self) -> Result<(), String>;
-    fn start_with_retry(
-        &mut self,
-        session_id: &str,
-        user_uuid: &str,
-        model: Option<&str>,
-    ) -> Result<(), String>;
+    fn start_with_retry(&mut self, session_id: &str, user_uuid: &str) -> Result<(), String>;
 }
 
 struct ChatSessionDriver<'a> {
@@ -57,10 +52,9 @@ struct ChatSessionDriver<'a> {
 }
 
 impl SessionDriver for ChatSessionDriver<'_> {
-    fn check(&mut self, model: Option<&str>) -> Result<(), String> {
+    fn check(&mut self) -> Result<(), String> {
         let ran = self.entry.ran_on().map(|ran| ran.pair);
-        let checked =
-            check_start(&self.entry.project, ran.as_ref(), model).map_err(|e| e.to_string())?;
+        let checked = check_start(&self.entry.project, ran.as_ref()).map_err(|e| e.to_string())?;
         self.conversation = checked.conversation().cloned();
         Ok(())
     }
@@ -80,12 +74,7 @@ impl SessionDriver for ChatSessionDriver<'_> {
         Ok(())
     }
 
-    fn start_with_retry(
-        &mut self,
-        session_id: &str,
-        user_uuid: &str,
-        model: Option<&str>,
-    ) -> Result<(), String> {
+    fn start_with_retry(&mut self, session_id: &str, user_uuid: &str) -> Result<(), String> {
         let mut session = self
             .entry
             .session
@@ -100,7 +89,6 @@ impl SessionDriver for ChatSessionDriver<'_> {
                 Some(session_id),
                 Some(user_uuid),
                 allow_log_truncate,
-                model,
                 self.conversation.clone(),
             )
             .map_err(|e| e.to_string())
@@ -114,7 +102,6 @@ pub async fn retry_last_turn(
     tab_id: String,
     session_id: String,
     user_uuid: String,
-    model: Option<String>,
     app_handle: AppHandle,
     state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<(), RetryError> {
@@ -134,13 +121,7 @@ pub async fn retry_last_turn(
             app_handle: &app_handle,
             conversation: None,
         };
-        retry_last_turn_inner(
-            &session_id,
-            &user_uuid,
-            model.as_deref(),
-            &serializer,
-            &mut driver,
-        )
+        retry_last_turn_inner(&session_id, &user_uuid, &serializer, &mut driver)
     })
     .await
     .map_err(|e| RetryError::ResumeFailed(format!("join error: {e}")))?
@@ -149,7 +130,6 @@ pub async fn retry_last_turn(
 pub(crate) fn retry_last_turn_inner(
     session_id: &str,
     user_uuid: &str,
-    model: Option<&str>,
     start_serialize: &std::sync::Mutex<()>,
     driver: &mut dyn SessionDriver,
 ) -> Result<(), RetryError> {
@@ -163,10 +143,10 @@ pub(crate) fn retry_last_turn_inner(
     let _serialize = start_serialize
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    driver.check(model).map_err(RetryError::ResumeFailed)?;
+    driver.check().map_err(RetryError::ResumeFailed)?;
     driver.stop().map_err(RetryError::ResumeFailed)?;
     driver
-        .start_with_retry(session_id, user_uuid, model)
+        .start_with_retry(session_id, user_uuid)
         .map_err(RetryError::ResumeFailed)?;
     Ok(())
 }
@@ -194,14 +174,14 @@ mod tests {
     #[derive(Default)]
     struct MockDriver {
         stop_calls: u32,
-        start_calls: Vec<(String, String, Option<String>)>,
+        start_calls: Vec<(String, String)>,
         check_err: Option<String>,
         stop_err: Option<String>,
         start_err: Option<String>,
     }
 
     impl SessionDriver for MockDriver {
-        fn check(&mut self, _model: Option<&str>) -> Result<(), String> {
+        fn check(&mut self) -> Result<(), String> {
             self.check_err.clone().map_or(Ok(()), Err)
         }
 
@@ -212,17 +192,9 @@ mod tests {
                 None => Ok(()),
             }
         }
-        fn start_with_retry(
-            &mut self,
-            session_id: &str,
-            user_uuid: &str,
-            model: Option<&str>,
-        ) -> Result<(), String> {
-            self.start_calls.push((
-                session_id.to_string(),
-                user_uuid.to_string(),
-                model.map(str::to_string),
-            ));
+        fn start_with_retry(&mut self, session_id: &str, user_uuid: &str) -> Result<(), String> {
+            self.start_calls
+                .push((session_id.to_string(), user_uuid.to_string()));
             match &self.start_err {
                 Some(e) => Err(e.clone()),
                 None => Ok(()),
@@ -239,7 +211,6 @@ mod tests {
         let r = retry_last_turn_inner(
             VALID_SESSION,
             VALID_UUID,
-            None,
             &std::sync::Mutex::new(()),
             &mut drv,
         );
@@ -247,7 +218,7 @@ mod tests {
         assert_eq!(drv.stop_calls, 1);
         assert_eq!(
             drv.start_calls,
-            vec![(VALID_SESSION.to_string(), VALID_UUID.to_string(), None)]
+            vec![(VALID_SESSION.to_string(), VALID_UUID.to_string())]
         );
     }
 
@@ -261,7 +232,6 @@ mod tests {
         let refused = retry_last_turn_inner(
             VALID_SESSION,
             VALID_UUID,
-            None,
             &std::sync::Mutex::new(()),
             &mut drv,
         );
@@ -275,33 +245,11 @@ mod tests {
     }
 
     #[test]
-    fn retry_threads_the_tab_model_override_into_the_respawn() {
-        let mut drv = MockDriver::default();
-        let r = retry_last_turn_inner(
-            VALID_SESSION,
-            VALID_UUID,
-            Some("claude-opus-4-8"),
-            &std::sync::Mutex::new(()),
-            &mut drv,
-        );
-        assert!(r.is_ok());
-        assert_eq!(
-            drv.start_calls,
-            vec![(
-                VALID_SESSION.to_string(),
-                VALID_UUID.to_string(),
-                Some("claude-opus-4-8".to_string()),
-            )]
-        );
-    }
-
-    #[test]
     fn retry_with_invalid_session_returns_session_not_found() {
         let mut drv = MockDriver::default();
         let r = retry_last_turn_inner(
             "not-a-uuid",
             VALID_UUID,
-            None,
             &std::sync::Mutex::new(()),
             &mut drv,
         );
@@ -316,7 +264,7 @@ mod tests {
     #[test]
     fn retry_with_empty_session_returns_session_not_found() {
         let mut drv = MockDriver::default();
-        let r = retry_last_turn_inner("", VALID_UUID, None, &std::sync::Mutex::new(()), &mut drv);
+        let r = retry_last_turn_inner("", VALID_UUID, &std::sync::Mutex::new(()), &mut drv);
         assert_eq!(r, Err(RetryError::SessionNotFound));
         assert_eq!(drv.stop_calls, 0);
     }
@@ -324,13 +272,7 @@ mod tests {
     #[test]
     fn retry_with_empty_uuid_returns_no_assistant_turn() {
         let mut drv = MockDriver::default();
-        let r = retry_last_turn_inner(
-            VALID_SESSION,
-            "",
-            None,
-            &std::sync::Mutex::new(()),
-            &mut drv,
-        );
+        let r = retry_last_turn_inner(VALID_SESSION, "", &std::sync::Mutex::new(()), &mut drv);
         assert_eq!(r, Err(RetryError::NoAssistantTurn));
         assert_eq!(drv.stop_calls, 0);
     }
@@ -341,7 +283,6 @@ mod tests {
         let r = retry_last_turn_inner(
             VALID_SESSION,
             "foo; rm -rf /",
-            None,
             &std::sync::Mutex::new(()),
             &mut drv,
         );
@@ -358,7 +299,6 @@ mod tests {
         let r = retry_last_turn_inner(
             VALID_SESSION,
             VALID_UUID,
-            None,
             &std::sync::Mutex::new(()),
             &mut drv,
         );
@@ -379,7 +319,6 @@ mod tests {
         let r = retry_last_turn_inner(
             VALID_SESSION,
             VALID_UUID,
-            None,
             &std::sync::Mutex::new(()),
             &mut drv,
         );
@@ -394,7 +333,7 @@ mod tests {
     }
 
     impl SessionDriver for OrderedDriver {
-        fn check(&mut self, _model: Option<&str>) -> Result<(), String> {
+        fn check(&mut self) -> Result<(), String> {
             Ok(())
         }
 
@@ -405,12 +344,7 @@ mod tests {
             }
             Ok(())
         }
-        fn start_with_retry(
-            &mut self,
-            _session_id: &str,
-            _user_uuid: &str,
-            _model: Option<&str>,
-        ) -> Result<(), String> {
+        fn start_with_retry(&mut self, _session_id: &str, _user_uuid: &str) -> Result<(), String> {
             std::thread::sleep(std::time::Duration::from_millis(50));
             self.log.lock().unwrap().push("retry start");
             Ok(())
@@ -428,7 +362,7 @@ mod tests {
         };
         let retry_serialize = serialize.clone();
         let retry = std::thread::spawn(move || {
-            retry_last_turn_inner(VALID_SESSION, VALID_UUID, None, &retry_serialize, &mut drv)
+            retry_last_turn_inner(VALID_SESSION, VALID_UUID, &retry_serialize, &mut drv)
         });
 
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -453,7 +387,7 @@ mod tests {
         };
         let retry_serialize = serialize.clone();
         let retry = std::thread::spawn(move || {
-            retry_last_turn_inner(VALID_SESSION, VALID_UUID, None, &retry_serialize, &mut drv)
+            retry_last_turn_inner(VALID_SESSION, VALID_UUID, &retry_serialize, &mut drv)
         });
 
         retry_stopped.recv().unwrap();
@@ -497,7 +431,6 @@ mod tests {
         let r = retry_last_turn_inner(
             VALID_SESSION,
             VALID_UUID,
-            None,
             &std::sync::Mutex::new(()),
             &mut drv,
         );

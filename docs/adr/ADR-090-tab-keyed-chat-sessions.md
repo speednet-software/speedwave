@@ -1,6 +1,6 @@
 # ADR-090: Tab-Keyed Chat Session Registry
 
-> **Status:** Accepted
+> **Status:** Accepted; superseded in part by [ADR-135](ADR-135-chat-tab-project-and-default-project.md): the project switch (decision 7), and by [ADR-146](ADR-146-llm-configurations-and-the-default-pair.md): a question about a session names its tab, so `entry_for_project` and `any_for_project` are replaced by `ChatSessions::session_for_queries` (decision 5)
 > **Date:** 2026-09-23
 > **Context:** SPEED-388 adds parallel chat tabs. Desktop chat state was a single `Arc<Mutex<ChatSession>>` behind one process-global start lock (`START_SERIALIZE`); every Tauri chat command implicitly addressed the one session the app could ever run. A second concurrent conversation on the same project needs a second live `claude` process, a second control channel, and a way to tell one tab's stream chunks and session-info events from another's, without breaking the single-tab behavior this PR must preserve. This is PR 1 of SPEED-388: it lands the registry, the identity model and the event plumbing. The tab bar UI, per-tab frontend stores and container memory scaling are later PRs.
 

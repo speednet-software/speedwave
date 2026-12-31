@@ -2916,7 +2916,7 @@ describe('ChatComponent', () => {
       await fixture.whenStable();
 
       const started = calls.filter((c) => c.cmd === 'start_chat').at(-1);
-      expect(started?.args).toMatchObject({ project: 'test', model: null, selection: local });
+      expect(started?.args).toMatchObject({ project: 'test', selection: local });
       expect(calls.map((c) => c.cmd)).not.toContain('set_default_llm_pair');
       expect(calls.map((c) => c.cmd)).not.toContain('apply_pending_changes');
     });

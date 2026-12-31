@@ -5,7 +5,7 @@ import { invokeOr } from './tauri-invoke';
 
 const OPENROUTER_NAME = 'e2e OpenRouter';
 const ANTHROPIC_KEY_NAME = 'e2e Anthropic key';
-const LOCAL_NAME = 'e2e local server';
+export const LOCAL_CONFIGURATION = 'e2e local server';
 
 export interface StoredConfiguration {
   id: string;
@@ -210,7 +210,7 @@ export async function configureLocalProvider(local: {
   model: string;
 }): Promise<void> {
   await openAddConfigurationForm('local');
-  await typeInto('llm-config-name', LOCAL_NAME);
+  await typeInto('llm-config-name', LOCAL_CONFIGURATION);
   await typeInto('llm-config-base-url', local.baseUrl);
   if (local.apiKey) await typeInto('llm-config-api-key', local.apiKey);
   await (await $('[data-testid="llm-config-test"]')).click();
@@ -218,7 +218,7 @@ export async function configureLocalProvider(local: {
   if (failure) throw new Error(`local connection test failed: ${failure}`);
   await chooseConfigurationModel(local.model);
   await saveConfigurationForm();
-  await makeDefaultPair(LOCAL_NAME);
+  await makeDefaultPair(LOCAL_CONFIGURATION);
 }
 
 async function chooseConfigurationModel(model: string): Promise<void> {

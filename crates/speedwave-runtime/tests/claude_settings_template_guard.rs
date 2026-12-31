@@ -12,13 +12,13 @@ const HOST_OWNED_KEYS: [(&str, &str); 2] = [
     (
         "effortLevel",
         "the project config effort_pin is the only effort store; \
-         pin_cmd::ensure_effort_pin_migrated_in strips this key and the entrypoint merge \
-         would seed it straight back (SPEED-664)",
+         pin_cmd::ensure_effort_pin_migrated strips this key and the entrypoint merge \
+         would seed it straight back",
     ),
     (
         "model",
-        "claude_settings::set_model_pin owns this key; a template default would reappear \
-         after clear_model_pin",
+        "the key holds the model an account default starts; a template default would reappear \
+         after the person clears it",
     ),
 ];
 

@@ -85,7 +85,7 @@ impl Provider {
 pub(super) struct LaunchInputs {
     flags: Vec<String>,
     provider: Provider,
-    model_pin: Option<String>,
+    saved_model: Option<String>,
     model_picker: Option<serde_json::Value>,
     effort_pin: Option<String>,
     rendered_model: Option<String>,
@@ -103,17 +103,16 @@ pub(super) struct Plan {
     pub(super) conversation: Option<ConversationPair>,
 }
 
-/// Checks the pair and the model a start of the project asks for.
+/// Checks the pair a start of the project asks for.
 pub fn check_start(
     project: &str,
     asked: Option<&ConversationPair>,
-    model_override: Option<&str>,
 ) -> Result<CheckedStart, OpenError> {
     let start = tab_start(project, asked)?;
     let (plugin, switch) = (start.plugin, start.switch.clone());
     let inputs = inputs_of(crate::consts::data_dir(), project, start);
     if inputs.provider.kind.is_anthropic() {
-        launch_model(&inputs, model_override).map_err(OpenError::Refused)?;
+        launch_model(&inputs).map_err(OpenError::Refused)?;
     }
     Ok(CheckedStart {
         conversation: inputs.conversation,
@@ -159,7 +158,7 @@ fn inputs_of(data_dir: &Path, project: &str, start: TabStart) -> LaunchInputs {
     LaunchInputs {
         flags,
         provider,
-        model_pin: crate::claude_settings::get_model_pin(data_dir, project),
+        saved_model: crate::llm_selection::saved_model_in(data_dir, project),
         model_picker: crate::claude_settings::get_model_picker(data_dir, project),
         effort_pin: start.effort_pin,
         rendered_model,
@@ -191,16 +190,10 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
         }
     }
     let is_anthropic = inputs.provider.kind.is_anthropic();
-    let model = if is_anthropic {
-        Some(launch_model(&inputs, request.model_override.as_deref()).map_err(refused)?)
-    } else {
-        if let Some(model) = &request.model_override {
-            log::info!(
-                "ignoring the tab model override {model}: the active provider is not Anthropic"
-            );
-        }
-        None
-    };
+    let model = is_anthropic
+        .then(|| launch_model(&inputs))
+        .transpose()
+        .map_err(refused)?;
     let launch_settings = is_anthropic
         .then(|| claude_code().picker_settings(inputs.model_picker.as_ref()))
         .flatten();
@@ -254,32 +247,22 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
     })
 }
 
-fn launch_model(inputs: &LaunchInputs, tab_model: Option<&str>) -> Result<String, String> {
+fn launch_model(inputs: &LaunchInputs) -> Result<String, String> {
     let pinned = inputs.pinned.as_ref();
-    let asked = tab_model
-        .or(inputs
-            .conversation
-            .as_ref()
-            .and_then(|conversation| conversation.pair.model.as_deref()))
-        .or(pinned.and_then(PinnedDefault::model));
-    let model = launch_model_id(inputs.model_pin.as_deref(), asked)?;
+    let model = inputs
+        .conversation
+        .as_ref()
+        .and_then(|conversation| conversation.pair.model.as_deref())
+        .or(pinned.and_then(PinnedDefault::model))
+        .or(inputs.saved_model.as_deref())
+        .unwrap_or(DEFAULT_MODEL_ALIAS);
+    claude_code().validate_model(model)?;
     match pinned {
         Some(pin) => pin
-            .model_to_run(Some(&model))
-            .map(|allowed| allowed.unwrap_or(&model).to_string())
+            .model_to_run(Some(model))
+            .map(|allowed| allowed.unwrap_or(model).to_string())
             .map_err(|departure| departure.to_string()),
-        None => Ok(model),
-    }
-}
-
-fn launch_model_id(pin: Option<&str>, model_override: Option<&str>) -> Result<String, String> {
-    let harness = claude_code();
-    match model_override {
-        Some(model) => harness.validate_model(model).map(|()| model.to_string()),
-        None => Ok(pin
-            .filter(|m| harness.validate_model(m).is_ok())
-            .map(str::to_string)
-            .unwrap_or_else(|| DEFAULT_MODEL_ALIAS.to_string())),
+        None => Ok(model.to_string()),
     }
 }
 

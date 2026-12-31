@@ -179,10 +179,6 @@ async function defaultModel(): Promise<string | null> {
   return pair?.model ?? null;
 }
 
-function modelPinIs(id: string): boolean {
-  return (readModelPin(ANTHROPIC_PROJECT) ?? '').replace(ONE_MILLION_MARKER, '') === id;
-}
-
 function requireCatalogEntry(catalog: AnthropicCatalogEntry[], id: string): AnthropicCatalogEntry {
   const entry = catalog.find((m) => m.id === id);
   if (!entry) {
@@ -485,16 +481,10 @@ describe('Slash Popover + Model/Effort Selector', function () {
       await browser.keys('Escape');
     });
 
-    it('(b) a composer pick is tab-scoped and writes the settings.json pin: it wires the switch, rides the tab respawn as --model, and sets the project default for new tabs', async function () {
+    it('(b) a composer pick belongs to its tab: it wires the switch, rides the tab respawn as --model, and saves nothing for the project', async function () {
       this.timeout(360_000);
       const catalog = await anthropicCatalog();
       const haiku = requireCatalogEntry(catalog, HAIKU_MODEL);
-
-      await selectModel(SONNET_MODEL);
-      await browser.waitUntil(async () => modelPinIs(SONNET_MODEL), {
-        timeout: 10_000,
-        timeoutMsg: 'the Sonnet pick never wrote the settings.json model pin',
-      });
 
       await selectModel(HAIKU_MODEL);
       await $('[data-testid="control-chip"][data-command="model"]').waitForExist({
@@ -504,10 +494,6 @@ describe('Slash Popover + Model/Effort Selector', function () {
       expect(
         await (await $('[data-testid="control-chip"][data-command="model"]')).getText()
       ).not.toMatch(ONE_MILLION_MARKER);
-      await browser.waitUntil(async () => modelPinIs(HAIKU_MODEL), {
-        timeout: 10_000,
-        timeoutMsg: 'the Haiku pick never replaced the settings.json model pin',
-      });
       await waitForBadgeFamily(haiku);
 
       await sendMessageAndWait('Say hi in one word.');
@@ -531,13 +517,12 @@ describe('Slash Popover + Model/Effort Selector', function () {
       expect(newConversationArgs.filter((a) => a === '--model').length).toBe(1);
       const launchedModel = newConversationArgs[newConversationArgs.indexOf('--model') + 1];
       expect(launchedModel.replace(ONE_MILLION_MARKER, '')).toContain(HAIKU_MODEL);
-      expect(modelPinIs(HAIKU_MODEL)).toBe(true);
+      expect(readModelPin(ANTHROPIC_PROJECT)).toBeNull();
+      expect(await defaultModel()).toBeNull();
     });
 
-    it('(c) a restart spawns with the tab model (carried by the settings.json pin); the effort pin survives too', async function () {
+    it('(c) a restart spawns with the model of the tab, which its saved card carries; the effort pin survives too', async function () {
       this.timeout(360_000);
-      const pinBeforeRestart = readModelPin(ANTHROPIC_PROJECT);
-      expect(modelPinIs(HAIKU_MODEL)).toBe(true);
       const mark = await chatSpawn();
       await restartAppAndReconnect();
 
@@ -550,7 +535,8 @@ describe('Slash Popover + Model/Effort Selector', function () {
 
       const freshArgs = (await waitForReadySession(mark)).args;
       expect(freshArgs.filter((a) => a === '--model').length).toBe(1);
-      expect(freshArgs[freshArgs.indexOf('--model') + 1]).toBe(pinBeforeRestart);
+      const restored = freshArgs[freshArgs.indexOf('--model') + 1];
+      expect(restored.replace(ONE_MILLION_MARKER, '')).toBe(HAIKU_MODEL);
       expect(freshArgs.filter((a) => a === '--effort').length).toBe(1);
       expect(freshArgs[freshArgs.indexOf('--effort') + 1]).toBe('max');
 
@@ -560,7 +546,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
       ).toBe(0);
     });
 
-    it('(c2) with chat tabs, a pick on an idle tab respawns it and sets the project default for the next new tab, and the Default row clears it', async function () {
+    it('(c2) with chat tabs, a pick on an idle tab respawns that tab only, and new tabs start on the default pair', async function () {
       this.timeout(420_000);
       await restartAppAndReconnect();
 
@@ -581,10 +567,6 @@ describe('Slash Popover + Model/Effort Selector', function () {
         const afterPick = await waitForReadySession(beforePick);
         const priorArgs = afterPick.args;
         expect(priorArgs[priorArgs.indexOf('--model') + 1]).toBe(SONNET_MODEL);
-        await browser.waitUntil(async () => modelPinIs(SONNET_MODEL), {
-          timeout: 10_000,
-          timeoutMsg: 'the Sonnet pick never wrote the settings.json model pin',
-        });
 
         const newTabBtn = await $('[data-testid="chat-tabs-new"]');
         await browser.waitUntil(async () => await newTabBtn.isEnabled(), {
@@ -595,7 +577,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
         const newTab = await waitForReadySession(afterPick);
         const newTabArgs = newTab.args;
         expect(newTabArgs.filter((a) => a === '--model').length).toBe(1);
-        expect(newTabArgs[newTabArgs.indexOf('--model') + 1]).toBe(SONNET_MODEL);
+        expect(newTabArgs[newTabArgs.indexOf('--model') + 1]).toBe('default');
 
         const defaultRowId = await waitForDefaultPickerRow(ANTHROPIC_PROJECT);
         await openModelSelector();
@@ -603,11 +585,6 @@ describe('Slash Popover + Model/Effort Selector', function () {
         const afterDefault = await waitForReadySession(newTab);
         const priorArgsAfterDefault = afterDefault.args;
         expect(priorArgsAfterDefault[priorArgsAfterDefault.indexOf('--model') + 1]).toBe('default');
-
-        await browser.waitUntil(async () => readModelPin(ANTHROPIC_PROJECT) === null, {
-          timeout: 10_000,
-          timeoutMsg: 'picking the Default row never cleared the settings.json model key',
-        });
 
         const secondNewTabBtn = await $('[data-testid="chat-tabs-new"]');
         await browser.waitUntil(async () => await secondNewTabBtn.isEnabled(), {

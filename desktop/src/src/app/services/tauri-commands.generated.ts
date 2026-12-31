@@ -33,10 +33,6 @@ export type CommandName =
   | 'get_effort_pin'
   | 'set_effort_pin'
   | 'get_model_hint'
-  | 'get_model_pin'
-  | 'set_model_pin'
-  | 'clear_model_pin'
-  | 'restore_model_pin'
   | 'list_model_picker'
   | 'get_telemetry_config'
   | 'update_telemetry_config'
@@ -330,25 +326,6 @@ export function setEffortPin<T = unknown>(tauri: TauriInvoker, ...rest: CommandR
 
 export function getModelHint<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
   return tauri.invoke<T>('get_model_hint', ...rest);
-}
-
-export function getModelPin<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
-  return tauri.invoke<T>('get_model_pin', ...rest);
-}
-
-export function setModelPin<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
-  return tauri.invoke<T>('set_model_pin', ...rest);
-}
-
-export function clearModelPin<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
-  return tauri.invoke<T>('clear_model_pin', ...rest);
-}
-
-export function restoreModelPin<T = unknown>(
-  tauri: TauriInvoker,
-  ...rest: CommandRest
-): Promise<T> {
-  return tauri.invoke<T>('restore_model_pin', ...rest);
 }
 
 export function listModelPicker<T = unknown>(

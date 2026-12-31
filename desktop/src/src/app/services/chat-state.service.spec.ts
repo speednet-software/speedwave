@@ -406,7 +406,6 @@ describe('ChatStateService', () => {
       expect(spy).toHaveBeenCalledWith('start_chat', {
         project: 'test',
         tabId: service.tabId,
-        model: null,
       });
     });
 
@@ -1220,20 +1219,16 @@ describe('ChatStateService', () => {
         await new Promise((r) => setTimeout(r, 0));
         const store2 = service.tabs().get(tab2)!;
 
-        expect(store1.tabModel()).toBe('claude-haiku-4-5');
-        expect(store2.tabModel()).toBeNull();
+        expect(store1.card().pair?.model ?? null).toBe('claude-haiku-4-5');
+        expect(store2.card().pair?.model ?? null).toBeNull();
         expect(store2.pickedModel()).toBe('');
-        expect(invokeSpy).toHaveBeenCalledWith('set_model_pin', {
-          projectId: 'test',
-          model: 'claude-haiku-4-5',
-        });
 
         const projectState = TestBed.inject(ProjectStateService);
         projectState.setStatus('test', 'ready');
         invokeSpy.mockClear();
         await store2.startChatSession();
         const tab2Start = invokeSpy.mock.calls.find(([cmd]) => cmd === 'start_chat');
-        expect(tab2Start?.[1]).toEqual({ project: 'test', tabId: tab2, model: null });
+        expect(tab2Start?.[1]).toEqual({ project: 'test', tabId: tab2 });
       });
 
       it('the composer badge follows the active tab pick per tab', async () => {
@@ -1943,15 +1938,15 @@ describe('ChatStateService', () => {
       });
     });
 
-    describe('a pick persists the project default for new tabs', () => {
-      it('writes a concrete pick and clears it for the Default row, and starts later tabs without a model of their own', async () => {
-        let pin: string | null = 'claude-sonnet-5';
+    describe('an Anthropic pick', () => {
+      it('starts and switches its own tab only, and later tabs start on the default pair', async () => {
         const starts: unknown[] = [];
+        const commands: string[] = [];
         const handler = mockTauri.invokeHandler;
         mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
-          if (cmd === 'start_chat') starts.push(args?.['model']);
-          if (cmd === 'set_model_pin') pin = args?.['model'] as string;
-          if (cmd === 'clear_model_pin') pin = null;
+          commands.push(cmd);
+          if (cmd === 'start_chat')
+            starts.push((args?.['selection'] as { model?: string } | undefined)?.model);
           return handler(cmd, args);
         };
         const opus: ModelSelectionInput = {
@@ -1966,20 +1961,14 @@ describe('ChatStateService', () => {
         await TestBed.inject(ProjectStateService).init();
         await service.init();
         await new Promise((resolve) => setTimeout(resolve, 0));
-        const tab1 = service.activeTabId();
 
         await service.applyModelSelection(opus);
-        expect(pin).toBe('claude-opus-5-5[1m]');
-        expect(service.tabs().get(tab1)!.tabModel()).toBe('claude-opus-5-5[1m]');
-
-        const tab2 = await service.openTabInCurrentProject();
+        await service.openTabInCurrentProject();
         await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(service.tabs().get(tab2)!.tabModel()).toBeNull();
-
         await service.applyModelSelection({ ...opus, isDefault: true });
 
-        expect(pin).toBeNull();
-        expect(starts).toEqual([null, 'claude-opus-5-5[1m]', null, DEFAULT_ALIAS]);
+        expect(starts).toEqual([undefined, 'claude-opus-5-5[1m]', undefined, DEFAULT_ALIAS]);
+        expect(commands.filter((cmd) => cmd.startsWith('set_'))).toEqual([]);
       });
     });
 

@@ -1413,7 +1413,6 @@ fn opening_a_session_runs_the_adapter_in_the_project_container_under_the_exec_wr
     let (runtime, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
     let request = SessionRequest {
         project: "acme".to_string(),
-        model_override: None,
         selection: None,
         resume: None,
         resume_snapshot: None,

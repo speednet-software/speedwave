@@ -2,7 +2,7 @@ use std::fs;
 
 use std::io::{BufRead, BufReader};
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::history::ConversationSummary;
 
@@ -23,8 +23,6 @@ const MAX_HEAD_LINE_BYTES: usize = 1024 * 1024;
 const TAIL_READ_BYTES: u64 = 64 * 1024;
 
 const LABEL_MAX_CHARS: usize = 200;
-
-const LAST_SESSION_MODEL_SCAN_CAP: usize = 20;
 
 const COST_STATE_LINE: &str = "cost-state";
 
@@ -277,31 +275,6 @@ pub fn compute_resume_snapshot(project: &str, session_id: &str) -> anyhow::Resul
     compute_resume_snapshot_impl(consts::data_dir(), project, session_id)
 }
 
-pub(crate) fn last_session_model_impl(
-    data_dir: &Path,
-    project: &str,
-    accept: impl Fn(&str) -> bool,
-) -> Option<String> {
-    let dir = claude_code_sessions_dir(data_dir, project);
-    let mut entries: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&dir)
-        .ok()?
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
-        .map(|e| {
-            let modified = e
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::UNIX_EPOCH);
-            (modified, e.path())
-        })
-        .collect();
-    entries.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-    entries
-        .into_iter()
-        .take(LAST_SESSION_MODEL_SCAN_CAP)
-        .find_map(|(_, path)| session_start_model(&path).filter(|m| accept(m)))
-}
-
 fn truncate_preview(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_string()
@@ -527,20 +500,6 @@ fn get_project_memory_impl(data_dir: &Path, project: &str) -> anyhow::Result<Str
     }
 }
 
-fn session_start_model(path: &Path) -> Option<String> {
-    let file = fs::File::open(path).ok()?;
-    let mut tail = TranscriptTail::default();
-    BufReader::new(file)
-        .lines()
-        .take(10_000)
-        .map_while(Result::ok)
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
-        .find_map(|parsed| {
-            tail.observe(&parsed);
-            tail.model().map(str::to_string)
-        })
-}
-
 fn zod_optional_not_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -726,6 +685,7 @@ mod tests {
     use speedwave_runtime::api::harness_session::{
         HistoryBlock, HistoryRole, NormalizedToolInput, ToolInput, ToolKind,
     };
+    use std::path::PathBuf;
 
     #[test]
     fn a_resume_snapshot_reaches_the_harness_with_its_totals_and_context() {
@@ -2746,142 +2706,6 @@ mod tests {
         assert!(
             ts.contains("type: 'chip'"),
             "TS normalizeHistoryBlocks must map control_chip to the chip view-model (type: 'chip')"
-        );
-    }
-
-    #[test]
-    fn last_session_model_resolves_the_session_start_model_ignoring_a_later_switch() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = setup_sessions_dir(tmp.path(), "proj");
-        write_session(
-            &dir,
-            "s1",
-            &[
-                r#"{"type":"system","subtype":"init","model":"claude-opus-4-8"}"#,
-                r#"{"type":"assistant","message":{"model":"claude-fable-5"}}"#,
-            ],
-        );
-        assert_eq!(
-            last_session_model_impl(tmp.path(), "proj", |_| true),
-            Some("claude-opus-4-8".to_string())
-        );
-    }
-
-    #[test]
-    fn last_session_model_uses_the_first_assistant_model_when_no_init_is_persisted() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = setup_sessions_dir(tmp.path(), "proj");
-        write_session(
-            &dir,
-            "s1",
-            &[
-                r#"{"type":"assistant","message":{"model":"claude-opus-4-8"}}"#,
-                r#"{"type":"assistant","message":{"model":"claude-sonnet-5"}}"#,
-            ],
-        );
-        assert_eq!(
-            last_session_model_impl(tmp.path(), "proj", |_| true),
-            Some("claude-opus-4-8".to_string())
-        );
-    }
-
-    #[test]
-    fn last_session_model_none_for_missing_dir_or_empty_transcripts() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(last_session_model_impl(tmp.path(), "proj", |_| true), None);
-        let dir = setup_sessions_dir(tmp.path(), "proj");
-        write_session(&dir, "s1", &[r#"{"type":"result"}"#]);
-        assert_eq!(last_session_model_impl(tmp.path(), "proj", |_| true), None);
-    }
-
-    fn set_session_mtime(dir: &Path, session_id: &str, secs_ago: u64) {
-        let path = dir.join(format!("{session_id}.jsonl"));
-        let f = fs::File::options().write(true).open(path).unwrap();
-        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs_ago))
-            .unwrap();
-    }
-
-    #[test]
-    fn last_session_model_walks_past_a_model_less_newest_transcript() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = setup_sessions_dir(tmp.path(), "proj");
-        write_session(
-            &dir,
-            "old-real",
-            &[r#"{"type":"system","subtype":"init","model":"claude-opus-4-8"}"#],
-        );
-        write_session(
-            &dir,
-            "new-garbage",
-            &[r#"{"type":"queue-operation","operation":"enqueue","content":"/"}"#],
-        );
-        set_session_mtime(&dir, "old-real", 60);
-        set_session_mtime(&dir, "new-garbage", 1);
-        assert_eq!(
-            last_session_model_impl(tmp.path(), "proj", |_| true),
-            Some("claude-opus-4-8".to_string())
-        );
-    }
-
-    #[test]
-    fn last_session_model_walks_past_a_predicate_rejected_model() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = setup_sessions_dir(tmp.path(), "proj");
-        write_session(
-            &dir,
-            "old-claude",
-            &[r#"{"type":"system","subtype":"init","model":"claude-sonnet-5"}"#],
-        );
-        write_session(
-            &dir,
-            "new-foreign",
-            &[r#"{"type":"assistant","message":{"model":"unsloth/qwen-x"}}"#],
-        );
-        set_session_mtime(&dir, "old-claude", 60);
-        set_session_mtime(&dir, "new-foreign", 1);
-        assert_eq!(
-            last_session_model_impl(tmp.path(), "proj", |m| m.starts_with("claude-")),
-            Some("claude-sonnet-5".to_string())
-        );
-        assert_eq!(
-            last_session_model_impl(tmp.path(), "proj", |_| true),
-            Some("unsloth/qwen-x".to_string())
-        );
-    }
-
-    #[test]
-    fn last_session_model_scan_is_capped() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = setup_sessions_dir(tmp.path(), "proj");
-        write_session(
-            &dir,
-            "beyond-cap",
-            &[r#"{"type":"system","subtype":"init","model":"claude-opus-4-8"}"#],
-        );
-        set_session_mtime(&dir, "beyond-cap", 10_000);
-        for i in 0..LAST_SESSION_MODEL_SCAN_CAP {
-            let id = format!("garbage-{i}");
-            write_session(&dir, &id, &[r#"{"type":"result"}"#]);
-            set_session_mtime(&dir, &id, 100 + i as u64);
-        }
-        assert_eq!(last_session_model_impl(tmp.path(), "proj", |_| true), None);
-    }
-
-    #[test]
-    fn last_session_model_skips_the_synthetic_control_reply_model() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = setup_sessions_dir(tmp.path(), "proj");
-        write_session(
-            &dir,
-            "s1",
-            &[
-                r#"{"type":"system","subtype":"init","model":"claude-fable-5"}"#,
-                r#"{"type":"assistant","message":{"model":"<synthetic>"}}"#,
-            ],
-        );
-        assert_eq!(
-            last_session_model_impl(tmp.path(), "proj", |_| true),
-            Some("claude-fable-5".to_string())
         );
     }
 

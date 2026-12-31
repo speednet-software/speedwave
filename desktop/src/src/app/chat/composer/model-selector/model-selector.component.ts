@@ -26,7 +26,12 @@ import { LoggerService } from '../../../services/logger.service';
 import type { ActiveProviderSummary, AnthropicModel, DiscoveredModel } from '../../../models/llm';
 import { isAnthropicKind } from '../../../models/llm';
 import type { ModelPicker, ModelPickerRow } from '../../../models/model-picker';
-import type { ChatPair, ConfigurationKind, ModelChoice } from '../../../models/llm-configuration';
+import {
+  modelLabel,
+  type ChatPair,
+  type ConfigurationKind,
+  type ModelChoice,
+} from '../../../models/llm-configuration';
 import { normalizeObserved, wireModelId } from './wire-model-id';
 import { EffortSliderComponent, capitalizeLevel } from './effort-slider.component';
 import { SpinIconComponent } from '../../../shared/spin-icon.component';
@@ -255,7 +260,7 @@ export interface ModelSelection {
                   (click)="selectPair(choice)"
                 >
                   <span class="flex min-w-0 flex-col gap-0.5">
-                    <span>{{ choice.model ?? 'account default' }}</span>
+                    <span>{{ modelLabel(choice) }}</span>
                     @if (choice.unavailable) {
                       <span class="whitespace-normal text-[10px] leading-tight">{{
                         choice.unavailable.reason
@@ -304,6 +309,7 @@ export class ModelSelectorComponent {
   private readonly picker = inject(ModelPickerService);
   private readonly discovered = inject(DiscoveredModelsService);
   private readonly log = inject(LoggerService);
+  protected readonly modelLabel = modelLabel;
 
   readonly projectId = input.required<string>();
   readonly streaming = input(false);

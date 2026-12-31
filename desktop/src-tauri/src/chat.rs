@@ -172,7 +172,6 @@ impl ChatSession {
         app_handle: AppHandle,
         resume_session_id: Option<&str>,
         allow_log_truncate: bool,
-        model_override: Option<&str>,
         conversation: Option<ConversationPair>,
     ) -> anyhow::Result<()> {
         self.start_with_retry(
@@ -180,7 +179,6 @@ impl ChatSession {
             resume_session_id,
             None,
             allow_log_truncate,
-            model_override,
             conversation,
         )
     }
@@ -191,7 +189,6 @@ impl ChatSession {
         resume_session_id: Option<&str>,
         resume_at_uuid: Option<&str>,
         allow_log_truncate: bool,
-        model_override: Option<&str>,
         conversation: Option<ConversationPair>,
     ) -> anyhow::Result<()> {
         let rt = runtime::detect_runtime();
@@ -213,7 +210,6 @@ impl ChatSession {
 
         let request = SessionRequest {
             project: self.project_name.clone(),
-            model_override: model_override.map(str::to_string),
             selection: conversation,
             resume: resume_session_id.map(|id| Resume {
                 session_id: id.to_string(),

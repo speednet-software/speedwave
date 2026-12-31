@@ -1,6 +1,6 @@
 use crate::compose::SessionSwitch;
 use crate::config::{LlmConfig, ResolvedClaudeConfig};
-use crate::defaults::{ANTHROPIC_MODELS, DEFAULT_MODEL_ALIAS};
+use crate::defaults::{resolve_model_alias, ANTHROPIC_MODELS, DEFAULT_MODEL_ALIAS};
 use crate::feature_flags::Feature;
 use crate::harness::{HarnessPlugin, Interactive};
 use crate::runtime::LockedRuntime;
@@ -157,13 +157,30 @@ fn store_default_pair_in(
     project: &str,
     pair: &DefaultPair,
 ) -> Result<(), SelectionError> {
+    let mut account_default = false;
     settings::update_in(data_dir, project, |settings| {
+        account_default = pair.model.is_none() && is_of_an_account(settings, pair);
         if let Some(section) = settings.llm.as_mut() {
             section.set_default_pair(pair.clone());
         }
     })
-    .map(|_| ())
-    .map_err(unreadable)
+    .map_err(unreadable)?;
+    if account_default {
+        crate::claude_settings::clear_model_pin(data_dir, project)
+            .map_err(SelectionError::Settings)?;
+    }
+    Ok(())
+}
+
+/// The model saved in the harness of the project, which an account default starts.
+pub fn saved_model(project: &str) -> Option<String> {
+    saved_model_in(crate::consts::data_dir(), project).map(|model| resolve_model_alias(&model))
+}
+
+pub(crate) fn saved_model_in(data_dir: &Path, project: &str) -> Option<String> {
+    crate::claude_settings::get_model_pin(data_dir, project)
+        .filter(|model| model != DEFAULT_MODEL_ALIAS)
+        .filter(|model| crate::harness::claude_code().validate_model(model).is_ok())
 }
 
 /// The harnesses the pickers list, each with its models or the reason it cannot start.
@@ -278,12 +295,26 @@ impl<'a> Project<'a> {
     fn harness_choices(&self) -> Result<Vec<HarnessChoice>, SelectionError> {
         let pairs = self.pairs();
         let applied = self.resolved()?.llm;
-        Ok(self.choices(&pairs, |pair| {
-            self.pair_to_run(&pairs, Some(pair.to_default()))
+        let saved =
+            saved_model_in(self.data_dir, self.name).map(|saved| resolve_model_alias(&saved));
+        Ok(self.choices(&pairs, saved.as_deref(), |pair| {
+            self.choice_to_run(&pairs, pair)
                 .and_then(|_| startable(&pair.to_default().into(), &applied))
                 .err()
                 .map(unavailable)
         }))
+    }
+
+    fn choice_to_run(&self, pairs: &Pairs, choice: &Pair) -> Result<(), SelectionError> {
+        let pinned = self.layers.project.pinned_default();
+        let pinned_model = pinned.as_ref().and_then(PinnedDefault::model);
+        self.pair_to_run(pairs, Some(choice.to_default()))?;
+        match pinned_model.filter(|_| choice.model.is_none()) {
+            Some(model) => Err(SelectionError::PinnedByPolicy(PinDeparture::Model(
+                model.to_string(),
+            ))),
+            None => Ok(()),
+        }
     }
 
     fn launch_selection(
@@ -376,25 +407,24 @@ impl<'a> Project<'a> {
     fn choices(
         &self,
         pairs: &Pairs,
+        saved: Option<&str>,
         unavailable: impl Fn(&Pair) -> Option<ModelUnavailable>,
     ) -> Vec<HarnessChoice> {
         let descriptions = crate::harness::registered_descriptions();
         pairs.choices(
             &EnabledHarnesses::of(&descriptions, self.experimental),
+            saved,
             unavailable,
         )
     }
 
     fn runs_anthropic_model(&self, pairs: &Pairs, pair: &DefaultPair) -> bool {
-        let of_an_account = configurations_of(&self.settings)
-            .iter()
-            .any(|entry| entry.id == pair.configuration_id && entry.kind.is_anthropic());
         let any_model = DefaultPair {
             model: None,
             ..pair.clone()
         };
         let model = pair.model.as_deref().unwrap_or(DEFAULT_MODEL_ALIAS);
-        of_an_account
+        is_of_an_account(&self.settings, pair)
             && pairs.contains(&any_model)
             && crate::harness::registered_plugin(&pair.harness)
                 .is_some_and(|plugin| plugin.validate_model(model).is_ok())
@@ -542,6 +572,12 @@ pub(crate) fn configurations_of(settings: &ProjectSettings) -> Vec<Configuration
         (None, Some(view)) => LlmSettings::from_config(&view).configurations().to_vec(),
         (None, None) => Vec::new(),
     }
+}
+
+fn is_of_an_account(settings: &ProjectSettings, pair: &DefaultPair) -> bool {
+    configurations_of(settings)
+        .iter()
+        .any(|entry| entry.id == pair.configuration_id && entry.kind.is_anthropic())
 }
 
 fn models_of(harness: &str, configuration: &Configuration) -> Vec<String> {
@@ -1357,6 +1393,73 @@ mod tests {
                 by_policy: true,
             })]
         );
+    }
+
+    fn save_model(dir: &Path, model: &str) {
+        let config = crate::claude_home::claude_config_dir(dir, "acme");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("settings.json"),
+            format!(r#"{{"model":"{model}"}}"#),
+        )
+        .unwrap();
+    }
+
+    fn account_default(choices: &[HarnessChoice]) -> &speedwave_llm_config::ModelChoice {
+        choices[0]
+            .models
+            .iter()
+            .find(|choice| choice.model.is_none())
+            .unwrap()
+    }
+
+    #[test]
+    fn the_account_default_names_the_saved_model_until_it_is_made_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        save_model(dir.path(), "fable");
+
+        let before = harness_choices_in(dir.path(), "acme").unwrap();
+        set_default_selection_in(dir.path(), "acme", "claude-code", "vendor/x").unwrap();
+        let kept = harness_choices_in(dir.path(), "acme").unwrap();
+        set_default_pair_in(dir.path(), "acme", &pair(None, "anthropic")).unwrap();
+        let after = harness_choices_in(dir.path(), "acme").unwrap();
+
+        for choices in [&before, &kept] {
+            assert_eq!(
+                account_default(choices).saved_model.as_deref(),
+                Some("claude-fable-5-2")
+            );
+        }
+        assert_eq!(account_default(&after).saved_model, None);
+        assert_eq!(
+            default_pair_in(dir.path(), "acme").unwrap(),
+            Some(pair(None, "anthropic"))
+        );
+    }
+
+    #[test]
+    fn a_saved_model_claude_code_does_not_take_is_no_saved_model() {
+        let dir = tempfile::tempdir().unwrap();
+        for foreign in ["llama3.3", "default", ""] {
+            save_model(dir.path(), foreign);
+            assert_eq!(saved_model_in(dir.path(), "acme"), None, "{foreign:?}");
+        }
+    }
+
+    #[test]
+    fn the_account_default_cannot_be_picked_under_a_pinned_model() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+
+        let choices = under_policy(dir.path(), &pinning(ANTHROPIC_MODELS[1].id, "anthropic"))
+            .harness_choices()
+            .unwrap();
+
+        assert!(account_default(&choices)
+            .unavailable
+            .as_ref()
+            .is_some_and(|why| why.by_policy));
     }
 
     #[test]
