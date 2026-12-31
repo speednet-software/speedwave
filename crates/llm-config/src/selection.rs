@@ -606,7 +606,9 @@ mod tests {
             ..default.clone()
         };
 
-        let named = found.matching(&default).map(|pair| pair.configuration_name.clone());
+        let named = found
+            .matching(&default)
+            .map(|pair| pair.configuration_name.clone());
 
         assert_eq!(named, Some("ChatGPT subscription".to_string()));
         assert_eq!(found.matching(&unlisted), None);
