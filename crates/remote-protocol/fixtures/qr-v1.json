@@ -68,6 +68,11 @@
     },
     {
       "expected_error": "Malformed",
+      "name": "fields as an array",
+      "text": "[1,\"locate\",null,null,null,null,[\"192.168.1.20\",\"fd00::20\"],49213,\"MacBook Kamila\"]"
+    },
+    {
+      "expected_error": "Malformed",
       "name": "unknown key",
       "text": "{\"x\":1,\"v\":1,\"kind\":\"locate\",\"method\":null,\"pairing_id\":null,\"pair_secret\":null,\"desktop_pub\":null,\"addrs\":[\"192.168.1.20\",\"fd00::20\"],\"port\":49213,\"name\":\"MacBook Kamila\"}"
     },

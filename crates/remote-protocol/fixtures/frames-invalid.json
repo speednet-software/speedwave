@@ -178,6 +178,17 @@
   },
   {
     "direction": "client_to_server",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "[1,\"client.hello\",\"c1\",null,{\"app_version\":\"1.0.0\",\"capabilities\":[],\"client_nonce\":\"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A\",\"eph_pub\":\"BJDpXgXK07eIHjs3prrbx0O50qzpk87Lm2TCQXuXMNYjaznLndtaUzzo0W3uMhiZswHOKGI6njm38OGDHPo_mt0\",\"mode\":\"pair\",\"pairing_id\":\"WlpaWlpaWlpaWlpaWlpaWg\",\"protocol_max\":1,\"protocol_min\":1}]"
+    ],
+    "key": null,
+    "name": "handshake envelope as an array",
+    "pad_to_bytes": null,
+    "stage": "handshake"
+  },
+  {
+    "direction": "client_to_server",
     "expected_error": "FRAME_TOO_LARGE",
     "frames": [
       "{\"v\":1,\"type\":\"client.hello\",\"id\":\"c1\",\"re\":null,\"body\":{\"protocol_min\":1,\"protocol_max\":1,\"app_version\":\"1.0.0\",\"capabilities\":[],\"mode\":\"pair\",\"pairing_id\":\"WlpaWlpaWlpaWlpaWlpaWg\",\"client_nonce\":\"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A\",\"eph_pub\":\"BJDpXgXK07eIHjs3prrbx0O50qzpk87Lm2TCQXuXMNYjaznLndtaUzzo0W3uMhiZswHOKGI6njm38OGDHPo_mt0\"}}"
@@ -228,6 +239,17 @@
     ],
     "key": "k_c2s",
     "name": "history.page with a limit of 31",
+    "pad_to_bytes": null,
+    "stage": "session"
+  },
+  {
+    "direction": "client_to_server",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"seq\":0,\"ct\":\"SkmnyD31csM6YTD19D5yrUPk-OIyw87S7s-c46sRQ8-smiQHxxag-FZwgajkkw\"}"
+    ],
+    "key": "k_c2s",
+    "name": "inner frame as an array",
     "pad_to_bytes": null,
     "stage": "session"
   },
@@ -364,6 +386,17 @@
     "name": "repeated id before auth.ok",
     "pad_to_bytes": null,
     "stage": "handshake"
+  },
+  {
+    "direction": "client_to_server",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "[1,0,\"akmjwyL6NZpsYmz29yhl-xzo97hjm4KLoMrUuuxuvJ0pAdiaNGLEYWbaL2z4Y9Lh4EhmNWw9RVQdlvw5dP86Q0ahcA_5nw\"]"
+    ],
+    "key": "k_c2s",
+    "name": "sealed envelope as an array",
+    "pad_to_bytes": null,
+    "stage": "session"
   },
   {
     "direction": "client_to_server",

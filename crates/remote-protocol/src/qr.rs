@@ -6,7 +6,7 @@ use speedwave_secure_channel::{nullable, Bytes, PairingId, PublicKey};
 
 use crate::codes::{PairMethod, QrKind};
 use crate::consts::MAX_QR_ADDRS;
-use crate::wire::HostAddr;
+use crate::wire::{is_object_text, HostAddr};
 
 /// Reason a QR text is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +70,9 @@ pub struct QrPayload {
 impl QrPayload {
     /// Reads and checks the text of a code.
     pub fn parse(text: &str) -> Result<Self, QrError> {
+        is_object_text(text.as_bytes())
+            .then_some(())
+            .ok_or(QrError::Malformed)?;
         let payload: Self = serde_json::from_str(text).map_err(|_| QrError::Malformed)?;
         payload.check().map(|()| payload)
     }
@@ -283,6 +286,30 @@ mod tests {
         assert_eq!(QrPayload::parse(&short_secret), Err(QrError::Malformed));
         let padded_id = PAIR.replace("WlpaWlpaWlpaWlpaWlpaWg", "WlpaWlpaWlpaWlpaWlpaWg==");
         assert_eq!(QrPayload::parse(&padded_id), Err(QrError::Malformed));
+    }
+
+    #[test]
+    fn the_fields_as_an_array_are_refused_although_the_derive_would_read_them() {
+        let object: Value = serde_json::from_str(PAIR).unwrap();
+        let fields = [
+            "v",
+            "kind",
+            "method",
+            "pairing_id",
+            "pair_secret",
+            "desktop_pub",
+            "addrs",
+            "port",
+            "name",
+        ];
+        let array = Value::Array(fields.iter().map(|key| object[*key].clone()).collect());
+        let text = array.to_string();
+        assert!(serde_json::from_str::<QrPayload>(&text).is_ok());
+        assert_eq!(QrPayload::parse(&text), Err(QrError::Malformed));
+        assert_eq!(
+            QrPayload::parse(&format!(" \n{text}")),
+            Err(QrError::Malformed)
+        );
     }
 
     #[test]

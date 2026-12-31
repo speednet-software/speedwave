@@ -8,6 +8,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use serde_json::Value;
 use speedwave_remote_protocol::{
     auth_transcript_hash, desktop_pairing_key_pair, device_auth_proof, match_device_proof,
@@ -17,6 +19,7 @@ use speedwave_remote_protocol::{
     FrameType, InstallId, Level, PairTranscript, PairingId, PairingKey, PublicKey, QrPayload,
     SharedSecret, MAX_FRAME_BYTES, MAX_HANDSHAKE_FRAME_BYTES, MAX_PAIRINGS,
 };
+use speedwave_secure_channel::{push_lp, seal};
 
 fn fixture(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -192,6 +195,91 @@ fn every_valid_frame_is_accepted_and_rebuilt_byte_for_byte() {
         events_seen.len(),
         speedwave_remote_protocol::EventKind::ALL.len()
     );
+}
+
+fn array_of(text: &str, keys: &[&str]) -> String {
+    let object: Value = serde_json::from_str(text).unwrap();
+    Value::Array(keys.iter().map(|key| object[*key].clone()).collect()).to_string()
+}
+
+fn sealed_array_text(key: &AeadKey, inner_array: &str) -> String {
+    let mut aad = b"speedwave-remote-frame-v1".to_vec();
+    push_lp(&mut aad, b"1");
+    push_lp(&mut aad, b"0");
+    let sealed = seal(key, 0, &aad, inner_array.as_bytes()).unwrap();
+    format!(
+        "{{\"v\":1,\"seq\":0,\"ct\":\"{}\"}}",
+        URL_SAFE_NO_PAD.encode(sealed)
+    )
+}
+
+#[test]
+fn every_strict_parser_refuses_the_array_form_of_what_it_reads() {
+    let crypto = fixture("crypto-v1.json");
+    let valid = fixture("frames-valid.json");
+    let mut bodies = BTreeSet::new();
+    for case in valid.as_array().unwrap() {
+        let name = text(case, "name");
+        let frame_text = text(case, "frame");
+        let frame = receiver(&crypto, case)
+            .receive(frame_text.as_bytes())
+            .unwrap();
+        let body: Value = serde_json::from_str(&frame.body.to_text().unwrap()).unwrap();
+        let fields = Value::Array(body.as_object().unwrap().values().cloned().collect());
+        assert!(
+            Body::parse(frame.frame_type(), &fields.to_string()).is_err(),
+            "{name}: body"
+        );
+        bodies.insert(frame.frame_type());
+        let array = match key(&crypto, case) {
+            None => array_of(frame_text, &["v", "type", "id", "re", "body"]),
+            Some(_) => array_of(frame_text, &["v", "seq", "ct"]),
+        };
+        assert_eq!(
+            receiver(&crypto, case)
+                .receive(array.as_bytes())
+                .err()
+                .map(|e| e.code().as_str()),
+            Some("BAD_FRAME"),
+            "{name}: envelope"
+        );
+        if let Some(key) = key(&crypto, case) {
+            let inner = array_of(text(case, "inner"), &["type", "id", "re", "body"]);
+            let forged = sealed_array_text(&key, &inner);
+            assert_eq!(
+                receiver(&crypto, case)
+                    .receive(forged.as_bytes())
+                    .err()
+                    .map(|e| e.code().as_str()),
+                Some("BAD_FRAME"),
+                "{name}: inner frame"
+            );
+        }
+    }
+    assert_eq!(bodies.len(), FrameType::ALL.len());
+    let qr = fixture("qr-v1.json");
+    for case in qr["valid"].as_array().unwrap() {
+        let array = array_of(
+            text(case, "text"),
+            &[
+                "v",
+                "kind",
+                "method",
+                "pairing_id",
+                "pair_secret",
+                "desktop_pub",
+                "addrs",
+                "port",
+                "name",
+            ],
+        );
+        assert_eq!(
+            QrPayload::parse(&array),
+            Err(speedwave_remote_protocol::QrError::Malformed),
+            "{}",
+            text(case, "name")
+        );
+    }
 }
 
 #[test]

@@ -1012,6 +1012,11 @@ fn padded(mut case: Value, bytes: usize) -> Value {
     case
 }
 
+fn as_array(text: &str, keys: &[&str]) -> String {
+    let object: Value = serde_json::from_str(text).unwrap();
+    Value::Array(keys.iter().map(|key| object[*key].clone()).collect()).to_string()
+}
+
 fn flip_first_ct_char(frame: &str) -> String {
     let at = frame.find("\"ct\":\"").unwrap() + "\"ct\":\"".len();
     let first = &frame[at..=at];
@@ -1322,6 +1327,27 @@ fn invalid_frames(valid: &[Value], d: &Derived) -> Vec<Value> {
             BadFrame,
         ),
         invalid(
+            "handshake envelope as an array",
+            ToServer,
+            None,
+            vec![as_array(&pair_hello, &["v", "type", "id", "re", "body"])],
+            BadFrame,
+        ),
+        invalid(
+            "sealed envelope as an array",
+            ToServer,
+            k_c2s,
+            vec![as_array(&projects_list, &["v", "seq", "ct"])],
+            BadFrame,
+        ),
+        invalid(
+            "inner frame as an array",
+            ToServer,
+            k_c2s,
+            vec![seal_c2s(&as_array(&projects_list_inner, &["type", "id", "re", "body"]))],
+            BadFrame,
+        ),
+        invalid(
             "body that is not an object",
             ToServer,
             None,
@@ -1546,6 +1572,11 @@ fn qr_vector(d: &Derived) -> Value {
             "name": "port 0",
             "text": with(&locate, "\"port\":49213", "\"port\":0"),
             "expected_error": "PortZero",
+        }),
+        json!({
+            "name": "fields as an array",
+            "text": as_array(&locate, &["v", "kind", "method", "pairing_id", "pair_secret", "desktop_pub", "addrs", "port", "name"]),
+            "expected_error": "Malformed",
         }),
         json!({
             "name": "unknown key",

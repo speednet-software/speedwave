@@ -12,7 +12,7 @@ use speedwave_secure_channel::{nullable, open, push_lp, seal, AeadKey};
 use crate::body::Body;
 use crate::codes::{Direction, ErrorCode, FrameType, Stage};
 use crate::consts::{MAX_FRAME_BYTES, MAX_HANDSHAKE_FRAME_BYTES, MAX_SEQ, PROTOCOL_CURRENT};
-use crate::wire::FrameId;
+use crate::wire::{is_object_text, FrameId};
 
 const AAD_LABEL: &[u8] = b"speedwave-remote-frame-v1";
 const SEALED_TEXT_PATTERN: &str = "^[A-Za-z0-9_-]{22,}$";
@@ -174,6 +174,7 @@ impl FrameReceiver {
     pub fn receive(&mut self, bytes: &[u8]) -> Result<Frame, FrameError> {
         let stage = stage_of(self.key.as_ref());
         ensure(bytes.len() <= max_bytes(stage), FrameError::TooLarge)?;
+        ensure(is_object_text(bytes), FrameError::Malformed)?;
         let wire = match self.key.as_ref() {
             None => read_handshake(bytes),
             Some(key) => self.read_sealed(key, bytes),
@@ -218,6 +219,7 @@ impl FrameReceiver {
             .map_err(|_| FrameError::Malformed)?;
         let plaintext = open(key, envelope.seq, &aad(envelope.v, envelope.seq), &sealed)
             .map_err(|_| FrameError::BadTag)?;
+        ensure(is_object_text(&plaintext), FrameError::Malformed)?;
         let inner =
             serde_json::from_slice::<InnerFrame>(&plaintext).map_err(|_| FrameError::Malformed)?;
         Ok(Wire {
@@ -496,14 +498,90 @@ mod tests {
         );
     }
 
+    fn array_of(text: &str, keys: &[&str]) -> String {
+        let object: serde_json::Value =
+            serde_json::from_str(text).unwrap_or_else(|_| panic!("object"));
+        serde_json::Value::Array(keys.iter().map(|key| object[*key].clone()).collect()).to_string()
+    }
+
+    fn bye() -> Body {
+        Body::Bye(ByeBody {
+            reason: ByeReason::Policy,
+        })
+    }
+
+    #[test]
+    fn a_handshake_envelope_as_an_array_is_refused_although_the_derive_would_read_it() {
+        let mut sender = FrameSender::new(Direction::ServerToClient);
+        let text = sender
+            .send(id("a"), None, &bye())
+            .unwrap_or_else(|_| panic!("send"));
+        let array = array_of(&text, &["v", "type", "id", "re", "body"]);
+        assert!(serde_json::from_str::<HandshakeEnvelope>(&array).is_ok());
+        let mut receiver = FrameReceiver::new(Direction::ServerToClient);
+        assert_eq!(
+            receiver.receive(array.as_bytes()),
+            Err(FrameError::Malformed)
+        );
+        assert!(receiver.receive(text.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn a_sealed_envelope_as_an_array_is_refused_although_the_derive_would_read_it() {
+        let mut sender = FrameSender::new(Direction::ServerToClient);
+        sender.authenticate(key(1));
+        let text = sender
+            .send(id("a"), None, &bye())
+            .unwrap_or_else(|_| panic!("send"));
+        let array = array_of(&text, &["v", "seq", "ct"]);
+        assert!(serde_json::from_str::<SealedEnvelope>(&array).is_ok());
+        let mut receiver = FrameReceiver::new(Direction::ServerToClient);
+        receiver.authenticate(key(1));
+        assert_eq!(
+            receiver.receive(array.as_bytes()),
+            Err(FrameError::Malformed)
+        );
+        assert!(receiver.receive(text.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn an_inner_frame_as_an_array_is_refused_although_the_derive_would_read_it() {
+        let mut sender = FrameSender::new(Direction::ServerToClient);
+        sender.authenticate(key(1));
+        let text = sender
+            .send(id("a"), None, &bye())
+            .unwrap_or_else(|_| panic!("send"));
+        let envelope: SealedEnvelope =
+            serde_json::from_str(&text).unwrap_or_else(|_| panic!("envelope"));
+        let sealed = URL_SAFE_NO_PAD
+            .decode(&envelope.ct)
+            .unwrap_or_else(|_| panic!("base64url"));
+        let plaintext = open(&key(1), 0, &aad(1, 0), &sealed).unwrap_or_else(|_| panic!("open"));
+        let inner = String::from_utf8(plaintext).unwrap_or_else(|_| panic!("utf-8"));
+        let array = array_of(&inner, &["type", "id", "re", "body"]);
+        assert!(serde_json::from_str::<InnerFrame>(&array).is_ok());
+        let resealed =
+            seal(&key(1), 0, &aad(1, 0), array.as_bytes()).unwrap_or_else(|_| panic!("seal"));
+        let forged = serde_json::to_string(&SealedEnvelope {
+            v: 1,
+            seq: 0,
+            ct: URL_SAFE_NO_PAD.encode(resealed),
+        })
+        .unwrap_or_else(|_| panic!("envelope text"));
+        let mut receiver = FrameReceiver::new(Direction::ServerToClient);
+        receiver.authenticate(key(1));
+        assert_eq!(
+            receiver.receive(forged.as_bytes()),
+            Err(FrameError::Malformed)
+        );
+        assert!(receiver.receive(text.as_bytes()).is_ok());
+    }
+
     #[test]
     fn a_refused_send_does_not_use_a_seq() {
         let mut sender = FrameSender::new(Direction::ServerToClient);
         sender.authenticate(key(1));
-        let bye = Body::Bye(ByeBody {
-            reason: ByeReason::Policy,
-        });
-        assert!(sender.send(id("a"), None, &bye).is_ok());
+        assert!(sender.send(id("a"), None, &bye()).is_ok());
         assert_eq!(sender.next_seq, Some(1));
         let from_client = Body::AuthProof(crate::body::ProofBody {
             proof: speedwave_secure_channel::Digest::new([0; 32]),

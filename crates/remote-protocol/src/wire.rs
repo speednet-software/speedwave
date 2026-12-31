@@ -148,6 +148,10 @@ checked_string!(
     is_host_addr
 );
 
+pub(crate) fn is_object_text(text: &[u8]) -> bool {
+    text.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,6 +275,16 @@ mod tests {
             "0192.168.1.20",
         ] {
             assert!(HostAddr::new(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_text_that_starts_with_an_opening_brace_is_an_object() {
+        for good in ["{}", " \n\t\r{\"a\":1}", "{"] {
+            assert!(is_object_text(good.as_bytes()), "{good:?}");
+        }
+        for bad in ["", " ", "[]", " [{}]", "null", "1", "\"{\"", "x{"] {
+            assert!(!is_object_text(bad.as_bytes()), "{bad:?}");
         }
     }
 
