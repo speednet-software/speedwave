@@ -6243,14 +6243,14 @@ services:
 
     #[test]
     #[serial_test::serial(host_addressing)]
-    fn test_proxy_injection_anthropic_oauth() {
+    fn test_proxy_injection_anthropic_oauth_with_pii_policy() {
         let data_dir = tempfile::tempdir().unwrap();
-        let config = ResolvedClaudeConfig {
+        let config = with_pii_policy(ResolvedClaudeConfig {
             env: crate::defaults::base_env(),
             flags: default_flags(),
             llm: v2_llm("anthropic", None, None),
             ..Default::default()
-        };
+        });
         let yaml = render_compose_isolated(
             data_dir.path(),
             "test-project",
@@ -6265,7 +6265,7 @@ services:
         assert!(
             env.iter()
                 .any(|e| e == "ANTHROPIC_BASE_URL=http://proxy:4000"),
-            "oauth sessions must use the passthrough route, got: {env:?}"
+            "oauth sessions with a PII policy must get the passthrough route in the env, got: {env:?}"
         );
         assert!(
             !env.iter()
