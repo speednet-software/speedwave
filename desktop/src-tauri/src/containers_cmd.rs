@@ -1,5 +1,5 @@
 use speedwave_runtime::api::config;
-use speedwave_runtime::api::settings::{self, Effective, Limits, ProjectSettings, SettingsError};
+use speedwave_runtime::api::settings::{self, Effective, ProjectSettings, SettingsError};
 
 use crate::project_cmd::{
     begin_project_list_change, check_registered_project, hold_project_for_apply,
@@ -8,7 +8,7 @@ use crate::project_cmd::{
 use crate::reconcile::{SharedIdeBridge, SharedMcpOs};
 use crate::setup_wizard;
 use crate::types::{
-    check_project, CustomPolicyDto, LlmConfigResponse, PiiRuleInfo, SecurityPolicyResponse,
+    check_project, CustomPolicyDto, PiiRuleInfo, SecurityPolicyResponse,
     SecurityPolicyTemplateInfo, SecurityPolicyUpdate, TelemetryConfigResponse,
     TelemetryConfigUpdate, TelemetryLocks,
 };
@@ -568,47 +568,6 @@ pub async fn factory_reset(
     app.restart();
 }
 
-#[tauri::command]
-pub fn get_llm_config(project: String) -> Result<LlmConfigResponse, String> {
-    let stored = loaded_project(&project)?
-        .map(|loaded| loaded.settings)
-        .unwrap_or_default();
-    Ok(llm_config_response(
-        speedwave_runtime::api::consts::data_dir(),
-        &project,
-        &stored,
-        &crate::llm_cmd::load_limits()?,
-    ))
-}
-
-fn llm_config_response(
-    data_dir: &std::path::Path,
-    project: &str,
-    stored: &ProjectSettings,
-    limits: &Limits,
-) -> LlmConfigResponse {
-    let mut llm = stored.llm_view().unwrap_or_default();
-    llm.sync_has_api_key_from_disk_in(data_dir, project);
-    let managed_by_policy = speedwave_runtime::api::llm_policy::restrict_llm(&mut llm, limits);
-    let default_base_url = llm
-        .provider
-        .as_deref()
-        .and_then(speedwave_runtime::api::compose::default_base_url);
-
-    if let Some(ref url) = llm.base_url {
-        let normalized = speedwave_runtime::api::compose::strip_trailing_v1(url);
-        if let Err(e) = crate::llm_cmd::validate_llm_base_url(&normalized) {
-            log::warn!("stored base_url '{url}' fails current SSRF policy: {e}");
-        }
-    }
-
-    LlmConfigResponse {
-        llm,
-        default_base_url,
-        managed_by_policy,
-    }
-}
-
 #[derive(serde::Serialize, Debug)]
 pub struct ActiveProviderSummary {
     pub provider_id: String,
@@ -1127,64 +1086,6 @@ fn update_security_policy_in(
     }
 }
 
-fn apply_set_provider_model(
-    project: &mut ProjectSettings,
-    provider_id: &str,
-    model: &str,
-    context_tokens: Option<u32>,
-) -> anyhow::Result<()> {
-    let trimmed = model.trim();
-    if trimmed.is_empty() {
-        return Err(anyhow::anyhow!("model must not be empty"));
-    }
-    let mut llm = project
-        .llm_view()
-        .ok_or_else(|| anyhow::anyhow!("provider '{provider_id}' not in config"))?;
-    let entry = llm
-        .providers
-        .iter_mut()
-        .find(|p| p.id == provider_id)
-        .ok_or_else(|| anyhow::anyhow!("provider '{provider_id}' not in config"))?;
-    if entry.kind.is_anthropic() {
-        return Err(anyhow::anyhow!(
-            "'{provider_id}' is Anthropic - model changes are session-only via /model, not saved"
-        ));
-    }
-    let window = context_tokens.filter(|&n| n > 0);
-    if window.is_some() || entry.model.as_deref() != Some(trimmed) {
-        entry.context_tokens = window;
-    }
-    entry.model = Some(trimmed.to_string());
-    if llm
-        .active
-        .as_ref()
-        .is_some_and(|a| a.provider_id == provider_id)
-    {
-        if let Some(active) = llm.active.as_mut() {
-            active.model = Some(trimmed.to_string());
-        }
-    }
-    config::sync_llm_legacy_fields(&mut llm);
-    project.set_llm_view(&llm);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn set_provider_model(
-    project_id: String,
-    provider_id: String,
-    model: String,
-    context_tokens: Option<u32>,
-) -> Result<(), String> {
-    log::info!(
-        "setting provider model project_id={project_id} provider_id={provider_id} context_tokens={context_tokens:?}"
-    );
-    crate::settings_edit::edit_project(&project_id, |stored| {
-        apply_set_provider_model(stored, &provider_id, &model, context_tokens)
-            .map_err(|e| e.to_string())
-    })
-}
-
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -1195,7 +1096,6 @@ mod tests {
     use super::*;
     use crate::types::{CustomPolicyDtoInput, SecurityPolicyCustomPatternInput};
     use config::{ClaudeOverrides, LlmConfig};
-    use speedwave_secret_store::{SecretName, SecretStore};
 
     #[test]
     fn list_anthropic_models_serves_the_whole_catalog_without_a_1m_row_flag() {
@@ -1217,75 +1117,6 @@ mod tests {
 
     fn alpha_settings() -> ProjectSettings {
         ProjectSettings::default()
-    }
-
-    fn llm_of(project: &ProjectSettings) -> LlmConfig {
-        project.llm_view().unwrap()
-    }
-
-    fn claude_with_local_model(model: &str) -> ClaudeOverrides {
-        ClaudeOverrides {
-            env: None,
-            settings: None,
-            llm: Some(LlmConfig {
-                schema_version: Some(config::LLM_SCHEMA_VERSION),
-                providers: vec![speedwave_runtime::api::config::LlmProviderEntry {
-                    id: "local".to_string(),
-                    kind: speedwave_runtime::api::config::LlmProviderKind::Local,
-                    base_url: Some("http://localhost:11434".to_string()),
-                    model: Some(model.to_string()),
-                    has_api_key: false,
-                    context_tokens: None,
-                    has_custom_headers: false,
-                }],
-                active: Some(speedwave_runtime::api::config::LlmActive {
-                    provider_id: "local".to_string(),
-                    model: Some(model.to_string()),
-                }),
-                ..Default::default()
-            }),
-        }
-    }
-
-    fn local_model_settings(model: &str) -> ProjectSettings {
-        ProjectSettings {
-            claude: Some(claude_with_local_model(model)),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn the_llm_form_reads_key_presence_from_its_own_projects_tokens() {
-        let tmp = tempfile::tempdir().unwrap();
-        SecretStore::open(tmp.path())
-            .unwrap()
-            .write(
-                &SecretName::llm_provider_key("beta", "local").unwrap(),
-                "sk-b",
-            )
-            .unwrap();
-        let stored = local_model_settings("llama-beta");
-
-        let named = llm_config_response(tmp.path(), "beta", &stored, &Limits::default());
-        let other = llm_config_response(tmp.path(), "alpha", &stored, &Limits::default());
-
-        assert!(named.llm.providers[0].has_api_key);
-        assert!(!other.llm.providers[0].has_api_key);
-    }
-
-    #[test]
-    fn the_llm_form_of_a_project_without_llm_settings_loads_empty() {
-        let tmp = tempfile::tempdir().unwrap();
-
-        let empty = llm_config_response(
-            tmp.path(),
-            "gamma",
-            &ProjectSettings::default(),
-            &Limits::default(),
-        );
-
-        assert!(empty.llm.providers.is_empty());
-        assert!(empty.llm.active.is_none());
     }
 
     #[test]
@@ -1370,18 +1201,6 @@ mod tests {
         settings::load_in(data_dir, project).unwrap().settings
     }
 
-    fn anthropic_entry_with_model(model: &str) -> config::LlmProviderEntry {
-        config::LlmProviderEntry {
-            id: "anthropic".to_string(),
-            kind: config::LlmProviderKind::AnthropicOauth,
-            base_url: None,
-            model: Some(model.to_string()),
-            has_api_key: false,
-            context_tokens: None,
-            has_custom_headers: false,
-        }
-    }
-
     fn openrouter_entry() -> config::LlmProviderEntry {
         config::LlmProviderEntry {
             id: "openrouter".to_string(),
@@ -1399,59 +1218,6 @@ mod tests {
             provider_id: id.to_string(),
             model: None,
         }
-    }
-
-    fn stored_with_providers(active: &str) -> ProjectSettings {
-        ProjectSettings {
-            claude: Some(ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(LlmConfig {
-                    schema_version: Some(config::LLM_SCHEMA_VERSION),
-                    providers: vec![
-                        anthropic_entry_with_model("claude-opus-4-6"),
-                        openrouter_entry(),
-                    ],
-                    active: Some(active_provider(active)),
-                    ..Default::default()
-                }),
-            }),
-            ..Default::default()
-        }
-    }
-
-    fn provider_ids(llm: &LlmConfig) -> Vec<&str> {
-        llm.providers.iter().map(|p| p.id.as_str()).collect()
-    }
-
-    #[test]
-    fn under_the_policy_the_llm_form_gets_the_restricted_config_and_the_managed_flag() {
-        let tmp = tempfile::tempdir().unwrap();
-        let stored = stored_with_providers("openrouter");
-        let policy = crate::llm_cmd::test_support::llm_egress_policy();
-
-        let resp = llm_config_response(tmp.path(), "alpha", &stored, &policy);
-
-        assert_eq!(provider_ids(&resp.llm), vec!["anthropic"]);
-        assert!(resp.llm.active.is_none());
-        assert_eq!(
-            serde_json::to_value(&resp).unwrap()["managed_by_policy"],
-            true
-        );
-    }
-
-    #[test]
-    fn without_the_policy_the_llm_form_keeps_every_provider_and_omits_the_flag() {
-        let tmp = tempfile::tempdir().unwrap();
-        let stored = stored_with_providers("openrouter");
-
-        let resp = llm_config_response(tmp.path(), "alpha", &stored, &Limits::default());
-
-        assert_eq!(provider_ids(&resp.llm), vec!["anthropic", "openrouter"]);
-        assert!(serde_json::to_value(&resp)
-            .unwrap()
-            .get("managed_by_policy")
-            .is_none());
     }
 
     #[test]
@@ -1475,212 +1241,6 @@ mod tests {
         speedwave_runtime::api::llm_policy::restrict_settings(&mut stored, &policy);
 
         assert!(active_provider_summary_from(&stored).is_err());
-    }
-
-    fn v2_entry(
-        id: &str,
-        kind: speedwave_runtime::api::config::LlmProviderKind,
-        base_url: Option<&str>,
-    ) -> speedwave_runtime::api::config::LlmProviderEntry {
-        speedwave_runtime::api::config::LlmProviderEntry {
-            id: id.to_string(),
-            kind,
-            base_url: base_url.map(str::to_string),
-            model: None,
-            has_api_key: false,
-            context_tokens: None,
-            has_custom_headers: false,
-        }
-    }
-
-    fn cfg_with_providers(
-        active_provider_id: &str,
-        active_model: Option<&str>,
-        providers: Vec<speedwave_runtime::api::config::LlmProviderEntry>,
-    ) -> ProjectSettings {
-        ProjectSettings {
-            claude: Some(ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(LlmConfig {
-                    schema_version: Some(speedwave_runtime::api::config::LLM_SCHEMA_VERSION),
-                    providers,
-                    active: Some(speedwave_runtime::api::config::LlmActive {
-                        provider_id: active_provider_id.to_string(),
-                        model: active_model.map(str::to_string),
-                    }),
-                    ..Default::default()
-                }),
-            }),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn apply_set_provider_model_happy_path_sets_entry_and_syncs_active() {
-        use speedwave_runtime::api::config::LlmProviderKind as K;
-        let mut cfg = cfg_with_providers(
-            "openrouter",
-            Some("anthropic/claude-sonnet-4-6"),
-            vec![v2_entry("openrouter", K::OpenRouter, None)],
-        );
-        apply_set_provider_model(&mut cfg, "openrouter", "anthropic/claude-opus-4-8", None)
-            .unwrap();
-        let llm = llm_of(&cfg);
-        let entry = llm.providers.iter().find(|p| p.id == "openrouter").unwrap();
-        assert_eq!(entry.model.as_deref(), Some("anthropic/claude-opus-4-8"));
-        assert_eq!(
-            llm.active.as_ref().unwrap().model.as_deref(),
-            Some("anthropic/claude-opus-4-8"),
-            "active pointer must follow the entry it points at"
-        );
-    }
-
-    #[test]
-    fn apply_set_provider_model_unknown_provider_id_errors() {
-        use speedwave_runtime::api::config::LlmProviderKind as K;
-        let mut cfg = cfg_with_providers(
-            "openrouter",
-            None,
-            vec![v2_entry("openrouter", K::OpenRouter, None)],
-        );
-        let err = apply_set_provider_model(&mut cfg, "ghost", "some-model", None).unwrap_err();
-        assert!(err.to_string().contains("ghost"), "got: {err}");
-    }
-
-    #[test]
-    fn apply_set_provider_model_rejects_anthropic_provider() {
-        use speedwave_runtime::api::config::LlmProviderKind as K;
-        let mut cfg = cfg_with_providers(
-            "anthropic",
-            None,
-            vec![v2_entry("anthropic", K::AnthropicOauth, None)],
-        );
-        let err =
-            apply_set_provider_model(&mut cfg, "anthropic", "claude-opus-4-8", None).unwrap_err();
-        assert!(err.to_string().contains("session-only"), "got: {err}");
-    }
-
-    #[test]
-    fn apply_set_provider_model_rejects_empty_model() {
-        use speedwave_runtime::api::config::LlmProviderKind as K;
-        let mut cfg = cfg_with_providers(
-            "local",
-            None,
-            vec![v2_entry("local", K::Local, Some("http://127.0.0.1:11434"))],
-        );
-        let err = apply_set_provider_model(&mut cfg, "local", "   ", None).unwrap_err();
-        assert!(err.to_string().contains("model"), "got: {err}");
-    }
-
-    #[test]
-    fn apply_set_provider_model_rejects_anthropic_provider_regardless_of_model_shape() {
-        use speedwave_runtime::api::config::LlmProviderKind as K;
-        let mut cfg = cfg_with_providers(
-            "anthropic",
-            None,
-            vec![v2_entry("anthropic", K::AnthropicOauth, None)],
-        );
-        let err =
-            apply_set_provider_model(&mut cfg, "anthropic", "openrouter/x", None).unwrap_err();
-        assert!(err.to_string().contains("session-only"), "got: {err}");
-    }
-
-    #[test]
-    fn apply_set_provider_model_does_not_sync_active_when_pointer_targets_other_provider() {
-        use speedwave_runtime::api::config::LlmProviderKind as K;
-        let mut cfg = cfg_with_providers(
-            "anthropic",
-            None,
-            vec![
-                v2_entry("anthropic", K::AnthropicOauth, None),
-                v2_entry("local", K::Local, Some("http://127.0.0.1:11434")),
-            ],
-        );
-        apply_set_provider_model(&mut cfg, "local", "llama3.3", None).unwrap();
-        let llm = llm_of(&cfg);
-        assert_eq!(
-            llm.active.as_ref().unwrap().provider_id,
-            "anthropic",
-            "active still points at anthropic, unaffected by the local entry write"
-        );
-        assert_eq!(
-            llm.providers
-                .iter()
-                .find(|p| p.id == "local")
-                .unwrap()
-                .model
-                .as_deref(),
-            Some("llama3.3")
-        );
-    }
-
-    #[test]
-    fn apply_set_provider_model_sequential_calls_last_write_wins() {
-        use speedwave_runtime::api::config::LlmProviderKind as K;
-        let mut cfg = cfg_with_providers(
-            "local",
-            Some("llama3.3"),
-            vec![v2_entry("local", K::Local, Some("http://127.0.0.1:11434"))],
-        );
-        apply_set_provider_model(&mut cfg, "local", "mixtral", None).unwrap();
-        apply_set_provider_model(&mut cfg, "local", "llama4", None).unwrap();
-        let llm = llm_of(&cfg);
-        assert_eq!(
-            llm.providers
-                .iter()
-                .find(|p| p.id == "local")
-                .unwrap()
-                .model
-                .as_deref(),
-            Some("llama4"),
-            "the later call must win"
-        );
-        assert_eq!(
-            llm.active.as_ref().unwrap().model.as_deref(),
-            Some("llama4")
-        );
-    }
-
-    #[test]
-    fn a_picked_model_persists_on_the_entry() {
-        let mut stored = local_model_settings("llama-old");
-
-        apply_set_provider_model(&mut stored, "local", "llama-new", None).unwrap();
-
-        let entry = &llm_of(&stored).providers[0];
-        assert_eq!(entry.model.as_deref(), Some("llama-new"));
-    }
-
-    #[test]
-    fn a_picked_model_syncs_legacy_flat_fields() {
-        let mut stored = local_model_settings("llama-old");
-
-        apply_set_provider_model(&mut stored, "local", "llama-new", None).unwrap();
-
-        let llm = llm_of(&stored);
-        assert_eq!(
-            llm.provider.as_deref(),
-            Some("local"),
-            "legacy flat provider field must be synced from the new active entry"
-        );
-        assert_eq!(
-            llm.model.as_deref(),
-            Some("llama-new"),
-            "legacy flat model field must be synced from the new active entry"
-        );
-    }
-
-    #[test]
-    fn apply_set_provider_model_whitespace_only_model_is_rejected_like_empty() {
-        use speedwave_runtime::api::config::LlmProviderKind as K;
-        let mut cfg = cfg_with_providers(
-            "local",
-            None,
-            vec![v2_entry("local", K::Local, Some("http://127.0.0.1:11434"))],
-        );
-        let err = apply_set_provider_model(&mut cfg, "local", "   \t  ", None).unwrap_err();
-        assert!(err.to_string().contains("model"), "got: {err}");
     }
 
     #[test]
@@ -1763,94 +1323,11 @@ mod tests {
     }
 
     #[test]
-    fn model_selector_takes_the_slider_order_from_the_summary_not_from_a_level_count() {
-        let ts = include_str!(
-            "../../src/src/app/chat/composer/model-selector/model-selector.component.ts"
-        );
-        assert!(
-            !ts.contains("length === 5"),
-            "the slider order comes from EFFORT_LEVELS via ActiveProviderSummary.effort_levels"
-        );
-        assert!(ts.contains("summary()?.effort_levels"));
-    }
-
-    #[test]
     fn active_provider_summary_none_when_unconfigured() {
         let cfg = alpha_settings();
 
         let err = active_provider_summary_from(&cfg).unwrap_err();
         assert!(err.contains("no active provider"), "got: {err}");
-    }
-
-    fn local_entry_with(
-        model: &str,
-        window: Option<u32>,
-    ) -> speedwave_runtime::api::config::LlmProviderEntry {
-        let mut entry = v2_entry(
-            "local",
-            speedwave_runtime::api::config::LlmProviderKind::Local,
-            Some("https://litellm.example"),
-        );
-        entry.model = Some(model.to_string());
-        entry.context_tokens = window;
-        entry
-    }
-
-    fn local_window(cfg: &ProjectSettings) -> Option<u32> {
-        llm_of(cfg).providers[0].context_tokens
-    }
-
-    #[test]
-    fn a_picked_model_saves_its_window() {
-        let mut cfg = cfg_with_providers(
-            "local",
-            Some("qwen3.8-27b"),
-            vec![local_entry_with("qwen3.8-27b", None)],
-        );
-        apply_set_provider_model(&mut cfg, "local", "gemma-4-26b-a4b", Some(262_144)).unwrap();
-        assert_eq!(local_window(&cfg), Some(262_144));
-    }
-
-    #[test]
-    fn a_picked_model_without_a_known_window_drops_the_previous_models_window() {
-        let mut cfg = cfg_with_providers(
-            "local",
-            Some("gemma-4-26b-a4b"),
-            vec![local_entry_with("gemma-4-26b-a4b", Some(262_144))],
-        );
-        apply_set_provider_model(&mut cfg, "local", "qwen3-coder-30b", None).unwrap();
-        assert_eq!(local_window(&cfg), None);
-
-        let mut zero = cfg_with_providers(
-            "local",
-            Some("gemma-4-26b-a4b"),
-            vec![local_entry_with("gemma-4-26b-a4b", Some(262_144))],
-        );
-        apply_set_provider_model(&mut zero, "local", "qwen3-coder-30b", Some(0)).unwrap();
-        assert_eq!(local_window(&zero), None, "a zero window reads as unknown");
-    }
-
-    #[test]
-    fn re_picking_the_same_model_without_a_window_keeps_its_window() {
-        let mut cfg = cfg_with_providers(
-            "local",
-            Some("gemma-4-26b-a4b"),
-            vec![local_entry_with("gemma-4-26b-a4b", Some(262_144))],
-        );
-        apply_set_provider_model(&mut cfg, "local", "gemma-4-26b-a4b", None).unwrap();
-        assert_eq!(local_window(&cfg), Some(262_144));
-    }
-
-    #[test]
-    fn a_picked_window_reaches_the_entry_and_the_active_legacy_field() {
-        let mut stored = local_model_settings("llama-old");
-
-        apply_set_provider_model(&mut stored, "local", "gemma-4-26b-a4b", Some(262_144)).unwrap();
-
-        let llm = llm_of(&stored);
-        let entry = llm.providers.iter().find(|p| p.id == "local").unwrap();
-        assert_eq!(entry.context_tokens, Some(262_144));
-        assert_eq!(llm.context_tokens, Some(262_144));
     }
 
     use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;

@@ -12,8 +12,6 @@ import { SettingsDirtyService } from './settings-dirty.service';
 function setupMockTauri(mockTauri: MockTauriService): void {
   mockTauri.invokeHandler = async (cmd: string) => {
     switch (cmd) {
-      case 'get_llm_config':
-        return { provider: 'anthropic', model: null, base_url: null, default_base_url: null };
       case 'get_update_settings':
         return { auto_check: true, check_interval_hours: 24 };
       case 'get_platform':

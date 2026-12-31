@@ -413,7 +413,7 @@ pub fn canonicalize_local_base_url(url: &str) -> String {
 
 /// Returns the default base URL for a known local model provider.
 /// `"local"` defaults to the Ollama port.
-pub fn default_base_url(provider: &str) -> Option<String> {
+pub(crate) fn default_base_url(provider: &str) -> Option<String> {
     let host = consts::HOST_GATEWAY_ALIAS;
     match provider {
         "ollama" | "local" => Some(format!("http://{host}:11434")),

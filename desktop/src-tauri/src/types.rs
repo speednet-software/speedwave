@@ -23,16 +23,6 @@ pub(crate) struct BundleReconcileStatus {
     pub(crate) applied_bundle_id: Option<String>,
 }
 
-#[derive(Serialize)]
-pub(crate) struct LlmConfigResponse {
-    #[serde(flatten)]
-    pub(crate) llm: speedwave_runtime::api::config::LlmConfig,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) default_base_url: Option<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) managed_by_policy: bool,
-}
-
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AuthReadiness {
@@ -580,50 +570,6 @@ mod tests {
                 svc.config_key
             );
         }
-    }
-
-    #[test]
-    fn llm_config_response_flattens_inner_llm_at_top_level() {
-        let resp = LlmConfigResponse {
-            llm: speedwave_runtime::api::config::LlmConfig {
-                provider: Some("ollama".to_string()),
-                model: Some("qwen3:35b".to_string()),
-                base_url: Some("http://localhost:11434".to_string()),
-                context_tokens: Some(32_768),
-                has_api_key: false,
-                has_custom_headers: false,
-                ..Default::default()
-            },
-            default_base_url: Some("http://host.docker.internal:11434".to_string()),
-            managed_by_policy: false,
-        };
-        let json = serde_json::to_value(&resp).unwrap();
-        assert_eq!(json["provider"], "ollama");
-        assert_eq!(json["model"], "qwen3:35b");
-        assert_eq!(json["base_url"], "http://localhost:11434");
-        assert_eq!(json["context_tokens"], 32_768);
-        assert_eq!(
-            json["default_base_url"],
-            "http://host.docker.internal:11434"
-        );
-        assert!(
-            json.get("llm").is_none(),
-            "llm wrapper must not appear: {json}"
-        );
-    }
-
-    #[test]
-    fn llm_config_response_omits_context_tokens_when_unset() {
-        let resp = LlmConfigResponse {
-            llm: speedwave_runtime::api::config::LlmConfig::default(),
-            default_base_url: None,
-            managed_by_policy: false,
-        };
-        let json = serde_json::to_string(&resp).unwrap();
-        assert!(
-            !json.contains("context_tokens"),
-            "context_tokens must be skipped when None, got: {json}"
-        );
     }
 
     #[test]

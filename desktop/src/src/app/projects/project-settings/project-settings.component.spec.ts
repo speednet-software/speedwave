@@ -23,8 +23,6 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
 function setupMockTauri(mockTauri: MockTauriService): void {
   mockTauri.invokeHandler = async (cmd: string) => {
     switch (cmd) {
-      case 'get_llm_config':
-        return { provider: 'anthropic', model: null, base_url: null, default_base_url: null };
       case 'get_auth_status':
         return { api_key_configured: false, oauth_authenticated: false };
       case 'get_access_settings':

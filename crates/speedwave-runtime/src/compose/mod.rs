@@ -57,9 +57,10 @@ pub(crate) use session_env::{
 
 pub use security_check::{SecurityCheck, SecurityExpectedPaths, SecurityRule, SecurityViolation};
 
+pub(crate) use llm::default_base_url;
 pub use llm::{
-    anthropic_login_unset_keys, canonicalize_local_base_url, default_base_url,
-    ensure_provider_selected, read_local_llm_token_opt_in, strip_trailing_v1, validate_base_url,
+    anthropic_login_unset_keys, canonicalize_local_base_url, ensure_provider_selected,
+    read_local_llm_token_opt_in, strip_trailing_v1, validate_base_url,
 };
 
 pub(crate) use networks::{

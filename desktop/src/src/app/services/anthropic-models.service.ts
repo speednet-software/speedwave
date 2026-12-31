@@ -1,6 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { TauriService } from './tauri.service';
-import { listAnthropicModels, setProviderModel } from './tauri-commands.generated';
+import { listAnthropicModels } from './tauri-commands.generated';
 import { LoggerService } from './logger.service';
 import { AnthropicModel } from '../models/llm';
 import { canonicalModelId } from '../models/model-picker';
@@ -87,28 +87,5 @@ export class AnthropicModelsService {
   resetForTesting(): void {
     this.cache = null;
     this.inflight = null;
-  }
-
-  /**
-   * Narrow write-through for the composer's model selector: mutates exactly
-   * one provider's model under the config lock (`set_provider_model`), never
-   * the full-form settings save. Rejected server-side for Anthropic entries.
-   * @param projectId - Project this write applies to.
-   * @param providerId - `LlmProviderEntry.id` to update.
-   * @param model - New model id (wire-shaped per the id triad).
-   * @param contextTokens - The model's context window from discovery, or null when unknown.
-   */
-  async setProviderModel(
-    projectId: string,
-    providerId: string,
-    model: string,
-    contextTokens: number | null
-  ): Promise<void> {
-    await setProviderModel<void>(this.tauri, {
-      projectId,
-      providerId,
-      model,
-      contextTokens,
-    });
   }
 }

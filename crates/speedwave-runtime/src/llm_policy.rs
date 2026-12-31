@@ -1,16 +1,7 @@
-use crate::config::{LlmConfig, ANTHROPIC_PROVIDER_ID};
+use crate::config::ANTHROPIC_PROVIDER_ID;
 use crate::settings::{Limits, ProjectSettings};
 
 pub(crate) const MANAGED_LLM_ERROR: &str = "LLM providers are managed by your organization.";
-
-/// Restricts the config to Anthropic under the policy; true when the policy applies.
-pub fn restrict_llm(llm: &mut LlmConfig, limits: &Limits) -> bool {
-    let restricted = limits.restricts_llm_to_anthropic();
-    if restricted {
-        llm.restrict_to_anthropic();
-    }
-    restricted
-}
 
 /// Restricts the LLM settings.
 pub fn restrict_settings(settings: &mut ProjectSettings, limits: &Limits) {
@@ -32,7 +23,7 @@ pub fn ensure_provider_allowed(limits: &Limits, provider_id: &str) -> Result<(),
 #[expect(clippy::unwrap_used, reason = "test fixtures")]
 mod tests {
     use super::*;
-    use crate::config::{LlmActive, LlmProviderEntry, LlmProviderKind};
+    use crate::config::{LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind};
 
     const REFUSAL: &str = "LLM providers are managed by your organization.";
 
@@ -78,27 +69,6 @@ mod tests {
             active: Some(active("openrouter")),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn restrict_llm_keeps_only_anthropic_under_the_policy_and_reports_it() {
-        let mut llm = stored_llm();
-
-        let restricted = restrict_llm(&mut llm, &policy());
-
-        assert!(restricted);
-        assert_eq!(ids(&llm.providers), vec!["anthropic"]);
-        assert!(llm.active.is_none());
-    }
-
-    #[test]
-    fn restrict_llm_changes_nothing_without_the_policy() {
-        let mut llm = stored_llm();
-
-        assert!(!restrict_llm(&mut llm, &Limits::default()));
-
-        assert_eq!(ids(&llm.providers), vec!["anthropic", "openrouter"]);
-        assert!(llm.active.is_some());
     }
 
     #[test]

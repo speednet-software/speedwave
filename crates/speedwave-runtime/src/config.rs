@@ -406,7 +406,7 @@ fn quarantine_foreign_anthropic_models(llm: &mut LlmConfig) {
 
 /// Downgrade story (one release): derive the legacy flat fields from the
 /// active v2 entry so an older Speedwave reading this config keeps working.
-pub fn sync_llm_legacy_fields(llm: &mut LlmConfig) {
+pub(crate) fn sync_llm_legacy_fields(llm: &mut LlmConfig) {
     let Some(active) = llm.active.clone() else {
         return;
     };

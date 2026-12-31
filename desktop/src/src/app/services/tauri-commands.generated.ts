@@ -22,10 +22,8 @@ export type CommandName =
   | 'retry_bundle_reconcile'
   | 'check_containers_running'
   | 'factory_reset'
-  | 'get_llm_config'
   | 'get_active_provider_summary'
   | 'list_anthropic_models'
-  | 'set_provider_model'
   | 'get_secret_store_status'
   | 'reset_secret_store'
   | 'get_access_settings'
@@ -266,10 +264,6 @@ export function factoryReset<T = unknown>(tauri: TauriInvoker, ...rest: CommandR
   return tauri.invoke<T>('factory_reset', ...rest);
 }
 
-export function getLlmConfig<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
-  return tauri.invoke<T>('get_llm_config', ...rest);
-}
-
 export function getActiveProviderSummary<T = unknown>(
   tauri: TauriInvoker,
   ...rest: CommandRest
@@ -282,13 +276,6 @@ export function listAnthropicModels<T = unknown>(
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('list_anthropic_models', ...rest);
-}
-
-export function setProviderModel<T = unknown>(
-  tauri: TauriInvoker,
-  ...rest: CommandRest
-): Promise<T> {
-  return tauri.invoke<T>('set_provider_model', ...rest);
 }
 
 export function getSecretStoreStatus<T = unknown>(

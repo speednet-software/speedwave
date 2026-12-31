@@ -151,7 +151,7 @@ pub mod api {
         pub use crate::compose::{
             anthropic_login_unset_keys, browser_endpoint_bearer, browser_url_state,
             canonicalize_local_base_url, compose_output_path_in, container_facing_port,
-            container_facing_port_for, default_base_url, ensure_provider_selected, host_addressing,
+            container_facing_port_for, ensure_provider_selected, host_addressing,
             host_bind_address, host_bind_port_for_container_facing, host_bridges_from_disk,
             invalidate_host_addressing_cache, mirror_relay_port, ner_url_state,
             prepare_ide_lock_dir, read_local_llm_token_opt_in, recorded_pii_ner_service_in,
@@ -170,13 +170,12 @@ pub mod api {
     pub mod config {
         pub use crate::config::{
             is_foreign_anthropic_model, is_local_provider, migrate_llm, resolve_claude_config,
-            resolve_integrations, resolve_project_config, resolve_telemetry,
-            sync_llm_legacy_fields, AnthropicEvidence, ClaudeOverrides, IntegrationConfig,
-            IntegrationsConfig, LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind,
-            ManagedTelemetryConfig, NotificationPrefs, OsIntegrationsConfig, OtlpProtocol,
-            PiiPolicyDefinition, PiiPolicyUserConfig, ResolvedClaudeConfig,
-            ResolvedIntegrationsConfig, ResolvedTelemetry, SelectedIde, TelemetryConfig,
-            ANTHROPIC_PROVIDER_ID, LLM_SCHEMA_VERSION, LOCAL_PROVIDERS,
+            resolve_integrations, resolve_project_config, resolve_telemetry, AnthropicEvidence,
+            ClaudeOverrides, IntegrationConfig, IntegrationsConfig, LlmActive, LlmConfig,
+            LlmProviderEntry, LlmProviderKind, ManagedTelemetryConfig, NotificationPrefs,
+            OsIntegrationsConfig, OtlpProtocol, PiiPolicyDefinition, PiiPolicyUserConfig,
+            ResolvedClaudeConfig, ResolvedIntegrationsConfig, ResolvedTelemetry, SelectedIde,
+            TelemetryConfig, ANTHROPIC_PROVIDER_ID, LLM_SCHEMA_VERSION, LOCAL_PROVIDERS,
         };
     }
     /// Items of `consts` that other crates use.
@@ -283,7 +282,7 @@ pub mod api {
     }
     /// Items of `llm_policy` that other crates use.
     pub mod llm_policy {
-        pub use crate::llm_policy::{ensure_provider_allowed, restrict_llm, restrict_settings};
+        pub use crate::llm_policy::{ensure_provider_allowed, restrict_settings};
     }
     /// Items of `llm_configurations` that other crates use.
     pub mod llm_configurations {
