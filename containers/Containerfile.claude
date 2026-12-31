@@ -51,6 +51,7 @@ RUN CLAUDE_BIN=$(readlink -f /home/speedwave/.local/bin/claude) && \
     ln -sf /usr/local/bin/claude /home/speedwave/.local/bin/claude
 
 COPY --chmod=755 osc52-copy.sh /usr/local/bin/osc52-copy.sh
+COPY --chmod=755 url-to-clipboard.sh /usr/local/bin/url-to-clipboard.sh
 COPY --chmod=755 git-transport.sh /usr/local/bin/git-transport.sh
 COPY --chmod=755 git-credential-speedwave.sh /usr/local/bin/git-credential-speedwave.sh
 COPY --chmod=644 speedwave-secret-env.sh /usr/local/bin/speedwave-secret-env.sh
@@ -60,7 +61,9 @@ RUN ln -s osc52-copy.sh /usr/local/bin/pbcopy && \
     ln -s osc52-copy.sh /usr/local/bin/xsel && \
     ln -s osc52-copy.sh /usr/local/bin/wl-copy && \
     ln -s osc52-copy.sh /usr/local/bin/clip.exe && \
-    ln -s osc52-copy.sh /usr/local/bin/powershell.exe
+    ln -s osc52-copy.sh /usr/local/bin/powershell.exe && \
+    ln -s url-to-clipboard.sh /usr/local/bin/xdg-open
+ENV BROWSER=/usr/local/bin/url-to-clipboard.sh
 
 ARG TS_LANGUAGE_SERVER_VERSION=5.3.0
 ARG TYPESCRIPT_VERSION=6.0.3

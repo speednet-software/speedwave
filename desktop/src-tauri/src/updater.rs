@@ -287,6 +287,67 @@ impl DownloadProgress {
     }
 }
 
+#[derive(PartialEq)]
+enum AutoCheckState {
+    Disabled,
+    UpdateAvailable(String),
+    UpToDate,
+    Error(String),
+}
+
+pub fn spawn_auto_check(app_handle: AppHandle) -> tauri::async_runtime::JoinHandle<()> {
+    tauri::async_runtime::spawn(async move {
+        if cfg!(feature = "e2e") {
+            log::info!("update auto-check disabled in the e2e build");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        let mut last_state: Option<AutoCheckState> = None;
+
+        loop {
+            let mut settings = load_update_settings();
+            settings.normalize();
+            if !settings.auto_check {
+                if last_state != Some(AutoCheckState::Disabled) {
+                    log::info!("update auto-check disabled, sleeping");
+                    last_state = Some(AutoCheckState::Disabled);
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                continue;
+            }
+
+            let state = match check_for_update(&app_handle).await {
+                Ok(UpdateCheckOutcome::UpdateAvailable(info)) => {
+                    AutoCheckState::UpdateAvailable(info.version)
+                }
+                Ok(UpdateCheckOutcome::UpToDate) => AutoCheckState::UpToDate,
+                Err(e) => AutoCheckState::Error(e.to_string()),
+            };
+            if last_state.as_ref() != Some(&state) {
+                match &state {
+                    AutoCheckState::UpdateAvailable(v) => log::info!("new version available: {v}"),
+                    AutoCheckState::UpToDate => log::info!("update check: already up to date"),
+                    AutoCheckState::Error(e) => log::error!("update check failed: {e}"),
+                    AutoCheckState::Disabled => {}
+                }
+                last_state = Some(state);
+            }
+
+            let interval_secs = (settings.check_interval_hours as u64) * 3600;
+            let mut elapsed: u64 = 0;
+            while elapsed < interval_secs {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                elapsed += 60;
+                let current = load_update_settings();
+                if !current.auto_check {
+                    log::info!("auto-check disabled mid-sleep, breaking");
+                    break;
+                }
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -796,65 +857,4 @@ mod tests {
             );
         }
     }
-}
-
-#[derive(PartialEq)]
-enum AutoCheckState {
-    Disabled,
-    UpdateAvailable(String),
-    UpToDate,
-    Error(String),
-}
-
-pub fn spawn_auto_check(app_handle: AppHandle) -> tauri::async_runtime::JoinHandle<()> {
-    tauri::async_runtime::spawn(async move {
-        if cfg!(feature = "e2e") {
-            log::info!("update auto-check disabled in the e2e build");
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-        let mut last_state: Option<AutoCheckState> = None;
-
-        loop {
-            let mut settings = load_update_settings();
-            settings.normalize();
-            if !settings.auto_check {
-                if last_state != Some(AutoCheckState::Disabled) {
-                    log::info!("update auto-check disabled, sleeping");
-                    last_state = Some(AutoCheckState::Disabled);
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
-                continue;
-            }
-
-            let state = match check_for_update(&app_handle).await {
-                Ok(UpdateCheckOutcome::UpdateAvailable(info)) => {
-                    AutoCheckState::UpdateAvailable(info.version)
-                }
-                Ok(UpdateCheckOutcome::UpToDate) => AutoCheckState::UpToDate,
-                Err(e) => AutoCheckState::Error(e.to_string()),
-            };
-            if last_state.as_ref() != Some(&state) {
-                match &state {
-                    AutoCheckState::UpdateAvailable(v) => log::info!("new version available: {v}"),
-                    AutoCheckState::UpToDate => log::info!("update check: already up to date"),
-                    AutoCheckState::Error(e) => log::error!("update check failed: {e}"),
-                    AutoCheckState::Disabled => {}
-                }
-                last_state = Some(state);
-            }
-
-            let interval_secs = (settings.check_interval_hours as u64) * 3600;
-            let mut elapsed: u64 = 0;
-            while elapsed < interval_secs {
-                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                elapsed += 60;
-                let current = load_update_settings();
-                if !current.auto_check {
-                    log::info!("auto-check disabled mid-sleep, breaking");
-                    break;
-                }
-            }
-        }
-    })
 }

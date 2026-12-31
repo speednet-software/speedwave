@@ -105,12 +105,7 @@ describe('Setup Wizard — Full Flow', function () {
     await assertStepDone(1, 240_000);
   });
 
-  it('should complete build images (step 2)', async function () {
-    this.timeout(1_200_000);
-    await assertStepDone(2, 1_100_000);
-  });
-
-  it('should pause at create your first project (step 3) and show the modal', async function () {
+  it('should pause at create your first project (step 2) and show the modal', async function () {
     this.timeout(30_000);
 
     const modal = await $('[data-testid="create-project-modal"]');
@@ -124,7 +119,7 @@ describe('Setup Wizard — Full Flow', function () {
     expect(await submitBtn.isEnabled()).toBe(false);
 
     const steps = await $$('[data-testid="setup-step"]');
-    expect(await steps[3].getAttribute('data-status')).toBe('active');
+    expect(await steps[2].getAttribute('data-status')).toBe('active');
   });
 
   it('should fill the project form via the picker stub and create the project', async function () {
@@ -155,8 +150,13 @@ describe('Setup Wizard — Full Flow', function () {
     });
     await submitBtn.click();
 
-    await assertStepDone(3, 30_000);
+    await assertStepDone(2, 30_000);
     await clearDialogMock();
+  });
+
+  it('should complete build images (step 3)', async function () {
+    this.timeout(1_200_000);
+    await assertStepDone(3, 1_100_000);
   });
 
   it('should complete start containers (step 4)', async function () {

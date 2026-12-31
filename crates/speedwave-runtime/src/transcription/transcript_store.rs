@@ -1013,16 +1013,19 @@ fn retry_while_held<T>(
 }
 
 fn held_by_another_process(e: &std::io::Error) -> bool {
-    if e.kind() == std::io::ErrorKind::PermissionDenied {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
-        if let Some(code) = e.raw_os_error() {
-            return code == ERROR_SHARING_VIOLATION as i32 || code == ERROR_LOCK_VIOLATION as i32;
-        }
-    }
+    e.kind() == std::io::ErrorKind::PermissionDenied || is_lock_violation(e)
+}
+
+#[cfg(windows)]
+fn is_lock_violation(e: &std::io::Error) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+    e.raw_os_error().is_some_and(|code| {
+        code == ERROR_SHARING_VIOLATION as i32 || code == ERROR_LOCK_VIOLATION as i32
+    })
+}
+
+#[cfg(not(windows))]
+fn is_lock_violation(_: &std::io::Error) -> bool {
     false
 }
 

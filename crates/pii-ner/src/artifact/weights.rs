@@ -41,14 +41,13 @@ impl<'a> Weights<'a> {
     /// Reads an F32 tensor of exactly `shape` into a row-major vector.
     pub(crate) fn f32(&self, name: &str, shape: &[usize]) -> Result<Vec<f32>, LoadError> {
         let view = self.view(name, Dtype::F32, shape)?;
-        view.data()
-            .chunks_exact(4)
-            .map(|chunk| {
-                <[u8; 4]>::try_from(chunk)
-                    .map(f32::from_le_bytes)
-                    .map_err(|_| LoadError::Safetensors(format!("{name}: truncated f32 data")))
-            })
-            .collect()
+        let (chunks, rest) = view.data().as_chunks::<4>();
+        if !rest.is_empty() {
+            return Err(LoadError::Safetensors(format!(
+                "{name}: truncated f32 data"
+            )));
+        }
+        Ok(chunks.iter().copied().map(f32::from_le_bytes).collect())
     }
 
     /// Reads `{base}.weight.int8` `[rows, cols]` plus `{base}.weight.scale` `[rows]` and dequantizes.
