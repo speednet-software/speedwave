@@ -31,53 +31,6 @@ export interface DiscoverResult {
   messages_endpoint_ok?: boolean;
 }
 
-/** Fixed provider cards in the Settings section (ADR-073): anthropic + local. */
-export type ProviderCardId = 'anthropic' | 'local';
-
-/** Ids of the permanent remote provider rows rendered under the cards. */
-export type ExtraProviderId = 'openrouter';
-
-/** Radio target of the provider section: a card or a remote row. */
-export type ProviderTarget = ProviderCardId | ExtraProviderId;
-
-/** Legacy local-provider ids still accepted from persisted configs. */
-export type LegacyLocalProviderId = 'ollama' | 'lmstudio' | 'llamacpp';
-
-/** Value domain of the flat `provider` field: targets + unmigrated legacy ids. */
-export type FlatProviderId = ProviderTarget | LegacyLocalProviderId;
-
-export const LOCAL_PROVIDERS: ReadonlyArray<string> = ['ollama', 'lmstudio', 'llamacpp', 'local'];
-
-export const LEGACY_LOCAL_PROVIDERS: ReadonlyArray<string> = LOCAL_PROVIDERS.filter(
-  (p) => p !== 'local'
-);
-
-/**
- * Mirror of `speedwave_runtime::config::is_local_provider`.
- * @param provider - Provider id from `get_llm_config().provider` (may be null).
- */
-export function isLocalProvider(provider: string | null | undefined): boolean {
-  return !!provider && LOCAL_PROVIDERS.includes(provider);
-}
-
-/**
- * Mirror of Rust `LlmConfigResponse` (`get_llm_config` Tauri command).
- * Keep in sync with `LlmConfig` in `crates/speedwave-runtime/src/config.rs`.
- */
-export interface LlmConfigResponse {
-  provider: string | null;
-  model: string | null;
-  base_url: string | null;
-  default_base_url: string | null;
-  context_tokens?: number | null;
-  has_api_key?: boolean;
-  has_custom_headers?: boolean;
-  providers?: LlmProviderEntry[];
-  active?: LlmActive | null;
-  proxy_enabled?: boolean | null;
-  managed_by_policy?: boolean;
-}
-
 /**
  * Provider kind discriminator (ADR-073). Mirror of Rust `LlmProviderKind`;
  * drift guarded by `llm_provider_kind_matches_ts_union`.
@@ -85,28 +38,7 @@ export interface LlmConfigResponse {
 export type LlmProviderKind = 'anthropic_oauth' | 'anthropic_api_key' | 'local' | 'open_router';
 
 /**
- * One configured LLM provider (ADR-073 v2). Mirror of Rust `LlmProviderEntry`;
- * key VALUES never reach the frontend, only `has_api_key`.
- */
-export interface LlmProviderEntry {
-  id: string;
-  kind: LlmProviderKind;
-  base_url?: string | null;
-  model?: string | null;
-  has_api_key?: boolean;
-  context_tokens?: number | null;
-  has_custom_headers?: boolean;
-}
-
-/** Active provider+model selection (ADR-073). Mirror of Rust `LlmActive`. */
-export interface LlmActive {
-  provider_id: string;
-  model?: string | null;
-}
-
-/**
- * Mirror of Rust `containers_cmd::ActiveProviderSummary` (`get_active_provider_summary`).
- * `base_url` is required for local-provider discovery (never pass `provider_id` as a URL);
+ * Mirror of Rust `containers_cmd::ActiveProviderSummary` (`get_active_provider_summary`);
  * `effort_levels` is `defaults::EFFORT_LEVELS`, the effort slider order.
  */
 export interface ActiveProviderSummary {

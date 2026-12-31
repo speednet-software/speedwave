@@ -474,12 +474,12 @@ export class ProjectStateService {
   /**
    * Applies the pending changes of a project.
    * @param project - the project to apply
-   * @param expected - the plan id the user saw, or `null` for whatever is pending
+   * @param expected - the plan id the user saw
    * @param recreatesClaude - whether the plan recreates the claude container
    */
   async applyChanges(
     project: string | null,
-    expected: string | null,
+    expected: string,
     recreatesClaude: boolean
   ): Promise<ApplyChangesOutcome> {
     if (project === null || this.restarting) return 'skipped';
@@ -502,7 +502,7 @@ export class ProjectStateService {
 
   private async runApply(
     project: string,
-    expected: string | null,
+    expected: string,
     recreatesClaude: boolean
   ): Promise<ApplyChangesOutcome> {
     if (recreatesClaude) await this.notifyRestartBegin(project);
@@ -572,7 +572,7 @@ export class ProjectStateService {
     }
   }
 
-  private async attemptApply(project: string, expected: string | null): Promise<ApplyAttempt> {
+  private async attemptApply(project: string, expected: string): Promise<ApplyAttempt> {
     let attempt: ApplyAttempt = { outcome: 'failed', applied: [], error: '' };
     try {
       const result = await applyPendingChanges<ApplyOutcome>(this.tauri, { project, expected });

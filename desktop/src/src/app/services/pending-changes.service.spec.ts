@@ -387,7 +387,7 @@ describe('PendingChangesService', () => {
   it('reads the plan again after a model pick re-rendered the containers', async () => {
     plan = pendingWith('plan-9');
 
-    await projectState.applyChanges('test', null, true);
+    await projectState.applyChanges('test', 'plan-1', true);
 
     await vi.waitFor(() => expect(service.pending()?.plan.id).toBe('plan-9'));
   });
