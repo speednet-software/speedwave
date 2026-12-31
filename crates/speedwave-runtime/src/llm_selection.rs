@@ -277,7 +277,12 @@ pub(crate) fn default_choice_in(
 ) -> Result<Option<Pair>, SelectionError> {
     let pairs = available_pairs_in(data_dir, project)?;
     let default = default_pair_in(data_dir, project)?;
-    Ok(default.and_then(|pair| pairs.matching(&pair).cloned()))
+    Ok(default.and_then(|pair| {
+        pairs.matching(&pair).map(|listed| Pair {
+            model: pair.model.clone(),
+            ..listed.clone()
+        })
+    }))
 }
 
 /// Makes the pair a harness and a model (or `model@configuration`) name the project's default.
@@ -879,6 +884,19 @@ mod tests {
         assert_eq!(choice.harness, "claude-code");
         assert_eq!(choice.configuration_id, "anthropic");
         assert_eq!(choice.configuration_name, "Claude subscription");
+        assert_eq!(choice.model, None);
+    }
+
+    #[test]
+    fn the_default_choice_keeps_the_model_the_default_pins() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+        let first = first_anthropic_model();
+        set_default_selection_in(dir.path(), "acme", "claude-code", first).unwrap();
+
+        let choice = default_choice_in(dir.path(), "acme").unwrap().unwrap();
+
+        assert_eq!(choice.model.as_deref(), Some(first));
     }
 
     #[test]

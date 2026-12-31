@@ -307,7 +307,7 @@ pub mod api {
             launch_selection, resolve_selection, set_default_pair, set_default_selection,
             InteractiveLaunch, LaunchSelection, SelectionError,
         };
-        pub use speedwave_llm_config::{DefaultPair, HarnessChoice};
+        pub use speedwave_llm_config::{DefaultPair, HarnessChoice, Pair};
     }
     /// Items of `log_file` that other crates use.
     pub mod log_file {
