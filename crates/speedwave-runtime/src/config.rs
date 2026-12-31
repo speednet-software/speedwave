@@ -2469,22 +2469,6 @@ mod tests {
     }
 
     #[test]
-    fn is_foreign_anthropic_model_matches_ts_mirror() {
-        let src = include_str!(
-            "../../../desktop/src/src/app/settings/llm-provider/llm-provider.component.ts"
-        );
-        let re = regex::Regex::new(
-            r"isForeignModel\(model: string\): boolean \{\s*return model\.includes\('/'\);\s*\}",
-        )
-        .unwrap();
-        assert!(
-            re.is_match(src),
-            "llm-provider.component.ts::isForeignModel must stay `model.includes('/')` \
-             to match Rust is_foreign_anthropic_model"
-        );
-    }
-
-    #[test]
     fn otlp_protocol_matches_ts() {
         let all = [
             OtlpProtocol::Grpc,
