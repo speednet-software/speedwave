@@ -33,7 +33,6 @@ import {
   type ProjectStatus,
 } from '../services/project-state.service';
 import { UiStateService } from '../services/ui-state.service';
-import { FeatureFlagsService } from '../services/feature-flags.service';
 import { LlmPairsService } from '../services/llm-pairs.service';
 import type { ChatSelection, ModelChoice } from '../models/llm-configuration';
 import { WindowFocusService } from '../services/window-focus.service';
@@ -155,9 +154,9 @@ export class ChatComponent implements OnInit, OnDestroy {
   readonly restartConfirmOpen = signal(false);
   readonly restartConfirmBody = signal('');
 
-  readonly pairChangeOpen = signal(false);
-  readonly pairChangeTitle = signal('');
-  readonly pairChangeBody = signal('');
+  protected readonly pairChangeOpen = signal(false);
+  protected readonly pairChangeTitle = signal('');
+  protected readonly pairChangeBody = signal('');
   protected readonly pairChangeError = signal('');
   private pendingSelection: ChatSelection | null = null;
 
@@ -167,7 +166,7 @@ export class ChatComponent implements OnInit, OnDestroy {
     const pair = this.chatPair();
     const project = this.chat.activeTabProject();
     let others: ModelChoice[] = [];
-    if (pair && project && this.flags.enabled('experimental_harnesses')) {
+    if (pair && project) {
       others = (
         this.pairs.choices(project).find((h) => h.slug === pair.harness)?.models ?? []
       ).filter((m) => m.configuration_id !== pair.configuration_id);
@@ -198,7 +197,6 @@ export class ChatComponent implements OnInit, OnDestroy {
   private router = inject(Router);
   private log = inject(LoggerService);
   private readonly injector = inject(Injector);
-  private readonly flags = inject(FeatureFlagsService);
   private readonly pairs = inject(LlmPairsService);
   private readonly windowFocus = inject(WindowFocusService);
   private unsubProjectReady: (() => void) | null = null;
@@ -233,6 +231,11 @@ export class ChatComponent implements OnInit, OnDestroy {
 
     effect(() => {
       if (this.windowFocus.focused()) void this.chat.refreshChatPair();
+    });
+
+    effect(() => {
+      const project = this.chat.activeTabProject();
+      if (project) void this.loadPairs(project);
     });
 
     effect(() => {
@@ -625,28 +628,24 @@ export class ChatComponent implements OnInit, OnDestroy {
     await this.resetConversation();
   }
 
-  /** Confirms the harness change. */
-  async onPairChangeConfirm(): Promise<void> {
+  protected async onPairChangeConfirm(): Promise<void> {
     this.pairChangeOpen.set(false);
     await this.applyPairChange();
   }
 
-  /** Cancels the harness change. */
-  onPairChangeCancel(): void {
+  protected onPairChangeCancel(): void {
     this.pairChangeOpen.set(false);
     this.pendingSelection = null;
     this.cdr.markForCheck();
   }
 
-  /** Opens the LLM configurations of the project. */
-  async onSignInConfirm(): Promise<void> {
+  protected async onSignInConfirm(): Promise<void> {
     const project = this.chat.activeTabProject();
     this.signInDismissedFor.set(this.chatPair()?.configuration?.id ?? null);
     if (project) await this.router.navigateByUrl(projectSectionPath(project, 'llm'));
   }
 
-  /** Dismisses the sign-in dialog. */
-  onSignInDismiss(): void {
+  protected onSignInDismiss(): void {
     this.signInDismissedFor.set(this.chatPair()?.configuration?.id ?? null);
   }
 
@@ -715,6 +714,14 @@ export class ChatComponent implements OnInit, OnDestroy {
       this.log.error(`[chat] pair change failed: ${err instanceof Error ? err.name : 'error'}`);
       this.pairChangeError.set(err instanceof Error ? err.message : String(err));
       this.cdr.markForCheck();
+    }
+  }
+
+  private async loadPairs(project: string): Promise<void> {
+    try {
+      await this.pairs.load(project);
+    } catch (err) {
+      this.log.warn(`[chat] pair list failed: ${err instanceof Error ? err.name : 'error'}`);
     }
   }
 

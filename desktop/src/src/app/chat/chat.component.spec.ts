@@ -12,7 +12,6 @@ import { ChatStateService } from '../services/chat-state.service';
 import { ChatSessionStore } from '../services/chat-session-store';
 import { ProjectStateService } from '../services/project-state.service';
 import { UiStateService } from '../services/ui-state.service';
-import { LlmPairsService } from '../services/llm-pairs.service';
 import { LoggerService } from '../services/logger.service';
 import { TranscriptionService } from '../services/transcription.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
@@ -2756,11 +2755,18 @@ describe('ChatComponent', () => {
       await component.ngOnInit();
       fixture.detectChanges();
       await fixture.whenStable();
-      await TestBed.inject(LlmPairsService).load('test');
       await chatState.refreshChatPair();
       fixture.detectChanges();
       await fixture.whenStable();
       fixture.detectChanges();
+    }
+
+    function overlayText(): string {
+      return document.querySelector('[data-testid="pair-change-overlay"]')?.textContent ?? '';
+    }
+
+    function overlayButton(testid: string): HTMLElement {
+      return document.querySelector(`[data-testid="${testid}"]`) as HTMLElement;
     }
 
     function withConversation(): void {
@@ -2803,8 +2809,9 @@ describe('ChatComponent', () => {
       composerOf(fixture).harnessSelected.emit('codex');
       await fixture.whenStable();
 
-      expect(component.pairChangeOpen()).toBe(true);
-      expect(component.pairChangeTitle()).toContain('Codex');
+      fixture.detectChanges();
+
+      expect(overlayText()).toContain('Start a new chat with Codex?');
       expect(choose).not.toHaveBeenCalled();
       expect(chatState.messages).toHaveLength(1);
     });
@@ -2814,10 +2821,13 @@ describe('ChatComponent', () => {
       withConversation();
       const choose = vi.spyOn(chatState, 'chooseSelection');
       composerOf(fixture).harnessSelected.emit('codex');
+      fixture.detectChanges();
 
-      await component.onPairChangeConfirm();
+      overlayButton('pair-change-confirm').click();
+      await fixture.whenStable();
+      fixture.detectChanges();
 
-      expect(component.pairChangeOpen()).toBe(false);
+      expect(overlayText()).toBe('');
       expect(choose).toHaveBeenCalledWith({
         harness: 'codex',
         model: 'gpt-5',
@@ -2831,10 +2841,12 @@ describe('ChatComponent', () => {
       withConversation();
       const choose = vi.spyOn(chatState, 'chooseSelection');
       composerOf(fixture).harnessSelected.emit('codex');
+      fixture.detectChanges();
 
-      component.onPairChangeCancel();
+      overlayButton('pair-change-cancel').click();
+      fixture.detectChanges();
 
-      expect(component.pairChangeOpen()).toBe(false);
+      expect(overlayText()).toBe('');
       expect(choose).not.toHaveBeenCalled();
       expect(chatState.messages).toHaveLength(1);
     });
@@ -2845,8 +2857,9 @@ describe('ChatComponent', () => {
 
       composerOf(fixture).harnessSelected.emit('codex');
       await fixture.whenStable();
+      fixture.detectChanges();
 
-      expect(component.pairChangeOpen()).toBe(false);
+      expect(overlayText()).toBe('');
       expect(choose).toHaveBeenCalledWith({
         harness: 'codex',
         model: 'gpt-5',
@@ -2864,6 +2877,14 @@ describe('ChatComponent', () => {
         project: 'test',
         pair: { harness: 'claude-code', model: 'qwen', configuration_id: 'local' },
       });
+    });
+
+    it('offers the models of the other Claude Code configurations while the experimental harnesses flag is off', async () => {
+      await ready();
+
+      expect(composerOf(fixture).otherChoices()).toEqual([
+        { model: 'qwen', configuration_id: 'local', configuration_name: 'Local server' },
+      ]);
     });
 
     it('shows the sign-in dialog and keeps the messages when the configuration is signed out', async () => {

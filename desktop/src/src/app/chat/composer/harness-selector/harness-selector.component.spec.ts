@@ -5,6 +5,7 @@ import { By } from '@angular/platform-browser';
 import { HarnessSelectorComponent } from './harness-selector.component';
 import { TauriService } from '../../../services/tauri.service';
 import { FeatureFlagsService } from '../../../services/feature-flags.service';
+import { LlmPairsService } from '../../../services/llm-pairs.service';
 import { MockTauriService } from '../../../testing/mock-tauri.service';
 import { FakeFeatureFlagsService } from '../../../testing/fake-feature-flags.service';
 import type { HarnessChoice } from '../../../models/llm-configuration';
@@ -55,6 +56,7 @@ describe('HarnessSelectorComponent', () => {
         { provide: FeatureFlagsService, useValue: flags },
       ],
     }).compileComponents();
+    await TestBed.inject(LlmPairsService).load('proj');
     fixture = TestBed.createComponent(HarnessSelectorComponent);
     fixture.componentRef.setInput('projectId', 'proj');
     fixture.componentRef.setInput('harness', 'claude-code');

@@ -2,7 +2,6 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
-  effect,
   inject,
   input,
   output,
@@ -11,9 +10,8 @@ import {
 import { RouterLink } from '@angular/router';
 import { FeatureFlagsService } from '../../../services/feature-flags.service';
 import { LlmPairsService } from '../../../services/llm-pairs.service';
-import { LoggerService } from '../../../services/logger.service';
 
-/** Button before the model button that shows the tab's harness and lists the others. */
+/** Harness button of the composer. */
 @Component({
   selector: 'app-harness-selector',
   imports: [RouterLink],
@@ -95,7 +93,6 @@ import { LoggerService } from '../../../services/logger.service';
 export class HarnessSelectorComponent {
   private readonly flags = inject(FeatureFlagsService);
   private readonly pairs = inject(LlmPairsService);
-  private readonly log = inject(LoggerService);
 
   readonly projectId = input.required<string>();
   readonly harness = input('');
@@ -112,17 +109,6 @@ export class HarnessSelectorComponent {
   protected readonly currentName = computed(
     () => this.choices().find((c) => c.slug === this.harness())?.name ?? this.harness()
   );
-
-  constructor() {
-    effect(() => {
-      const project = this.projectId();
-      if (project && this.visible()) {
-        this.pairs.load(project).catch((e: unknown) => {
-          this.log.warn(`harness selector: load failed: ${e instanceof Error ? e.name : 'error'}`);
-        });
-      }
-    });
-  }
 
   protected select(slug: string): void {
     this.open.set(false);

@@ -214,36 +214,36 @@ export interface ModelSelection {
                       }
                     </span>
                   </span>
-                  @if (opt.promptPrice !== undefined) {
-                    <span class="text-[var(--ink-mute)]"
-                      >\${{ opt.promptPrice }}/\${{ opt.completionPrice }}</span
-                    >
-                  }
+                  <span class="flex shrink-0 items-center gap-3 text-[var(--ink-mute)]">
+                    @if (opt.promptPrice !== undefined) {
+                      <span>\${{ opt.promptPrice }}/\${{ opt.completionPrice }}</span>
+                    }
+                    @if (configurationName()) {
+                      <span>{{ configurationName() }}</span>
+                    }
+                  </span>
                 </button>
               }
-              @if (otherChoices().length > 0) {
-                <div
-                  data-testid="model-selector-other"
-                  class="mono border-t border-[var(--line)] px-3 pb-1 pt-2 text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+            }
+            @if (otherChoices().length > 0) {
+              <div
+                data-testid="model-selector-other"
+                class="mono border-t border-[var(--line)] px-3 pb-1 pt-2 text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+              >
+                Other configurations
+              </div>
+              @for (choice of otherChoices(); track choice.configuration_id + '|' + choice.model) {
+                <button
+                  type="button"
+                  [attr.data-testid]="
+                    'model-selector-pair-' + choice.configuration_id + '-' + (choice.model ?? '')
+                  "
+                  class="mono hover-bg flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-[11px] text-[var(--ink)]"
+                  (click)="selectPair(choice)"
                 >
-                  Other configurations
-                </div>
-                @for (
-                  choice of otherChoices();
-                  track choice.configuration_id + '|' + choice.model
-                ) {
-                  <button
-                    type="button"
-                    [attr.data-testid]="
-                      'model-selector-pair-' + choice.configuration_id + '-' + (choice.model ?? '')
-                    "
-                    class="mono hover-bg flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-[11px] text-[var(--ink)]"
-                    (click)="selectPair(choice)"
-                  >
-                    <span>{{ choice.model ?? 'account default' }}</span>
-                    <span class="text-[var(--ink-mute)]">{{ choice.configuration_name }}</span>
-                  </button>
-                }
+                  <span>{{ choice.model ?? 'account default' }}</span>
+                  <span class="text-[var(--ink-mute)]">{{ choice.configuration_name }}</span>
+                </button>
               }
             }
           </div>

@@ -7,6 +7,7 @@ import type { ModelChoice } from '../../../models/llm-configuration';
 
 describe('ModelSelectorComponent with configurations', () => {
   let fixture: ComponentFixture<ModelSelectorComponent>;
+  let discoveryFails: boolean;
 
   const summary = {
     provider_id: 'local',
@@ -35,12 +36,16 @@ describe('ModelSelectorComponent with configurations', () => {
   }
 
   beforeEach(async () => {
+    discoveryFails = false;
     const invoke = vi.fn(async (cmd: string) => {
       if (cmd === 'get_active_provider_summary') return summary;
       if (cmd === 'get_effort_pin') return null;
       if (cmd === 'get_model_pin') return null;
       if (cmd === 'get_chat_session_info') return { state: 'unavailable' };
-      if (cmd === 'discover_llm_models') return { models: [{ id: 'qwen' }] };
+      if (cmd === 'discover_llm_models') {
+        if (discoveryFails) throw new Error('offline');
+        return { models: [{ id: 'qwen' }] };
+      }
       if (cmd === 'list_anthropic_models') return [];
       if (cmd === 'list_model_picker') return null;
       throw new Error(`unexpected invoke: ${cmd}`);
@@ -61,6 +66,15 @@ describe('ModelSelectorComponent with configurations', () => {
     expect(text('composer-model-badge')).toContain('Local server');
   });
 
+  it("names the configuration next to each model of the tab's configuration", async () => {
+    fixture.debugElement
+      .query(By.css('[data-testid="composer-model-badge"]'))
+      .nativeElement.click();
+    await settle();
+
+    expect(text('model-selector-option-qwen')).toContain('Local server');
+  });
+
   it('lists the models of other configurations with their configuration name and emits the pick', async () => {
     const picked: ModelChoice[] = [];
     fixture.componentInstance.pairSelected.subscribe((choice) => picked.push(choice));
@@ -76,6 +90,17 @@ describe('ModelSelectorComponent with configurations', () => {
     row.nativeElement.click();
 
     expect(picked).toEqual([others[0]]);
+  });
+
+  it("still lists the other configurations when the models of the tab's configuration fail to load", async () => {
+    discoveryFails = true;
+    fixture.debugElement
+      .query(By.css('[data-testid="composer-model-badge"]'))
+      .nativeElement.click();
+    await settle();
+
+    expect(text('model-selector-error')).not.toBe('');
+    expect(text('model-selector-pair-anthropic-opus')).toContain('Anthropic subscription');
   });
 
   it('shows no other-configuration section when the harness has one configuration', async () => {
