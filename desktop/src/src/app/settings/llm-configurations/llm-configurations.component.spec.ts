@@ -352,6 +352,41 @@ describe('LlmConfigurationsComponent', () => {
     });
   });
 
+  it('stores the chosen model of an OpenRouter configuration', async () => {
+    backend.list.configurations[1] = { ...backend.list.configurations[1], model: 'vendor/old' };
+    await render();
+    await click('llm-action-edit', q('llm-config-openrouter'));
+    expect(q('llm-config-model')).toBeNull();
+    await click('llm-config-test');
+
+    const select = q<HTMLSelectElement>('llm-config-model');
+    select.value = 'qwen';
+    select.dispatchEvent(new Event('change'));
+    await settle();
+    await click('llm-config-save');
+
+    const [update] = called('update_llm_configuration');
+    expect(update).toMatchObject({
+      id: 'openrouter',
+      update: { model: 'qwen', context_tokens: 32000, clear_api_key: false },
+    });
+  });
+
+  it('leaves the model of a new OpenRouter configuration to the backend until one is chosen', async () => {
+    backend.kinds[1] = kind({ kind: 'open_router', name: 'OpenRouter' });
+    await render();
+    await click('llm-add-configuration');
+    await click('llm-add-open_router');
+    await type('llm-config-api-key', 'sk-or');
+    await click('llm-config-test');
+
+    expect(q<HTMLSelectElement>('llm-config-model').value).toBe('');
+    await click('llm-config-save');
+
+    const [add] = called('add_llm_configuration');
+    expect(add?.['configuration']).toMatchObject({ kind: 'open_router', model: null });
+  });
+
   it('tests a typed OpenAI key from the add form before it is saved', async () => {
     backend.kinds[1] = kind({ kind: 'openai_api_key', name: 'OpenAI API key' });
     await render();

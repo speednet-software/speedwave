@@ -108,7 +108,7 @@ const PROBED_PROVIDER: Partial<Record<ConfigurationKind, string>> = {
           <p class="mono mt-2 text-[11px] text-[var(--ink-mute)]" data-testid="llm-config-test-ok">
             Connection OK, {{ found.length }} models.
           </p>
-          @if (kind() === 'local') {
+          @if (storesModel()) {
             <label [class]="labelClass + ' mt-3'" for="llm-config-model">model</label>
             <select
               id="llm-config-model"
@@ -116,6 +116,9 @@ const PROBED_PROVIDER: Partial<Record<ConfigurationKind, string>> = {
               data-testid="llm-config-model"
               (change)="model.set(value($event))"
             >
+              @if (chosenModel() === '') {
+                <option value="" selected>default</option>
+              }
               @for (m of found; track m.id) {
                 <option [value]="m.id" [selected]="m.id === chosenModel()">{{ m.id }}</option>
               }
@@ -214,9 +217,13 @@ export class LlmConfigurationFormComponent {
   protected readonly keyPlaceholder = computed(() =>
     this.configuration()?.has_api_key ? 'saved, type to replace' : 'api key'
   );
-  protected readonly chosenModel = computed(
-    () => this.model() || this.configuration()?.model || this.models()?.[0]?.id || ''
+  protected readonly storesModel = computed(
+    () => this.mode() !== 'key' && (this.kind() === 'local' || this.kind() === 'open_router')
   );
+  protected readonly chosenModel = computed(() => {
+    const first = this.kind() === 'local' ? this.models()?.[0]?.id : undefined;
+    return this.model() || this.configuration()?.model || first || '';
+  });
   protected readonly canTest = computed(() => {
     let ready = true;
     if (this.kind() === 'local') ready = this.effectiveUrl() !== '';
@@ -316,9 +323,11 @@ export class LlmConfigurationFormComponent {
     if (this.name().trim() !== '') configuration.name = this.name().trim();
     if (this.kind() === 'local') {
       configuration.base_url = this.effectiveUrl();
+      configuration.custom_headers = blankToNull(this.customHeaders());
+    }
+    if (this.storesModel()) {
       configuration.model = this.chosenModel() || null;
       configuration.context_tokens = this.contextTokensOf(this.chosenModel());
-      configuration.custom_headers = blankToNull(this.customHeaders());
     }
     configuration.api_key = blankToNull(this.apiKey());
     return configuration;
@@ -334,10 +343,12 @@ export class LlmConfigurationFormComponent {
       if (this.name().trim() !== '') update.name = this.name().trim();
       if (this.kind() === 'local') {
         update.base_url = this.effectiveUrl();
-        update.model = this.chosenModel() || null;
-        update.context_tokens = this.contextTokensOf(this.chosenModel());
         update.custom_headers = blankToNull(this.customHeaders());
       }
+    }
+    if (this.storesModel()) {
+      update.model = this.chosenModel() || null;
+      update.context_tokens = this.contextTokensOf(this.chosenModel());
     }
     return update;
   }

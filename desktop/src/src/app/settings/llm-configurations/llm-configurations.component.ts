@@ -152,7 +152,7 @@ const NO_MODEL_LABEL = 'account default';
                     replace key
                   </button>
                 }
-                @if (config.kind === 'local') {
+                @if (config.kind === 'local' || config.kind === 'open_router') {
                   <button
                     type="button"
                     [class]="secondary"
