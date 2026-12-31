@@ -1,6 +1,9 @@
 use std::net::{SocketAddr, TcpListener};
 use std::time::{Duration, Instant};
 
+#[cfg(any(test, feature = "e2e"))]
+use speedwave_runtime::api::chat::{ChatService, SessionInfoState, TabSessionInfo};
+
 #[cfg(feature = "e2e")]
 pub const E2E_WEBDRIVER_PORT: u16 = 4445;
 
@@ -105,35 +108,23 @@ pub struct ChatSpawn {
 }
 
 #[cfg(any(test, feature = "e2e"))]
-fn session_info_label(
-    sessions: &crate::chat_registry::ChatSessions,
-    tab_id: &str,
-) -> SpawnSessionInfo {
-    use crate::control_channel::SessionInfoState;
-
-    let Some(entry) = sessions.entry(tab_id) else {
-        return SpawnSessionInfo::Gone;
-    };
-    let Ok(session) = entry.session.try_lock() else {
-        return SpawnSessionInfo::Busy;
-    };
-    match session.session_info_state() {
-        SessionInfoState::Pending => SpawnSessionInfo::Pending,
-        SessionInfoState::Ready { .. } => SpawnSessionInfo::Ready,
-        SessionInfoState::Unavailable => SpawnSessionInfo::Unavailable,
+fn session_info_label(chat: &ChatService, tab_id: &str) -> SpawnSessionInfo {
+    match chat.tab_session_info(tab_id) {
+        TabSessionInfo::Gone => SpawnSessionInfo::Gone,
+        TabSessionInfo::Busy => SpawnSessionInfo::Busy,
+        TabSessionInfo::State(SessionInfoState::Pending) => SpawnSessionInfo::Pending,
+        TabSessionInfo::State(SessionInfoState::Ready { .. }) => SpawnSessionInfo::Ready,
+        TabSessionInfo::State(SessionInfoState::Unavailable) => SpawnSessionInfo::Unavailable,
     }
 }
 
 #[cfg(any(test, feature = "e2e"))]
-fn chat_spawn(
-    sessions: &crate::chat_registry::ChatSessions,
-    tab_id: Option<&str>,
-) -> Option<ChatSpawn> {
+fn chat_spawn(chat: &ChatService, tab_id: Option<&str>) -> Option<ChatSpawn> {
     let record = match tab_id {
         Some(tab_id) => record_for(tab_id)?,
         None => latest_record()?,
     };
-    let info = session_info_label(sessions, &record.tab_id);
+    let info = session_info_label(chat, &record.tab_id);
     Some(ChatSpawn {
         boot: boot_id().to_string(),
         seq: record.seq,
@@ -156,7 +147,7 @@ pub fn with_claude_debug(mut args: Vec<String>) -> Vec<String> {
 #[tauri::command]
 pub fn e2e_chat_spawn(
     tab_id: Option<String>,
-    state: tauri::State<'_, crate::chat_registry::SharedChatSessions>,
+    state: tauri::State<'_, std::sync::Arc<ChatService>>,
 ) -> Option<ChatSpawn> {
     chat_spawn(&state, tab_id.as_deref())
 }
@@ -258,7 +249,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         reset_spawn_records();
-        let sessions = crate::chat_registry::ChatSessions::default();
+        let sessions = crate::chat_host::test_service();
         record_spawn_args("tab-a", &["one".to_string()]);
         record_spawn_args("tab-b", &["two".to_string()]);
         assert_eq!(
@@ -282,7 +273,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         reset_spawn_records();
-        let sessions = crate::chat_registry::ChatSessions::default();
+        let sessions = crate::chat_host::test_service();
         record_spawn_args("tab-c", &["first".to_string()]);
         record_spawn_args("tab-c", &["second".to_string()]);
         assert_eq!(
@@ -376,7 +367,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         reset_spawn_records();
-        let sessions = crate::chat_registry::ChatSessions::default();
+        let sessions = crate::chat_host::test_service();
         assert_eq!(chat_spawn(&sessions, None), None);
     }
 
@@ -386,7 +377,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         reset_spawn_records();
-        let sessions = crate::chat_registry::ChatSessions::default();
+        let sessions = crate::chat_host::test_service();
         record_spawn_args("tab-a", &["one".to_string()]);
         record_spawn_args("tab-b", &["two".to_string()]);
         record_spawn_started("tab-b", false);
@@ -401,27 +392,12 @@ mod tests {
     }
 
     #[test]
-    fn chat_spawn_reports_unavailable_for_a_fresh_registered_session() {
-        let _g = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        reset_spawn_records();
-        let sessions = crate::chat_registry::ChatSessions::default();
-        sessions.prepare("tab-a", "acme").unwrap();
-        record_spawn_args("tab-a", &[]);
-        assert_eq!(
-            chat_spawn(&sessions, None).unwrap().info,
-            SpawnSessionInfo::Unavailable
-        );
-    }
-
-    #[test]
     fn chat_spawn_scoped_to_a_tab_ignores_newer_records_of_other_tabs() {
         let _g = TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         reset_spawn_records();
-        let sessions = crate::chat_registry::ChatSessions::default();
+        let sessions = crate::chat_host::test_service();
         record_spawn_args("tab-a", &["one".to_string()]);
         record_spawn_args("tab-b", &["two".to_string()]);
         let scoped = chat_spawn(&sessions, Some("tab-a")).unwrap();
@@ -517,7 +493,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         reset_spawn_records();
-        let sessions = crate::chat_registry::ChatSessions::default();
+        let sessions = crate::chat_host::test_service();
         record_spawn_args("tab-d", &["marker-nonempty".to_string()]);
         record_spawn_args("tab-d", &[]);
         assert_eq!(

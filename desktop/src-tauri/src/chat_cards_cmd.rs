@@ -57,7 +57,7 @@ fn restorable(saved: OpenCards, registered: &[String]) -> OpenCards {
 }
 
 fn is_restorable(card: &OpenCard) -> bool {
-    crate::chat_registry::validate_tab_id(&card.card_id).is_ok()
+    speedwave_runtime::api::chat::validate_tab_id(&card.card_id).is_ok()
         && crate::types::check_project(&card.project).is_ok()
         && card.session_id.as_deref().is_none_or(is_session_id)
 }

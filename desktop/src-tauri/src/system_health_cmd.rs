@@ -7,7 +7,6 @@ use speedwave_runtime::api::stacks::{StackSnapshot, Stacks};
 use tauri::State;
 
 use crate::bridges::plugin_bridge_registry::PluginBridgeSnapshot;
-use crate::chat_registry::SharedChatSessions;
 use crate::health::HealthMonitor;
 use crate::reconcile::{SharedIdeBridge, SharedMcpOs};
 use crate::system_health::{self, HostHealth, LastProjects, StackRead, SystemHealthReport};
@@ -19,7 +18,7 @@ static LAST_FAILURES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new
 
 #[tauri::command]
 pub(crate) async fn get_system_health(
-    chats: State<'_, SharedChatSessions>,
+    chats: State<'_, std::sync::Arc<speedwave_runtime::api::chat::ChatService>>,
     last: State<'_, LastProjects>,
     ide_bridge: State<'_, SharedIdeBridge>,
 ) -> Result<SystemHealthReport, String> {
@@ -280,7 +279,7 @@ fn exec_healthy(rt: &LockedRuntime, project: &str) -> Result<(), String> {
     crate::containers_cmd::ensure_exec_healthy(
         rt,
         project,
-        &crate::chat::claude_container_name(project),
+        &speedwave_runtime::api::chat::claude_container_name(project),
     )
     .map_err(engine_error)
 }

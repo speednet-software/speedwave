@@ -383,11 +383,11 @@ pub(crate) fn remove_project_core(
 #[tauri::command]
 pub async fn remove_project(
     name: String,
-    chat_state: tauri::State<'_, crate::chat_registry::SharedChatSessions>,
+    chat_state: tauri::State<'_, std::sync::Arc<speedwave_runtime::api::chat::ChatService>>,
     ide_bridge: tauri::State<'_, SharedIdeBridge>,
 ) -> Result<(), String> {
     let _list_change = begin_project_list_change()?;
-    let registry = chat_state.inner().clone();
+    let chat = chat_state.inner().clone();
     let ide_bridge = ide_bridge.inner().clone();
     tokio::task::spawn_blocking(move || {
         let rt = speedwave_runtime::api::runtime::detect_runtime();
@@ -395,7 +395,7 @@ pub async fn remove_project(
             &name,
             &rt,
             &check_registered_project,
-            &|n| crate::chat_registry::close_project_chat_sessions(&registry, n),
+            &|n| chat.close_project(n),
             &|n| {
                 remove_project_and_bridge_state(
                     n,

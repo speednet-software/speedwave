@@ -1,139 +1,217 @@
-use crate::control_channel::{
+use crate::chat::control_channel::{
     self, ControlChannel, ControlHandle, ControlQuery, SessionInfoEvent, SessionInfoState,
 };
-use crate::history;
-use crate::notifications::{notify_session_event, SessionEvent};
-use crate::pii_display::DisplayPolicy;
-use crate::workflow_progress::{self, WorkflowAgent, WorkflowPhase, WorkflowTracker};
-use speedwave_runtime::api::stream::{
+use crate::chat::events::{ChatContext, ChatEvent, SessionEvent};
+use crate::chat::history;
+use crate::chat::pii_display::DisplayPolicy;
+use crate::chat::workflow_progress::{self, WorkflowAgent, WorkflowPhase, WorkflowTracker};
+use crate::stream::{
     classify_turn_error, AskUserOption, AskUserQuestionItem, TurnErrorKind, MAX_ASK_USER_QUESTIONS,
     MAX_ASK_USER_WIRE_BYTES,
 };
-use speedwave_runtime::api::{claude_settings, config, consts, runtime};
+use crate::{claude_settings, config, consts, runtime};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
 
+/// One fragment of a chat turn as the webview receives it.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "chunk_type", content = "data")]
 pub enum StreamChunk {
+    /// Text.
     Text {
+        /// Content.
         content: String,
     },
+    /// Thinking.
     Thinking {
+        /// Content.
         content: String,
     },
+    /// Tool start.
     ToolStart {
+        /// Tool id.
         tool_id: String,
+        /// Tool name.
         tool_name: String,
     },
+    /// Tool input delta.
     ToolInputDelta {
+        /// Tool id.
         tool_id: String,
+        /// Partial json.
         partial_json: String,
     },
+    /// Tool input complete.
     ToolInputComplete {
+        /// Tool id.
         tool_id: String,
+        /// Input json.
         input_json: String,
     },
+    /// Tool result.
     ToolResult {
+        /// Tool id.
         tool_id: String,
+        /// Content.
         content: String,
+        /// Is error.
         is_error: bool,
     },
+    /// Result.
     Result {
+        /// Session id.
         session_id: String,
+        /// Total cost.
         total_cost: Option<f64>,
+        /// Usage.
         usage: Option<Box<UsageInfo>>,
+        /// Result text.
         #[serde(skip_serializing_if = "Option::is_none")]
         result_text: Option<String>,
+        /// Context window size.
         #[serde(skip_serializing_if = "Option::is_none")]
         context_window_size: Option<u64>,
+        /// Assistant uuid.
         #[serde(skip_serializing_if = "Option::is_none")]
         assistant_uuid: Option<String>,
+        /// Turn usage.
         #[serde(skip_serializing_if = "Option::is_none")]
         turn_usage: Option<TurnUsage>,
+        /// Turn cost.
         #[serde(skip_serializing_if = "Option::is_none")]
         turn_cost: Option<f64>,
+        /// Model.
         #[serde(skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        /// Context usage.
         #[serde(skip_serializing_if = "Option::is_none")]
         context_usage: Option<TurnUsage>,
+        /// Response ids.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         response_ids: Vec<String>,
     },
+    /// Ask user question.
     AskUserQuestion {
+        /// Tool id.
         tool_id: String,
+        /// Questions.
         questions: Vec<AskUserQuestionItem>,
+        /// Current index.
         current_index: usize,
     },
+    /// Error.
     Error {
+        /// Content.
         content: String,
+        /// Turn ended.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         turn_ended: bool,
+        /// Kind.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<TurnErrorKind>,
+        /// Response ids.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         response_ids: Vec<String>,
     },
+    /// System init.
     SystemInit {
+        /// Model.
         model: String,
+        /// Session id.
         #[serde(skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
+        /// Slash commands.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        slash_commands: Option<Vec<speedwave_runtime::api::slash::SlashCommand>>,
+        slash_commands: Option<Vec<crate::slash::SlashCommand>>,
     },
+    /// Rate limit.
     RateLimit {
+        /// Status.
         status: String,
+        /// Rate limit type.
         rate_limit_type: Option<String>,
+        /// Utilization percent.
         utilization_percent: Option<f64>,
+        /// Resets at.
         resets_at: Option<u64>,
+        /// Overage status.
         overage_status: Option<String>,
+        /// Is using overage.
         is_using_overage: Option<bool>,
     },
+    /// User message commit.
     UserMessageCommit {
+        /// Uuid.
         uuid: String,
     },
+    /// Control chip.
     ControlChip {
+        /// Command.
         command: String,
+        /// Argument.
         argument: String,
+        /// Uuid.
         #[serde(skip_serializing_if = "Option::is_none")]
         uuid: Option<String>,
     },
+    /// Queue drained.
     QueueDrained {
+        /// Session id.
         session_id: String,
+        /// Text.
         text: String,
     },
+    /// Turn started.
     TurnStarted {
+        /// Origin.
         origin: TurnOrigin,
     },
+    /// Subagent activity.
     SubagentActivity {
+        /// Parent tool id.
         parent_tool_id: String,
+        /// Tool id.
         tool_id: String,
+        /// Tool name.
         tool_name: String,
+        /// Input json.
         input_json: String,
     },
+    /// Task status.
     TaskStatus {
+        /// Tool id.
         tool_id: String,
+        /// Status.
         status: TaskState,
+        /// Summary.
         summary: String,
     },
+    /// Workflow progress.
     WorkflowProgress {
+        /// Tool id.
         tool_id: String,
+        /// Phases.
         phases: Vec<WorkflowPhase>,
+        /// Agents.
         agents: Vec<WorkflowAgent>,
     },
 }
 
+/// State of a background task.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
+    /// Running.
     Running,
+    /// Completed.
     Completed,
+    /// Error.
     Error,
+    /// Stopped.
     Stopped,
 }
 
@@ -149,16 +227,20 @@ impl TaskState {
     }
 }
 
+/// What started a turn.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnOrigin {
+    /// User.
     User,
+    /// Scheduled.
     Scheduled,
+    /// Task notification.
     TaskNotification,
 }
 
 pub(crate) fn sanitize_chunk(chunk: StreamChunk) -> StreamChunk {
-    use speedwave_runtime::api::log_sanitizer::sanitize;
+    use crate::log_sanitizer::sanitize;
     match chunk {
         StreamChunk::Text { content } => StreamChunk::Text {
             content: sanitize(&content),
@@ -271,7 +353,7 @@ fn detokenize_chunk(chunk: StreamChunk, policy: &DisplayPolicy) -> StreamChunk {
     if policy.is_noop() {
         return chunk;
     }
-    use crate::pii_display::detokenize_for_display as detok;
+    use crate::chat::pii_display::detokenize_for_display as detok;
     match chunk {
         StreamChunk::Text { content } => StreamChunk::Text {
             content: detok(policy, &content),
@@ -381,47 +463,65 @@ fn detokenize_chunk(chunk: StreamChunk, policy: &DisplayPolicy) -> StreamChunk {
     }
 }
 
+/// A fragment tagged with the tab it belongs to.
 #[derive(Serialize, Debug, Clone)]
-pub(crate) struct TabStreamChunk<'a> {
-    pub(crate) tab_id: &'a str,
+pub struct TabStreamChunk<'a> {
+    /// Tab id.
+    pub tab_id: &'a str,
+    /// Chunk.
     #[serde(flatten)]
-    pub(crate) chunk: StreamChunk,
+    pub chunk: StreamChunk,
 }
 
-fn emit_sanitized_chunk(
-    app_handle: &tauri::AppHandle,
+pub(crate) fn emit_sanitized_chunk(
+    ctx: &ChatContext,
     tab_id: &str,
     chunk: StreamChunk,
     policy: &DisplayPolicy,
 ) {
     let chunk = detokenize_chunk(chunk, policy);
-    let wrapped = TabStreamChunk {
-        tab_id,
+    ctx.publish(ChatEvent::Chunk {
+        tab_id: tab_id.to_string(),
         chunk: sanitize_chunk(chunk),
-    };
-    if let Err(e) = app_handle.emit("chat_stream", wrapped) {
-        log::warn!("failed to emit chat_stream event: {e}");
-    }
+    });
 }
 
+fn publish_session_event(ctx: &ChatContext, project: &str, tab_id: &str, kind: SessionEvent) {
+    ctx.publish(ChatEvent::SessionEvent {
+        project: project.to_string(),
+        tab_id: tab_id.to_string(),
+        kind,
+    });
+}
+
+/// Token usage Claude Code reports with a result.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct UsageInfo {
+    /// Input tokens.
     pub input_tokens: u64,
+    /// Output tokens.
     pub output_tokens: u64,
+    /// Cache read tokens.
     pub cache_read_tokens: Option<u64>,
+    /// Cache write tokens.
     pub cache_write_tokens: Option<u64>,
 }
 
+/// Token usage of one turn.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TurnUsage {
+    /// Input tokens.
     pub input_tokens: u64,
+    /// Output tokens.
     pub output_tokens: u64,
+    /// Cache read tokens.
     pub cache_read_tokens: u64,
+    /// Cache write tokens.
     pub cache_write_tokens: u64,
 }
 
 impl TurnUsage {
-    pub fn from_usage_info(usage: &UsageInfo) -> Self {
+    pub(crate) fn from_usage_info(usage: &UsageInfo) -> Self {
         Self {
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
@@ -430,7 +530,7 @@ impl TurnUsage {
         }
     }
 
-    pub fn plus(self, other: Self) -> Self {
+    pub(crate) fn plus(self, other: Self) -> Self {
         Self {
             input_tokens: self.input_tokens + other.input_tokens,
             output_tokens: self.output_tokens + other.output_tokens,
@@ -439,7 +539,7 @@ impl TurnUsage {
         }
     }
 
-    pub fn delta(current: &Self, previous: &Self) -> Self {
+    pub(crate) fn delta(current: &Self, previous: &Self) -> Self {
         Self {
             input_tokens: current.input_tokens.saturating_sub(previous.input_tokens),
             output_tokens: current.output_tokens.saturating_sub(previous.output_tokens),
@@ -460,10 +560,14 @@ pub(crate) const USAGE_CACHE_WRITE_TOKENS: &str = "cache_creation_input_tokens";
 pub(crate) const USAGE_CACHE_READ_TOKENS_LEGACY: &str = "cache_read_tokens";
 pub(crate) const USAGE_CACHE_WRITE_TOKENS_LEGACY: &str = "cache_write_tokens";
 
+/// A tool call made by a subagent.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SubagentCall {
+    /// Tool id.
     pub tool_id: String,
+    /// Tool name.
     pub tool_name: String,
+    /// Input json.
     pub input_json: String,
 }
 
@@ -525,23 +629,23 @@ const ASK_USER_TOOL_NAME: &str = "AskUserQuestion";
 const CTRL_SUBTYPE_INTERRUPT: &str = "interrupt";
 
 #[derive(Debug, Clone)]
-pub struct ControlRequest {
-    pub request_id: String,
-    pub tool_name: String,
-    pub input: serde_json::Value,
-    pub tool_use_id: String,
-    pub safety_check: Option<String>,
+pub(crate) struct ControlRequest {
+    pub(crate) request_id: String,
+    pub(crate) tool_name: String,
+    pub(crate) input: serde_json::Value,
+    pub(crate) tool_use_id: String,
+    pub(crate) safety_check: Option<String>,
 }
 
 #[derive(Debug, Clone)]
-pub struct PartialAnswers {
-    pub request: ControlRequest,
-    pub questions: Vec<AskUserQuestionItem>,
-    pub answers: Vec<Option<String>>,
+pub(crate) struct PartialAnswers {
+    pub(crate) request: ControlRequest,
+    pub(crate) questions: Vec<AskUserQuestionItem>,
+    pub(crate) answers: Vec<Option<String>>,
 }
 
 impl PartialAnswers {
-    pub fn new(request: ControlRequest, questions: Vec<AskUserQuestionItem>) -> Self {
+    pub(crate) fn new(request: ControlRequest, questions: Vec<AskUserQuestionItem>) -> Self {
         let answers = vec![None; questions.len()];
         Self {
             request,
@@ -576,13 +680,13 @@ fn validate_slot(
     Ok(())
 }
 
-pub const MAX_MESSAGE_LEN: usize = 1_000_000;
+pub(crate) const MAX_MESSAGE_LEN: usize = 1_000_000;
 
-pub const MAX_ASK_USER_ANSWER_LEN: usize = 12 * 1024;
+pub(crate) const MAX_ASK_USER_ANSWER_LEN: usize = 12 * 1024;
 
-pub struct LogEntry {
-    pub prefix: &'static str,
-    pub message: String,
+pub(crate) struct LogEntry {
+    pub(crate) prefix: &'static str,
+    pub(crate) message: String,
 }
 
 fn option_to_vec(
@@ -601,7 +705,7 @@ enum TaskKind {
     Workflow(WorkflowTracker),
 }
 
-pub struct StreamParser {
+pub(crate) struct StreamParser {
     active_blocks: HashMap<u64, (String, String)>,
     pending_assistant_uuid: Option<String>,
     pending_response_ids: Vec<String>,
@@ -610,17 +714,17 @@ pub struct StreamParser {
     previous_session_usage: TurnUsage,
     last_context_usage: Option<TurnUsage>,
     previous_session_cost: Option<f64>,
-    model_tracker: crate::session_model::SessionModelTracker,
+    model_tracker: crate::chat::session_model::SessionModelTracker,
     seen_unknown_types: std::collections::HashSet<String>,
     next_turn_origin: Option<TurnOrigin>,
     tracked_tasks: HashMap<String, TrackedTask>,
-    slash_session: Option<speedwave_runtime::api::slash::SessionSlash>,
+    slash_session: Option<crate::slash::SessionSlash>,
 }
 
 const MAX_TRACKED_UNKNOWN_TYPES: usize = 32;
 
 impl StreamParser {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             active_blocks: HashMap::new(),
             pending_assistant_uuid: None,
@@ -630,7 +734,7 @@ impl StreamParser {
             previous_session_usage: TurnUsage::default(),
             last_context_usage: None,
             previous_session_cost: None,
-            model_tracker: crate::session_model::SessionModelTracker::default(),
+            model_tracker: crate::chat::session_model::SessionModelTracker::default(),
             seen_unknown_types: std::collections::HashSet::new(),
             next_turn_origin: None,
             tracked_tasks: HashMap::new(),
@@ -640,14 +744,14 @@ impl StreamParser {
 
     fn set_slash_project(
         &mut self,
-        project: Option<speedwave_runtime::api::slash::ProjectHandle>,
+        project: Option<crate::slash::ProjectHandle>,
         data_dir: &std::path::Path,
     ) {
-        self.slash_session = project
-            .map(|project| speedwave_runtime::api::slash::SessionSlash::new(project, data_dir));
+        self.slash_session =
+            project.map(|project| crate::slash::SessionSlash::new(project, data_dir));
     }
 
-    pub fn restore_session_snapshot(
+    pub(crate) fn restore_session_snapshot(
         &mut self,
         usage: TurnUsage,
         total_cost: Option<f64>,
@@ -662,12 +766,12 @@ impl StreamParser {
         self.last_context_usage = context_usage;
     }
 
-    pub(crate) fn restore_resume_snapshot(&mut self, seed: crate::history::ResumeSnapshot) {
+    pub(crate) fn restore_resume_snapshot(&mut self, seed: crate::chat::history::ResumeSnapshot) {
         let usage = seed.usage();
         self.restore_session_snapshot(usage, seed.total_cost, seed.model, seed.context_usage);
     }
 
-    pub fn parse_line(
+    pub(crate) fn parse_line(
         &mut self,
         parsed: &serde_json::Value,
     ) -> (Vec<StreamChunk>, Option<LogEntry>) {
@@ -804,11 +908,11 @@ impl StreamParser {
             .collect()
     }
 
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.active_blocks.clear();
     }
 
-    pub fn try_parse_control_request(parsed: &serde_json::Value) -> Option<ControlRequest> {
+    pub(crate) fn try_parse_control_request(parsed: &serde_json::Value) -> Option<ControlRequest> {
         if parsed["type"].as_str() != Some("control_request") {
             return None;
         }
@@ -867,7 +971,7 @@ impl StreamParser {
         })
     }
 
-    pub fn parse_ask_user_questions(req: &ControlRequest) -> Vec<AskUserQuestionItem> {
+    pub(crate) fn parse_ask_user_questions(req: &ControlRequest) -> Vec<AskUserQuestionItem> {
         let parsed = &req.input;
 
         let raw_questions: Vec<serde_json::Value> =
@@ -1590,27 +1694,32 @@ fn model_usage_count(value: &serde_json::Value) -> Option<u64> {
     })
 }
 
-pub const MAX_WIRE_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_WIRE_BYTES: usize = 1024 * 1024;
 
+/// A block of a user message as the webview sends it.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WireContentBlock {
-    Text { text: String },
+    /// Text.
+    Text {
+        /// Text.
+        text: String,
+    },
 }
 
-pub fn text_only(text: impl Into<String>) -> Vec<WireContentBlock> {
+pub(crate) fn text_only(text: impl Into<String>) -> Vec<WireContentBlock> {
     vec![WireContentBlock::Text { text: text.into() }]
 }
 
-pub fn is_blank_or_slash_only(blocks: &[WireContentBlock]) -> bool {
+pub(crate) fn is_blank_or_slash_only(blocks: &[WireContentBlock]) -> bool {
     let joined: String = blocks
         .iter()
         .map(|WireContentBlock::Text { text }| text.as_str())
         .collect();
-    joined.trim().is_empty() || speedwave_runtime::api::slash::is_bare_slash(&joined)
+    joined.trim().is_empty() || crate::slash::is_bare_slash(&joined)
 }
 
-pub fn build_user_message(blocks: &[WireContentBlock]) -> serde_json::Value {
+pub(crate) fn build_user_message(blocks: &[WireContentBlock]) -> serde_json::Value {
     serde_json::json!({
         "type": "user",
         "message": {
@@ -1621,7 +1730,7 @@ pub fn build_user_message(blocks: &[WireContentBlock]) -> serde_json::Value {
 }
 
 fn soft_impose_target(
-    kind: speedwave_runtime::api::config::LlmProviderKind,
+    kind: crate::config::LlmProviderKind,
     entry_id: &str,
     entry_model: Option<&str>,
     observed_model: &str,
@@ -1630,16 +1739,16 @@ fn soft_impose_target(
         return None;
     }
     let model = entry_model?;
-    let expected = speedwave_runtime::api::model_id::wire_model_id(kind, entry_id, model);
-    let observed = speedwave_runtime::api::model_id::normalize_observed(observed_model, entry_id);
-    if observed == speedwave_runtime::api::model_id::normalize_observed(&expected, entry_id) {
+    let expected = crate::model_id::wire_model_id(kind, entry_id, model);
+    let observed = crate::model_id::normalize_observed(observed_model, entry_id);
+    if observed == crate::model_id::normalize_observed(&expected, entry_id) {
         return None;
     }
     Some(expected)
 }
 
 struct SoftImposeConfig {
-    kind: speedwave_runtime::api::config::LlmProviderKind,
+    kind: crate::config::LlmProviderKind,
     entry_id: String,
     entry_model: Option<String>,
 }
@@ -1734,7 +1843,7 @@ impl FirstTurnGate {
 
 fn settles_model(text: &str) -> bool {
     matches!(
-        speedwave_runtime::api::slash::parse_control_command(text),
+        crate::slash::parse_control_command(text),
         Some(("model", _))
     )
 }
@@ -1845,7 +1954,7 @@ fn soft_impose_report(
 }
 
 fn spawn_soft_impose_report(
-    app_handle: AppHandle,
+    ctx: ChatContext,
     project: String,
     tab_id: String,
     pending: control_channel::PendingControl,
@@ -1861,9 +1970,7 @@ fn spawn_soft_impose_report(
                 model,
                 reason,
             };
-            if let Err(e) = app_handle.emit(control_channel::MODEL_SWITCH_FAILED_EVENT, event) {
-                log::warn!("failed to emit the model switch failure event: {e}");
-            }
+            ctx.publish(ChatEvent::ModelSwitchFailed(event));
         }
         if let Some(gate) = first_turn {
             gate.release();
@@ -1891,7 +1998,7 @@ fn refused_model_command(line: &serde_json::Value, settled: &ModelSettled) -> Op
         return None;
     }
     if line["type"] != "assistant"
-        || line["message"]["model"] != crate::session_model::SYNTHETIC_MODEL
+        || line["message"]["model"] != crate::chat::session_model::SYNTHETIC_MODEL
     {
         return None;
     }
@@ -1911,7 +2018,7 @@ const SAFETY_CHECK: &str = "safetyCheck";
 
 const SAFETY_CHECK_DECLINED: &str = "Speedwave runs Claude Code with no one to approve a tool call, so it declines every call Claude Code's safety check holds for manual approval. Run it with an explicit, resolved target, or ask the user to run it themselves";
 
-pub fn build_tool_permission_response(request: &ControlRequest) -> serde_json::Value {
+pub(crate) fn build_tool_permission_response(request: &ControlRequest) -> serde_json::Value {
     let decision = match &request.safety_check {
         Some(reason) => serde_json::json!({
             "behavior": "deny",
@@ -1969,7 +2076,7 @@ fn build_ask_user_response_multi(partial: &PartialAnswers) -> anyhow::Result<ser
     }))
 }
 
-pub fn validate_retry_uuid(uuid: &str) -> anyhow::Result<()> {
+pub(crate) fn validate_retry_uuid(uuid: &str) -> anyhow::Result<()> {
     if uuid.is_empty() {
         anyhow::bail!("retry uuid must not be empty");
     }
@@ -1986,7 +2093,7 @@ pub fn validate_retry_uuid(uuid: &str) -> anyhow::Result<()> {
 
 fn launch_effort_level(effort_pin: Option<&str>) -> Option<String> {
     effort_pin
-        .filter(|l| speedwave_runtime::api::defaults::EFFORT_LEVELS.contains(l))
+        .filter(|l| crate::defaults::EFFORT_LEVELS.contains(l))
         .map(str::to_string)
 }
 
@@ -2000,9 +2107,9 @@ pub(crate) fn validate_launch_model(model: &str) -> Result<(), String> {
         return Err(format!("model id too long (max {MAX_MODEL_ID_LEN} chars)"));
     }
     let base = model
-        .strip_suffix(speedwave_runtime::api::defaults::ONE_MILLION_SUFFIX)
+        .strip_suffix(crate::defaults::ONE_MILLION_SUFFIX)
         .unwrap_or(model);
-    let alias = speedwave_runtime::api::defaults::CLAUDE_CODE_MODEL_ALIASES.contains(&base);
+    let alias = crate::defaults::CLAUDE_CODE_MODEL_ALIASES.contains(&base);
     let claude_shaped = base.starts_with("claude-")
         && base
             .bytes()
@@ -2021,16 +2128,16 @@ fn launch_model_id(pin: Option<&str>, model_override: Option<&str>) -> anyhow::R
     Ok(pin
         .filter(|m| validate_launch_model(m).is_ok())
         .map(str::to_string)
-        .unwrap_or_else(|| speedwave_runtime::api::defaults::DEFAULT_MODEL_ALIAS.to_string()))
+        .unwrap_or_else(|| crate::defaults::DEFAULT_MODEL_ALIAS.to_string()))
 }
 
-pub fn build_claude_args(
+pub(crate) fn build_claude_args(
     instance_id: &str,
     resume_session_id: Option<&str>,
     resume_at_uuid: Option<&str>,
     flags: &[String],
 ) -> Vec<String> {
-    let mut args = speedwave_runtime::api::session::instance_env_argv(instance_id);
+    let mut args = crate::session::instance_env_argv(instance_id);
     args.extend([
         consts::CLAUDE_BINARY.to_string(),
         "-p".to_string(),
@@ -2061,6 +2168,7 @@ pub fn build_claude_args(
     args
 }
 
+/// Returns the name of the Claude container of a project.
 pub fn claude_container_name(project: &str) -> String {
     claude_container_name_with_prefix(consts::compose_prefix(), project)
 }
@@ -2097,20 +2205,12 @@ fn consume_control_response(control: &ControlChannel, parsed: &serde_json::Value
     true
 }
 
-fn emit_session_info(
-    app_handle: &AppHandle,
-    project: &str,
-    tab_id: &str,
-    status: SessionInfoState,
-) {
-    let event = SessionInfoEvent {
+fn emit_session_info(ctx: &ChatContext, project: &str, tab_id: &str, status: SessionInfoState) {
+    ctx.publish(ChatEvent::SessionInfo(SessionInfoEvent {
         project: project.to_string(),
         tab_id: tab_id.to_string(),
         status,
-    };
-    if let Err(e) = app_handle.emit(control_channel::SESSION_INFO_EVENT, event) {
-        log::warn!("failed to emit the chat session info event: {e}");
-    }
+    }));
 }
 
 type SessionInfoEmitter = Arc<dyn Fn(SessionInfoState) + Send + Sync>;
@@ -2183,17 +2283,25 @@ fn unless_next_turn_started(
     event.filter(|e| !(next_turn_started && *e == SessionEvent::TurnFinished))
 }
 
+type TurnHold = Box<dyn Send>;
+
 #[derive(Clone)]
 struct AwaitedResult {
     awaited: Arc<std::sync::atomic::AtomicBool>,
-    turn_awake: Arc<Mutex<Option<crate::keep_awake::Hold>>>,
+    turn_awake: Arc<Mutex<Option<TurnHold>>>,
+    hold_awake: Arc<dyn Fn() -> TurnHold + Send + Sync>,
 }
 
 impl AwaitedResult {
     fn new() -> Self {
+        Self::holding(Arc::new(|| -> TurnHold { Box::new(()) }))
+    }
+
+    fn holding(hold_awake: Arc<dyn Fn() -> TurnHold + Send + Sync>) -> Self {
         Self {
             awaited: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             turn_awake: Arc::new(Mutex::new(None)),
+            hold_awake,
         }
     }
 
@@ -2223,7 +2331,7 @@ impl AwaitedResult {
         self.turn_awake
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_or_insert_with(|| crate::keep_awake::hold("a chat turn"));
+            .get_or_insert_with(|| (self.hold_awake)());
     }
 
     fn is_awaited(&self) -> bool {
@@ -2239,7 +2347,7 @@ impl AwaitedResult {
 }
 
 #[derive(Debug, Default)]
-pub struct LaunchSettings {
+pub(crate) struct LaunchSettings {
     model_pin: Option<String>,
     model_picker: Option<serde_json::Value>,
     effort_pin: Option<String>,
@@ -2256,12 +2364,12 @@ impl LaunchSettings {
 }
 
 #[derive(Debug)]
-pub struct PreparedSpawn {
-    pub args: Vec<String>,
-    pub container: String,
+pub(crate) struct PreparedSpawn {
+    pub(crate) args: Vec<String>,
+    pub(crate) container: String,
 }
 
-pub struct ChatSession {
+pub(crate) struct ChatSession {
     child: Option<Child>,
     project_name: String,
     tab_id: String,
@@ -2278,13 +2386,20 @@ pub struct ChatSession {
     awaited_result: AwaitedResult,
     model_settled: ModelSettled,
     first_turn_gate: FirstTurnGate,
-    title_state: Arc<crate::session_title::TitleState>,
+    title_state: Arc<crate::chat::session_title::TitleState>,
 }
 
 impl ChatSession {
-    pub fn new(project_name: &str, tab_id: &str, transcript: Arc<Mutex<Option<String>>>) -> Self {
-        let title_state =
-            crate::session_title::TitleState::new(project_name, tab_id, Arc::clone(&transcript));
+    pub(crate) fn new(
+        project_name: &str,
+        tab_id: &str,
+        transcript: Arc<Mutex<Option<String>>>,
+    ) -> Self {
+        let title_state = crate::chat::session_title::TitleState::new(
+            project_name,
+            tab_id,
+            Arc::clone(&transcript),
+        );
         Self {
             child: None,
             project_name: project_name.to_string(),
@@ -2342,7 +2457,7 @@ impl ChatSession {
             .clone()
     }
 
-    pub fn prepare_args(
+    pub(crate) fn prepare_args(
         project_name: &str,
         resolved: &config::ResolvedClaudeConfig,
         instance_id: &str,
@@ -2386,7 +2501,7 @@ impl ChatSession {
         }
         if is_anthropic {
             if let Some(picker) =
-                crate::model_picker::picker_settings_arg(settings.model_picker.as_ref())
+                crate::chat::model_picker::picker_settings_arg(settings.model_picker.as_ref())
             {
                 flags.push("--settings".to_string());
                 flags.push(picker);
@@ -2399,15 +2514,15 @@ impl ChatSession {
         Ok(PreparedSpawn { args, container })
     }
 
-    pub fn start(
+    pub(crate) fn start(
         &mut self,
-        app_handle: AppHandle,
+        ctx: ChatContext,
         resume_session_id: Option<&str>,
         allow_log_truncate: bool,
         model_override: Option<&str>,
     ) -> anyhow::Result<()> {
         self.start_with_retry(
-            app_handle,
+            ctx,
             resume_session_id,
             None,
             allow_log_truncate,
@@ -2415,34 +2530,28 @@ impl ChatSession {
         )
     }
 
-    pub fn start_with_retry(
+    pub(crate) fn start_with_retry(
         &mut self,
-        app_handle: AppHandle,
+        ctx: ChatContext,
         resume_session_id: Option<&str>,
         resume_at_uuid: Option<&str>,
         allow_log_truncate: bool,
         model_override: Option<&str>,
     ) -> anyhow::Result<()> {
         let rt = runtime::detect_runtime();
-        crate::pin_cmd::ensure_effort_pin_migrated(&self.project_name)
+        crate::chat::pin::ensure_effort_pin_migrated(&self.project_name)
             .map_err(|e| anyhow::anyhow!(e))?;
-        let effort_pin = speedwave_runtime::api::settings::load(&self.project_name)?
+        let effort_pin = crate::settings::load(&self.project_name)?
             .settings
             .effort_pin;
         let resolved = config::resolve_claude_config(&self.project_name)?;
 
         self.reap_instance_with(&rt);
-        speedwave_runtime::api::session::reap_unconfirmed(
-            &rt,
-            &claude_container_name(&self.project_name),
-        )?;
+        crate::session::reap_unconfirmed(&rt, &claude_container_name(&self.project_name))?;
 
-        let instance_id = speedwave_runtime::api::session::new_instance_id();
-        let launch_settings = LaunchSettings::read(
-            speedwave_runtime::api::consts::data_dir(),
-            &self.project_name,
-            effort_pin,
-        );
+        let instance_id = crate::session::new_instance_id();
+        let launch_settings =
+            LaunchSettings::read(crate::consts::data_dir(), &self.project_name, effort_pin);
         let PreparedSpawn { args, container } = Self::prepare_args(
             &self.project_name,
             &resolved,
@@ -2452,11 +2561,7 @@ impl ChatSession {
             model_override,
             &launch_settings,
         )?;
-        #[cfg(feature = "e2e")]
-        let args = crate::e2e_support::with_claude_debug(args);
-
-        #[cfg(feature = "e2e")]
-        crate::e2e_support::record_spawn_args(&self.tab_id, &args);
+        let args = ctx.host().spawn_args(&self.tab_id, args);
 
         let soft_impose_cfg = match resolved.llm.active_provider() {
             Some(entry) => SoftImposeConfig {
@@ -2476,7 +2581,7 @@ impl ChatSession {
         let rendered_model = if asks_claude_code_for_session_info {
             None
         } else {
-            speedwave_runtime::api::compose::rendered_service_env_in(
+            crate::compose::rendered_service_env_in(
                 consts::data_dir(),
                 &self.project_name,
                 "claude",
@@ -2522,14 +2627,14 @@ impl ChatSession {
         } else {
             SessionInfoState::Unavailable
         }));
-        #[cfg(feature = "e2e")]
-        crate::e2e_support::record_spawn_started(&self.tab_id, asks_claude_code_for_session_info);
+        ctx.host()
+            .spawn_started(&self.tab_id, asks_claude_code_for_session_info);
         self.session_info_emitter = asks_claude_code_for_session_info.then(|| {
-            let app = app_handle.clone();
+            let events = ctx.clone();
             let project = self.project_name.clone();
             let tab_id = self.tab_id.clone();
             let emit: SessionInfoEmitter = Arc::new(move |status: SessionInfoState| {
-                emit_session_info(&app, &project, &tab_id, status)
+                emit_session_info(&events, &project, &tab_id, status)
             });
             emit
         });
@@ -2546,14 +2651,10 @@ impl ChatSession {
                 let _ = std::fs::create_dir_all(parent);
             }
             if allow_log_truncate {
-                speedwave_runtime::api::log_file::truncate_if_oversized(&path, 2 * 1024 * 1024);
+                crate::log_file::truncate_if_oversized(&path, 2 * 1024 * 1024);
             }
-            let mut f = speedwave_runtime::api::log_file::open_log_file(&path);
-            speedwave_runtime::api::log_file::write_log_line(
-                &mut f,
-                &log_tag(&self.tab_id, "SESSION"),
-                "started",
-            );
+            let mut f = crate::log_file::open_log_file(&path);
+            crate::log_file::write_log_line(&mut f, &log_tag(&self.tab_id, "SESSION"), "started");
             Some(path)
         };
         self.session_log_path = session_log_path.clone();
@@ -2564,13 +2665,13 @@ impl ChatSession {
             let h = std::thread::spawn(move || {
                 let mut log_file = stderr_log_path
                     .as_deref()
-                    .and_then(speedwave_runtime::api::log_file::open_log_file);
+                    .and_then(crate::log_file::open_log_file);
                 let reader = BufReader::new(stderr);
                 for line in reader.lines() {
                     match line {
                         Ok(l) => {
                             log::debug!("{l}");
-                            speedwave_runtime::api::log_file::write_log_line(
+                            crate::log_file::write_log_line(
                                 &mut log_file,
                                 &log_tag(&tab_id_for_stderr, "STDERR"),
                                 &l,
@@ -2595,22 +2696,22 @@ impl ChatSession {
         let stopping_for_reader = self.stopping.clone();
         let info_for_reader = self.session_info.clone();
         let info_emitter_for_reader = self.session_info_emitter.clone();
-        self.awaited_result = AwaitedResult::new();
+        self.awaited_result = AwaitedResult::holding(ctx.hold_awake_for_turn());
         let awaited_for_reader = self.awaited_result.clone();
         self.model_settled = ModelSettled::default();
         let settled_for_reader = self.model_settled.clone();
-        self.title_state.restart(app_handle.clone());
+        self.title_state.restart(ctx.clone());
         let title_for_reader = self.title_state.clone();
         if let Some(id) = resume_session_id {
             self.title_state.refresh(id);
         }
         let project_for_reader = self.project_name.clone();
-        let impose_app_handle = app_handle.clone();
+        let impose_ctx = ctx.clone();
 
         let display_policy =
-            crate::pii_display::load_display_policy(consts::data_dir(), &self.project_name);
+            crate::chat::pii_display::load_display_policy(ctx.data_dir(), &self.project_name);
 
-        let slash_project = crate::slash_cmd::project_handle(&self.project_name)
+        let slash_project = crate::slash::project_handle(&self.project_name)
             .inspect_err(|_| log::warn!("slash project for '{}' unavailable", self.project_name))
             .ok();
 
@@ -2632,9 +2733,9 @@ impl ChatSession {
             }
             let mut log_file = stdout_log_path
                 .as_deref()
-                .and_then(speedwave_runtime::api::log_file::open_log_file);
+                .and_then(crate::log_file::open_log_file);
             let reader = BufReader::new(stdout);
-            let mut http_collator = speedwave_runtime::api::http_debug_collator::Collator::new();
+            let mut http_collator = crate::http_debug_collator::Collator::new();
             for line in lines_until_stopped(reader, stopping_for_reader.clone()) {
                 let line = match line {
                     Ok(l) => l,
@@ -2648,7 +2749,7 @@ impl ChatSession {
                     Ok(v) => v,
                     Err(_) => {
                         for entry in http_collator.push(line) {
-                            speedwave_runtime::api::log_file::write_log_line(
+                            crate::log_file::write_log_line(
                                 &mut log_file,
                                 &log_tag(&tab_id_for_reader, "STDOUT"),
                                 &entry,
@@ -2665,7 +2766,7 @@ impl ChatSession {
                 }
 
                 if let Some(ctrl) = StreamParser::try_parse_control_request(&parsed) {
-                    speedwave_runtime::api::log_file::write_log_line(
+                    crate::log_file::write_log_line(
                         &mut log_file,
                         &log_tag(&tab_id_for_reader, "CONTROL"),
                         &format!("request: {} ({})", ctrl.tool_name, ctrl.tool_use_id),
@@ -2690,7 +2791,7 @@ impl ChatSession {
                                     "pending_requests mutex poisoned: {e}; dropping stream"
                                 );
                                 emit_sanitized_chunk(
-                                    &app_handle,
+                                    &ctx,
                                     &tab_id_for_reader,
                                     StreamChunk::Error {
                                         content: "Internal error: pending_requests lock poisoned"
@@ -2705,7 +2806,7 @@ impl ChatSession {
                             }
                         }
                         emit_sanitized_chunk(
-                            &app_handle,
+                            &ctx,
                             &tab_id_for_reader,
                             StreamChunk::AskUserQuestion {
                                 tool_id: ctrl.tool_use_id.clone(),
@@ -2715,8 +2816,8 @@ impl ChatSession {
                             &display_policy,
                         );
                         awaited_for_reader.release_turn();
-                        notify_session_event(
-                            &app_handle,
+                        publish_session_event(
+                            &ctx,
                             &project_for_reader,
                             &tab_id_for_reader,
                             SessionEvent::AwaitingInput,
@@ -2737,7 +2838,7 @@ impl ChatSession {
                                         "auto-approve stdin write failed: {e}; dropping stream"
                                     );
                                     emit_sanitized_chunk(
-                                        &app_handle,
+                                        &ctx,
                                         &tab_id_for_reader,
                                         StreamChunk::Error {
                                             content: format!(
@@ -2756,7 +2857,7 @@ impl ChatSession {
                                         "auto-approve stdin flush failed: {e}; dropping stream"
                                     );
                                     emit_sanitized_chunk(
-                                        &app_handle,
+                                        &ctx,
                                         &tab_id_for_reader,
                                         StreamChunk::Error {
                                             content: format!(
@@ -2774,7 +2875,7 @@ impl ChatSession {
                             Err(e) => {
                                 log::error!("stdin mutex poisoned: {e}; dropping stream");
                                 emit_sanitized_chunk(
-                                    &app_handle,
+                                    &ctx,
                                     &tab_id_for_reader,
                                     StreamChunk::Error {
                                         content: "Internal error: stdin lock poisoned".to_string(),
@@ -2795,7 +2896,7 @@ impl ChatSession {
                     log::warn!(
                         "unrecognized control_request shape; not auto-responding (turn may stall)"
                     );
-                    speedwave_runtime::api::log_file::write_log_line(
+                    crate::log_file::write_log_line(
                         &mut log_file,
                         &log_tag(&tab_id_for_reader, "CONTROL"),
                         "unrecognized control_request shape (missing request_id/tool_name/tool_use_id); not auto-responding",
@@ -2805,14 +2906,14 @@ impl ChatSession {
 
                 let (chunks, log_entry) = parser.parse_line(&parsed);
                 if let Some(entry) = log_entry {
-                    speedwave_runtime::api::log_file::write_log_line(
+                    crate::log_file::write_log_line(
                         &mut log_file,
                         &log_tag(&tab_id_for_reader, entry.prefix),
                         &entry.message,
                     );
                     if matches!(entry.prefix, "RESULT" | "SYSTEM" | "SESSION" | "RATE_LIMIT") {
                         for merged in http_collator.flush_all_pending_responses() {
-                            speedwave_runtime::api::log_file::write_log_line(
+                            crate::log_file::write_log_line(
                                 &mut log_file,
                                 &log_tag(&tab_id_for_reader, "STDOUT"),
                                 &merged,
@@ -2829,7 +2930,7 @@ impl ChatSession {
                     &stdin_for_reader,
                 ) {
                     spawn_soft_impose_report(
-                        app_handle.clone(),
+                        ctx.clone(),
                         project_for_reader.clone(),
                         tab_id_for_reader.clone(),
                         pending,
@@ -2843,7 +2944,7 @@ impl ChatSession {
                         "Claude Code did not switch the model for a typed /model: {refusal}"
                     );
                     emit_sanitized_chunk(
-                        &app_handle,
+                        &ctx,
                         &tab_id_for_reader,
                         StreamChunk::Error {
                             content: refusal,
@@ -2874,25 +2975,20 @@ impl ChatSession {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sid.clone());
                     }
-                    emit_sanitized_chunk(&app_handle, &tab_id_for_reader, chunk, &display_policy);
+                    emit_sanitized_chunk(&ctx, &tab_id_for_reader, chunk, &display_policy);
                 }
                 title_for_reader.refresh_at_result(result_session_id.as_deref(), ended_in_error);
                 let mut next_turn_started = false;
                 if let Some(session_id) = result_session_id {
                     if drain_queued_message(
-                        &app_handle,
+                        &ctx,
                         &session_id,
                         &stdin_for_reader,
                         &settled_for_reader,
                         &control_for_reader,
                         &title_for_reader,
                         |chunk| {
-                            emit_sanitized_chunk(
-                                &app_handle,
-                                &tab_id_for_reader,
-                                chunk,
-                                &display_policy,
-                            )
+                            emit_sanitized_chunk(&ctx, &tab_id_for_reader, chunk, &display_policy)
                         },
                     ) {
                         awaited_for_reader.message_written();
@@ -2900,17 +2996,12 @@ impl ChatSession {
                     }
                 }
                 if let Some(event) = unless_next_turn_started(turn_event, next_turn_started) {
-                    notify_session_event(
-                        &app_handle,
-                        &project_for_reader,
-                        &tab_id_for_reader,
-                        event,
-                    );
+                    publish_session_event(&ctx, &project_for_reader, &tab_id_for_reader, event);
                 }
             }
 
             if let Some(entry) = http_collator.flush() {
-                speedwave_runtime::api::log_file::write_log_line(
+                crate::log_file::write_log_line(
                     &mut log_file,
                     &log_tag(&tab_id_for_reader, "STDOUT"),
                     &entry,
@@ -2931,9 +3022,9 @@ impl ChatSession {
                     kind: None,
                     response_ids: Vec::new(),
                 };
-                emit_sanitized_chunk(&app_handle, &tab_id_for_reader, chunk, &display_policy);
-                notify_session_event(
-                    &app_handle,
+                emit_sanitized_chunk(&ctx, &tab_id_for_reader, chunk, &display_policy);
+                publish_session_event(
+                    &ctx,
                     &project_for_reader,
                     &tab_id_for_reader,
                     SessionEvent::SessionError,
@@ -2953,7 +3044,7 @@ impl ChatSession {
                 let gate = FirstTurnGate::closed();
                 self.first_turn_gate = gate.clone();
                 spawn_soft_impose_report(
-                    impose_app_handle,
+                    impose_ctx,
                     self.project_name.clone(),
                     self.tab_id.clone(),
                     pending,
@@ -2979,7 +3070,7 @@ impl ChatSession {
                             SessionInfoState::Ready { info } => Some(info),
                             SessionInfoState::Pending | SessionInfoState::Unavailable => None,
                         };
-                        crate::model_picker::normalize_pin_for_session(
+                        crate::chat::model_picker::normalize_pin_for_session(
                             consts::data_dir(),
                             &project,
                             provider_kind,
@@ -2996,16 +3087,16 @@ impl ChatSession {
         Ok(())
     }
 
-    pub fn send_message(
+    pub(crate) fn send_message(
         &mut self,
-        app_handle: &tauri::AppHandle,
+        ctx: &ChatContext,
         blocks: &[WireContentBlock],
     ) -> anyhow::Result<()> {
         let display_policy =
-            crate::pii_display::load_display_policy(consts::data_dir(), &self.project_name);
+            crate::chat::pii_display::load_display_policy(ctx.data_dir(), &self.project_name);
         let tab_id = self.tab_id.clone();
         self.send_message_with_emit(blocks, |chunk| {
-            emit_sanitized_chunk(app_handle, &tab_id, chunk, &display_policy)
+            emit_sanitized_chunk(ctx, &tab_id, chunk, &display_policy)
         })
     }
 
@@ -3025,8 +3116,8 @@ impl ChatSession {
 
         if let Some(status) = child.try_wait()? {
             self.child = None;
-            if speedwave_runtime::api::resources::is_oom_exit(&status) {
-                anyhow::bail!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
+            if crate::resources::is_oom_exit(&status) {
+                anyhow::bail!("{}", crate::resources::OOM_MESSAGE);
             }
             anyhow::bail!("session exited ({})", status);
         }
@@ -3065,9 +3156,7 @@ impl ChatSession {
         self.awaited_result.message_written();
 
         if let [WireContentBlock::Text { text }] = blocks {
-            if let Some((command, argument)) =
-                speedwave_runtime::api::slash::parse_control_command(text)
-            {
+            if let Some((command, argument)) = crate::slash::parse_control_command(text) {
                 emit(StreamChunk::ControlChip {
                     command: command.to_string(),
                     argument: argument.to_string(),
@@ -3084,7 +3173,7 @@ impl ChatSession {
         Ok(())
     }
 
-    pub fn submit_question_answer(
+    pub(crate) fn submit_question_answer(
         &mut self,
         tool_use_id: &str,
         question_idx: usize,
@@ -3101,8 +3190,8 @@ impl ChatSession {
 
         if let Some(status) = child.try_wait()? {
             self.child = None;
-            if speedwave_runtime::api::resources::is_oom_exit(&status) {
-                anyhow::bail!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
+            if crate::resources::is_oom_exit(&status) {
+                anyhow::bail!("{}", crate::resources::OOM_MESSAGE);
             }
             anyhow::bail!("session exited ({})", status);
         }
@@ -3203,12 +3292,12 @@ impl ChatSession {
         }
     }
 
-    pub fn interrupt(&mut self) -> anyhow::Result<()> {
+    pub(crate) fn interrupt(&mut self) -> anyhow::Result<()> {
         if let Some(child) = self.child.as_mut() {
             if let Some(status) = child.try_wait()? {
                 self.child = None;
-                if speedwave_runtime::api::resources::is_oom_exit(&status) {
-                    anyhow::bail!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
+                if crate::resources::is_oom_exit(&status) {
+                    anyhow::bail!("{}", crate::resources::OOM_MESSAGE);
                 }
                 anyhow::bail!("session exited ({status})");
             }
@@ -3264,17 +3353,17 @@ impl ChatSession {
             return;
         };
         let container = claude_container_name(&self.project_name);
-        if let Err(e) = speedwave_runtime::api::session::reap_instance(rt, &container, &id) {
+        if let Err(e) = crate::session::reap_instance(rt, &container, &id) {
             log::warn!("kill exec for orphaned instance failed: {e}");
         }
-        speedwave_runtime::api::session::remove_current_session_id(
-            speedwave_runtime::api::consts::data_dir(),
+        crate::session::remove_current_session_id(
+            crate::consts::data_dir(),
             &self.project_name,
             &id,
         );
     }
 
-    pub fn stop(&mut self) -> anyhow::Result<()> {
+    pub(crate) fn stop(&mut self) -> anyhow::Result<()> {
         self.stopping
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.shared_stdin = None;
@@ -3323,12 +3412,8 @@ impl ChatSession {
             }
         }
         if let Some(ref log_path) = self.session_log_path {
-            let mut f = speedwave_runtime::api::log_file::open_log_file(log_path);
-            speedwave_runtime::api::log_file::write_log_line(
-                &mut f,
-                &log_tag(&self.tab_id, "SESSION"),
-                "stopped",
-            );
+            let mut f = crate::log_file::open_log_file(log_path);
+            crate::log_file::write_log_line(&mut f, &log_tag(&self.tab_id, "SESSION"), "stopped");
         }
         self.session_log_path = None;
         if let Ok(mut map) = self.pending_requests.lock() {
@@ -3354,16 +3439,15 @@ fn lines_until_stopped<R: BufRead>(
 }
 
 fn drain_queued_message(
-    app_handle: &AppHandle,
+    ctx: &ChatContext,
     session_id: &str,
     stdin: &Arc<Mutex<std::process::ChildStdin>>,
     settled: &ModelSettled,
     control: &ControlChannel,
-    title: &Arc<crate::session_title::TitleState>,
+    title: &Arc<crate::chat::session_title::TitleState>,
     emit: impl FnMut(StreamChunk),
 ) -> bool {
-    let queue = app_handle.state::<speedwave_runtime::api::session::QueuedMessageService>();
-    let drained = match queue.take(session_id) {
+    let drained = match ctx.queue().take(session_id) {
         Some(m) => m,
         None => return false,
     };
@@ -3401,7 +3485,7 @@ fn write_and_emit_drained_message(
             return false;
         }
     }
-    if let Some((command, argument)) = speedwave_runtime::api::slash::parse_control_command(text) {
+    if let Some((command, argument)) = crate::slash::parse_control_command(text) {
         emit(StreamChunk::ControlChip {
             command: command.to_string(),
             argument: argument.to_string(),
@@ -3579,7 +3663,7 @@ pub(crate) mod test_support {
         };
         #[cfg(windows)]
         let mut command = {
-            let mut c = speedwave_runtime::api::binary::system_command("cmd");
+            let mut c = crate::binary::system_command("cmd");
             c.arg("/C").arg("set /p line=");
             c
         };
@@ -3610,7 +3694,7 @@ mod tests {
             self.previous_session_usage = TurnUsage::default();
             self.last_context_usage = None;
             self.previous_session_cost = None;
-            self.model_tracker = crate::session_model::SessionModelTracker::default();
+            self.model_tracker = crate::chat::session_model::SessionModelTracker::default();
             self.seen_unknown_types.clear();
         }
 
@@ -3670,24 +3754,6 @@ mod tests {
     }
 
     #[test]
-    fn chat_stream_emits_go_through_helper() {
-        let src = include_str!("chat.rs");
-        let prod = src.split("\nmod tests {").next().unwrap_or(src);
-        let raw_emits = prod
-            .lines()
-            .filter(|l| {
-                let t = l.trim_start();
-                !t.starts_with("//") && t.contains("emit(\"chat_stream\"")
-            })
-            .count();
-        assert_eq!(
-            raw_emits, 1,
-            "exactly one chat_stream emit allowed (inside emit_sanitized_chunk); \
-             found {raw_emits} — a new raw emit bypasses sanitization"
-        );
-    }
-
-    #[test]
     fn tab_stream_chunk_serializes_tab_id_beside_the_tagged_chunk() {
         let wrapped = TabStreamChunk {
             tab_id: "550e8400-e29b-41d4-a716-446655440000",
@@ -3702,27 +3768,8 @@ mod tests {
     }
 
     #[test]
-    fn tab_stream_chunk_matches_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/chat.ts");
-        assert!(
-            ts.contains("export type TabStreamChunk = StreamChunk & { tab_id: string };"),
-            "models/chat.ts must mirror TabStreamChunk as the tagged chunk plus tab_id"
-        );
-        let wrapped = TabStreamChunk {
-            tab_id: "550e8400-e29b-41d4-a716-446655440000",
-            chunk: StreamChunk::Text {
-                content: "hi".to_string(),
-            },
-        };
-        let v = serde_json::to_value(&wrapped).unwrap();
-        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
-        keys.sort_unstable();
-        assert_eq!(keys, ["chunk_type", "data", "tab_id"]);
-    }
-
-    #[test]
     fn stdout_reader_never_resets_the_parser() {
-        let src = include_str!("chat.rs");
+        let src = include_str!("session.rs");
         let prod = src.split("\nmod tests {").next().unwrap_or(src);
         let resets = prod
             .lines()
@@ -3737,65 +3784,9 @@ mod tests {
         );
     }
 
-    fn ts_chunk_type_tags(union_body: &str) -> Vec<String> {
-        union_body
-            .lines()
-            .map(str::trim_start)
-            .filter(|l| !l.starts_with("/*") && !l.starts_with('*') && !l.starts_with("//"))
-            .flat_map(|l| {
-                l.split("chunk_type: '")
-                    .skip(1)
-                    .filter_map(|s| s.split('\'').next())
-                    .map(String::from)
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    }
-
-    #[test]
-    fn ts_chunk_type_tags_skips_comment_examples() {
-        let body = "  | {\n      /** e.g. { chunk_type: 'Foo' } */\n      chunk_type: 'Bar';\n    }\n  | { chunk_type: 'Baz'; data: { x: string } };";
-        assert_eq!(ts_chunk_type_tags(body), vec!["Bar", "Baz"]);
-    }
-
-    #[test]
-    fn stream_chunk_variant_set_matches_ts_union() {
-        let rust_src = include_str!("chat.rs");
-        let start = rust_src
-            .find("pub enum StreamChunk {")
-            .expect("chat.rs must declare `pub enum StreamChunk`");
-        let mut rust: Vec<String> = rust_src[start..]
-            .lines()
-            .skip(1)
-            .take_while(|l| *l != "}")
-            .filter(|l| l.starts_with("    ") && !l.starts_with("     "))
-            .map(|l| l.trim())
-            .filter(|l| !l.starts_with("//") && !l.starts_with('#'))
-            .filter_map(|l| l.split(|c: char| !c.is_alphanumeric()).next())
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect();
-        rust.sort();
-
-        let ts_src = include_str!("../../src/src/app/models/chat.ts");
-        let marker = "export type StreamChunk =";
-        let idx = ts_src
-            .find(marker)
-            .expect("chat.ts must declare `export type StreamChunk`");
-        let rest = &ts_src[idx + marker.len()..];
-        let union = &rest[..rest.find("\nexport ").unwrap_or(rest.len())];
-        let mut ts = ts_chunk_type_tags(union);
-        ts.sort();
-
-        assert_eq!(
-            rust, ts,
-            "TS StreamChunk union must mirror Rust StreamChunk variants"
-        );
-    }
-
     #[test]
     fn sanitize_chunk_redacts_ask_user_question() {
-        use speedwave_runtime::api::stream::{AskUserOption, AskUserQuestionItem};
+        use crate::stream::{AskUserOption, AskUserQuestionItem};
         let chunk = StreamChunk::AskUserQuestion {
             tool_id: "t1".into(),
             questions: vec![AskUserQuestionItem {
@@ -3993,9 +3984,8 @@ mod tests {
     }
 
     fn detok_test_key(tmp: &std::path::Path, project: &str) -> speedwave_pii_engine::EngineKey {
-        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp, project)
-            .expect("ensure_project_key_in");
-        crate::pii_display::load_display_key(tmp, project).expect("key must load")
+        crate::pii_key::ensure_project_key_in(tmp, project).expect("ensure_project_key_in");
+        crate::chat::pii_display::load_display_key(tmp, project).expect("key must load")
     }
 
     fn tokenize_for_test(key: &speedwave_pii_engine::EngineKey, plain: &str) -> String {
@@ -4168,7 +4158,7 @@ mod tests {
 
     #[test]
     fn detokenize_chunk_resolves_ask_user_question_fields() {
-        use speedwave_runtime::api::stream::{AskUserOption, AskUserQuestionItem};
+        use crate::stream::{AskUserOption, AskUserQuestionItem};
         let tmp = tempfile::tempdir().unwrap();
         let key = detok_test_key(tmp.path(), "proj");
         let tokenized = tokenize_for_test(&key, "jan@example.com");
@@ -4805,13 +4795,13 @@ mod tests {
 
     #[test]
     fn the_stdout_reader_reports_an_unexpected_end_from_the_shared_result_state() {
-        let source = include_str!("chat.rs");
+        let source = include_str!("session.rs");
         let start = source
-            .find("pub fn start_with_retry(")
+            .find("pub(crate) fn start_with_retry(")
             .expect("start_with_retry must exist");
         let body = &source[start..];
         let body = &body[..body
-            .find("pub fn send_message(")
+            .find("pub(crate) fn send_message(")
             .expect("send_message must follow start_with_retry")];
         for wiring in [
             "awaited_for_reader.observe(&chunks)",
@@ -4825,13 +4815,13 @@ mod tests {
 
     #[test]
     fn the_stdout_reader_ends_the_awake_turn_before_a_queued_message_starts_the_next() {
-        let source = include_str!("chat.rs");
+        let source = include_str!("session.rs");
         let start = source
-            .find("pub fn start_with_retry(")
+            .find("pub(crate) fn start_with_retry(")
             .expect("start_with_retry must exist");
         let body = &source[start..];
         let body = &body[..body
-            .find("pub fn send_message(")
+            .find("pub(crate) fn send_message(")
             .expect("send_message must follow start_with_retry")];
         let observed = body
             .find("awaited_for_reader.observe(&chunks)")
@@ -4856,9 +4846,9 @@ mod tests {
 
     #[test]
     fn an_answer_or_a_message_holds_the_turn_awake_before_it_reaches_claude_code() {
-        let source = include_str!("chat.rs");
+        let source = include_str!("session.rs");
         for name in [
-            "pub fn submit_question_answer(",
+            "pub(crate) fn submit_question_answer(",
             "fn send_message_with_emit(",
         ] {
             let start = source.find(name).expect("writer must exist");
@@ -4935,13 +4925,13 @@ mod tests {
 
     #[test]
     fn the_stdout_reader_runs_the_soft_impose_step_on_every_parsed_line() {
-        let source = include_str!("chat.rs");
+        let source = include_str!("session.rs");
         let start = source
-            .find("pub fn start_with_retry(")
+            .find("pub(crate) fn start_with_retry(")
             .expect("start_with_retry must exist");
         let body = &source[start..];
         let body: String = body[..body
-            .find("pub fn send_message(")
+            .find("pub(crate) fn send_message(")
             .expect("send_message must follow start_with_retry")]
             .split_whitespace()
             .collect();
@@ -4955,7 +4945,7 @@ mod tests {
         let step = at(concat!(
             "ifletSome((pending,model))=soft_impose_step(&parsed,&chunks,&soft_impose_cfg,",
             "&settled_for_reader,&control_for_reader,&stdin_for_reader,)",
-            "{spawn_soft_impose_report(app_handle.clone(),project_for_reader.clone(),",
+            "{spawn_soft_impose_report(ctx.clone(),project_for_reader.clone(),",
             "tab_id_for_reader.clone(),pending,",
             "model,stopping_for_reader.clone(),None,);}"
         ));
@@ -5036,7 +5026,7 @@ mod tests {
 
     #[test]
     fn stdout_reader_routes_control_responses_before_parsing_the_line() {
-        let src = include_str!("chat.rs");
+        let src = include_str!("session.rs");
         let prod = src.split("\nmod tests {").next().unwrap_or(src);
         let route_pos = prod
             .find("if consume_control_response(&control_for_reader, &parsed)")
@@ -5052,7 +5042,7 @@ mod tests {
 
     #[test]
     fn stdout_reader_ends_pending_control_requests_when_the_stream_closes() {
-        let src = include_str!("chat.rs");
+        let src = include_str!("session.rs");
         let prod = src.split("\nmod tests {").next().unwrap_or(src);
         assert!(
             prod.contains("control_for_reader.close();"),
@@ -5346,7 +5336,7 @@ mod tests {
 
     #[test]
     fn start_announces_pending_only_through_the_slot_lock() {
-        let src = include_str!("chat.rs");
+        let src = include_str!("session.rs");
         let prod = src.split("\nmod tests {").next().unwrap_or(src);
         assert!(prod.contains("announce_pending_session_info(&slot, |status| emit(status));"));
         assert_eq!(prod.matches("emit(SessionInfoState::Pending)").count(), 1);
@@ -5354,7 +5344,7 @@ mod tests {
 
     #[test]
     fn stdout_reader_ends_the_session_info_when_the_stream_closes() {
-        let src = include_str!("chat.rs");
+        let src = include_str!("session.rs");
         let prod = src.split("\nmod tests {").next().unwrap_or(src);
         let closed = prod
             .find("control_for_reader.close();")
@@ -5403,8 +5393,7 @@ mod tests {
 
     #[test]
     fn a_session_is_reaped_in_its_projects_claude_container() {
-        let (rt, handles) =
-            speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder::new().build();
+        let (rt, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
         let mut session = ChatSession::new(
             "acme",
             "550e8400-e29b-41d4-a716-446655440000",
@@ -5419,21 +5408,21 @@ mod tests {
         assert_eq!(calls[0].container, claude_container_name("acme"));
         assert_eq!(
             calls[0].argv,
-            speedwave_runtime::api::session::kill_by_instance_command("inst-123")
+            crate::session::kill_by_instance_command("inst-123")
         );
         assert!(!session.has_instance());
     }
 
     #[test]
     fn a_start_reaps_every_unconfirmed_instance_before_it_spawns() {
-        let source = include_str!("chat.rs");
+        let source = include_str!("session.rs");
         let from = source
-            .find("    pub fn start_with_retry(")
+            .find("    pub(crate) fn start_with_retry(")
             .expect("start_with_retry");
         let body: String = source[from..].split_whitespace().collect();
         let gate = body
             .find(concat!(
-                "speedwave_runtime::api::session::reap_unconfirmed(&rt,",
+                "crate::session::reap_unconfirmed(&rt,",
                 "&claude_container_name(&self.project_name)"
             ))
             .expect("the start refuses while an earlier instance survives");
@@ -5843,7 +5832,7 @@ mod tests {
     #[test]
     fn soft_impose_target_is_the_configured_wire_id_on_a_mismatch() {
         let target = soft_impose_target(
-            speedwave_runtime::api::config::LlmProviderKind::Local,
+            crate::config::LlmProviderKind::Local,
             "local",
             Some("llama-3.1-70b"),
             "wrong-observed-model",
@@ -5854,7 +5843,7 @@ mod tests {
     #[test]
     fn soft_impose_target_is_none_on_a_match() {
         let target = soft_impose_target(
-            speedwave_runtime::api::config::LlmProviderKind::Local,
+            crate::config::LlmProviderKind::Local,
             "local",
             Some("llama-3.1-70b"),
             "local/llama-3.1-70b",
@@ -5865,7 +5854,7 @@ mod tests {
     #[test]
     fn soft_impose_target_is_none_for_an_anthropic_kind() {
         let target = soft_impose_target(
-            speedwave_runtime::api::config::LlmProviderKind::AnthropicOauth,
+            crate::config::LlmProviderKind::AnthropicOauth,
             "anthropic",
             Some("claude-sonnet-5"),
             "some-other-observed",
@@ -5876,7 +5865,7 @@ mod tests {
     #[test]
     fn soft_impose_target_is_none_without_an_entry_model() {
         let target = soft_impose_target(
-            speedwave_runtime::api::config::LlmProviderKind::OpenRouter,
+            crate::config::LlmProviderKind::OpenRouter,
             "openrouter",
             None,
             "anthropic/claude-sonnet-5",
@@ -5887,7 +5876,7 @@ mod tests {
     #[test]
     fn soft_impose_target_matches_an_already_prefixed_catalog_id() {
         let target = soft_impose_target(
-            speedwave_runtime::api::config::LlmProviderKind::Local,
+            crate::config::LlmProviderKind::Local,
             "llama",
             Some("llama/whatever"),
             "llama/whatever",
@@ -5901,8 +5890,8 @@ mod tests {
     #[test]
     fn soft_impose_target_fires_for_openrouter_and_local_kinds_on_a_mismatch() {
         for kind in [
-            speedwave_runtime::api::config::LlmProviderKind::OpenRouter,
-            speedwave_runtime::api::config::LlmProviderKind::Local,
+            crate::config::LlmProviderKind::OpenRouter,
+            crate::config::LlmProviderKind::Local,
         ] {
             let mismatch = soft_impose_target(kind, "entry", Some("model-a"), "model-b");
             assert!(mismatch.is_some(), "{kind:?} must fire on mismatch");
@@ -5914,7 +5903,7 @@ mod tests {
 
     fn local_llama() -> SoftImposeConfig {
         SoftImposeConfig {
-            kind: speedwave_runtime::api::config::LlmProviderKind::Local,
+            kind: crate::config::LlmProviderKind::Local,
             entry_id: "local".to_string(),
             entry_model: Some("llama-3.1-70b".to_string()),
         }
@@ -6019,7 +6008,7 @@ mod tests {
         let stdin = Mutex::new(Vec::<u8>::new());
         let settled = ModelSettled::default();
         let cfg = SoftImposeConfig {
-            kind: speedwave_runtime::api::config::LlmProviderKind::AnthropicOauth,
+            kind: crate::config::LlmProviderKind::AnthropicOauth,
             entry_id: "anthropic".to_string(),
             entry_model: Some("claude-sonnet-5".to_string()),
         };
@@ -6502,7 +6491,7 @@ mod tests {
 
     #[test]
     fn a_typed_model_pick_settles_under_the_stdin_lock_before_it_is_written() {
-        let source = include_str!("chat.rs");
+        let source = include_str!("session.rs");
         let body_of = |signature: &str, end: &str| -> String {
             let start = source.find(signature).expect("function exists");
             let body = &source[start..];
@@ -6532,7 +6521,7 @@ mod tests {
 
     fn openrouter_mini() -> SoftImposeConfig {
         SoftImposeConfig {
-            kind: speedwave_runtime::api::config::LlmProviderKind::OpenRouter,
+            kind: crate::config::LlmProviderKind::OpenRouter,
             entry_id: "openrouter".to_string(),
             entry_model: Some("openai/gpt-4o-mini".to_string()),
         }
@@ -6568,7 +6557,7 @@ mod tests {
     }
 
     const SOFT_IMPOSE_CAPTURE: &str =
-        include_str!("../tests/fixtures/cc-soft-impose.sanitized.ndjson");
+        include_str!("../../tests/fixtures/cc-soft-impose.sanitized.ndjson");
 
     fn synthetic_line(text: &str) -> serde_json::Value {
         serde_json::json!({
@@ -6734,7 +6723,7 @@ mod tests {
 
     #[test]
     fn the_typed_model_reply_is_matched_by_the_synthetic_model_ssot() {
-        let source = include_str!("chat.rs");
+        let source = include_str!("session.rs");
         let body = &source[source
             .find("fn refused_model_command(")
             .expect("refused_model_command")..];
@@ -6746,16 +6735,16 @@ mod tests {
 
     #[test]
     fn an_anthropic_session_reads_no_rendered_model_for_the_soft_impose() {
-        let source = include_str!("chat.rs");
+        let source = include_str!("session.rs");
         let from = source
-            .find("    pub fn start_with_retry(")
+            .find("    pub(crate) fn start_with_retry(")
             .expect("ChatSession::start_with_retry");
         let start: String = source[from..].split_whitespace().collect();
         let gated = start
             .find("letrendered_model=ifasks_claude_code_for_session_info{None}else{")
             .expect("the rendered model is read only for a routed provider");
         let read = start
-            .find("speedwave_runtime::api::compose::rendered_service_env_in(")
+            .find("crate::compose::rendered_service_env_in(")
             .expect("the rendered model read");
 
         assert!(gated < read);
@@ -6790,13 +6779,13 @@ mod tests {
 
     #[test]
     fn the_spawn_soft_impose_goes_out_once_the_stdout_reader_routes_answers() {
-        let source = include_str!("chat.rs");
+        let source = include_str!("session.rs");
         let from = source
-            .find("    pub fn start(")
+            .find("    pub(crate) fn start(")
             .expect("ChatSession::start");
         let to = from
             + source[from..]
-                .find("    pub fn send_message(")
+                .find("    pub(crate) fn send_message(")
                 .expect("the next method");
         let start = &source[from..to];
         let reader = start
@@ -6810,13 +6799,13 @@ mod tests {
 
     #[test]
     fn the_spawn_soft_impose_is_awaited_off_the_thread_that_holds_the_session() {
-        let source = include_str!("chat.rs");
+        let source = include_str!("session.rs");
         let from = source
-            .find("    pub fn start_with_retry(")
+            .find("    pub(crate) fn start_with_retry(")
             .expect("ChatSession::start_with_retry");
         let to = from
             + source[from..]
-                .find("    pub fn send_message(")
+                .find("    pub(crate) fn send_message(")
                 .expect("the next method");
         let start: String = source[from..to].split_whitespace().collect();
         let imposed = start
@@ -6827,7 +6816,7 @@ mod tests {
             .expect("the first turn waits for the switch");
         let awaited = start
             .find(concat!(
-                "spawn_soft_impose_report(impose_app_handle,self.project_name.clone(),",
+                "spawn_soft_impose_report(impose_ctx,self.project_name.clone(),",
                 "self.tab_id.clone(),pending,",
                 "model,self.stopping.clone(),Some(gate),);"
             ))
@@ -7389,44 +7378,11 @@ mod tests {
         assert!(parser.last_context_usage.is_none());
     }
 
-    #[test]
-    fn subagent_activity_variant_matches_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/chat.ts");
-        let chunk = StreamChunk::SubagentActivity {
-            parent_tool_id: "p".into(),
-            tool_id: "t".into(),
-            tool_name: "Read".into(),
-            input_json: "{}".into(),
-        };
-        let v = serde_json::to_value(&chunk).unwrap();
-        assert_eq!(v["chunk_type"], "SubagentActivity");
-        let mut keys: Vec<&str> = v["data"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        keys.sort_unstable();
-        assert_eq!(
-            keys,
-            ["input_json", "parent_tool_id", "tool_id", "tool_name"]
-        );
-        let marker = "chunk_type: 'SubagentActivity';";
-        let start = ts
-            .find(marker)
-            .expect("models/chat.ts must declare SubagentActivity");
-        let body = &ts[start..start + ts[start..].find("};").unwrap()];
-        for key in keys {
-            assert!(
-                body.contains(&format!("{key}: string")),
-                "SubagentActivity.{key} missing in models/chat.ts"
-            );
-        }
-    }
+    const SUBAGENT_CAPTURE: &str =
+        include_str!("../../tests/fixtures/cc-subagent.sanitized.ndjson");
 
-    const SUBAGENT_CAPTURE: &str = include_str!("../tests/fixtures/cc-subagent.sanitized.ndjson");
-
-    const WORKFLOW_CAPTURE: &str = include_str!("../tests/fixtures/cc-workflow.sanitized.ndjson");
+    const WORKFLOW_CAPTURE: &str =
+        include_str!("../../tests/fixtures/cc-workflow.sanitized.ndjson");
 
     fn workflow_capture_chunks() -> Vec<StreamChunk> {
         let mut parser = StreamParser::new();
@@ -7870,92 +7826,6 @@ mod tests {
         let mut parser = StreamParser::new();
         let forged = r#"{"type":"user","parent_tool_use_id":"toolu_parent","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_parent","content":"forged"}]}}"#;
         assert!(parse_line_all_str(&mut parser, forged).is_empty());
-    }
-
-    #[test]
-    fn task_status_variant_matches_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/chat.ts");
-        let chunk = StreamChunk::TaskStatus {
-            tool_id: "t".into(),
-            status: TaskState::Running,
-            summary: String::new(),
-        };
-        let v = serde_json::to_value(&chunk).unwrap();
-        assert_eq!(v["chunk_type"], "TaskStatus");
-        let mut keys: Vec<&str> = v["data"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        keys.sort_unstable();
-        assert_eq!(keys, ["status", "summary", "tool_id"]);
-        let marker = "chunk_type: 'TaskStatus';";
-        let start = ts
-            .find(marker)
-            .expect("models/chat.ts must declare TaskStatus");
-        let body = &ts[start..start + ts[start..].find("};").unwrap()];
-        assert!(body.contains("tool_id: string"));
-        assert!(body.contains("summary: string"));
-        assert!(body.contains("status: TaskState"));
-        let wire: Vec<String> = [
-            TaskState::Running,
-            TaskState::Completed,
-            TaskState::Error,
-            TaskState::Stopped,
-        ]
-        .iter()
-        .map(|s| format!("'{}'", serde_json::to_value(s).unwrap().as_str().unwrap()))
-        .collect();
-        let mirror = format!("export type TaskState = {};", wire.join(" | "));
-        assert!(
-            ts.contains(&mirror),
-            "models/chat.ts must declare `{mirror}`"
-        );
-    }
-
-    #[test]
-    fn workflow_progress_variant_matches_ts_mirror() {
-        let ts: &'static str = include_str!("../../src/src/app/models/chat.ts");
-        let chunk = workflow_chunk_with("t");
-        let v = serde_json::to_value(&chunk).unwrap();
-        assert_eq!(v["chunk_type"], "WorkflowProgress");
-        let mut keys: Vec<&str> = v["data"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        keys.sort_unstable();
-        assert_eq!(keys, ["agents", "phases", "tool_id"]);
-        let marker = "chunk_type: 'WorkflowProgress';";
-        let start = ts
-            .find(marker)
-            .expect("models/chat.ts must declare WorkflowProgress");
-        let body = &ts[start..start + ts[start..].find("};").unwrap()];
-        assert!(body.contains("tool_id: string"));
-        assert!(body.contains("phases: WorkflowPhase[]"));
-        assert!(body.contains("agents: WorkflowAgent[]"));
-
-        let phase = crate::ts_mirror::rust_fields(&v["data"]["phases"][0]);
-        let ts_phase = crate::ts_mirror::ts_interface_fields(ts, "WorkflowPhase");
-        assert_eq!(phase, ts_phase);
-
-        let agent = crate::ts_mirror::rust_fields(&v["data"]["agents"][0]);
-        let mut ts_agent: Vec<&str> = crate::ts_mirror::ts_interface_fields(ts, "WorkflowAgent")
-            .into_iter()
-            .map(|f| f.trim_end_matches('?'))
-            .collect();
-        ts_agent.sort_unstable();
-        assert_eq!(agent, ts_agent);
-        let optional: Vec<&str> = crate::ts_mirror::ts_interface_fields(ts, "WorkflowAgent")
-            .into_iter()
-            .filter(|f| f.ends_with('?'))
-            .collect();
-        assert_eq!(
-            optional,
-            ["last_tool_name?", "last_tool_summary?", "result_preview?"]
-        );
     }
 
     #[test]
@@ -9118,7 +8988,7 @@ mod tests {
     }
 
     const SELF_STARTED_TURNS_CAPTURE: &str =
-        include_str!("../tests/fixtures/cc-self-started-turns.sanitized.ndjson");
+        include_str!("../../tests/fixtures/cc-self-started-turns.sanitized.ndjson");
 
     #[test]
     fn every_turn_in_the_capture_starts_with_its_origin() {
@@ -9240,24 +9110,6 @@ mod tests {
     }
 
     #[test]
-    fn turn_origin_matches_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/chat.ts");
-        let wire: Vec<String> = [
-            TurnOrigin::User,
-            TurnOrigin::Scheduled,
-            TurnOrigin::TaskNotification,
-        ]
-        .iter()
-        .map(|o| format!("'{}'", serde_json::to_value(o).unwrap().as_str().unwrap()))
-        .collect();
-        let mirror = format!("export type TurnOrigin = {};", wire.join(" | "));
-        assert!(
-            ts.contains(&mirror),
-            "models/chat.ts must declare `{mirror}`"
-        );
-    }
-
-    #[test]
     fn turn_started_serializes_its_origin_in_snake_case() {
         let json = serde_json::to_string(&StreamChunk::TurnStarted {
             origin: TurnOrigin::TaskNotification,
@@ -9337,9 +9189,7 @@ mod tests {
         })
     }
 
-    fn system_init_commands(
-        chunk: StreamChunk,
-    ) -> Option<Vec<speedwave_runtime::api::slash::SlashCommand>> {
+    fn system_init_commands(chunk: StreamChunk) -> Option<Vec<crate::slash::SlashCommand>> {
         match chunk {
             StreamChunk::SystemInit { slash_commands, .. } => slash_commands,
             other => panic!("expected SystemInit, got {other:?}"),
@@ -9352,10 +9202,7 @@ mod tests {
         let data_dir = tempfile::tempdir().unwrap();
         let mut parser = StreamParser::new();
         parser.set_slash_project(
-            Some(speedwave_runtime::api::slash::ProjectHandle::new(
-                "acme",
-                project_dir.path(),
-            )),
+            Some(crate::slash::ProjectHandle::new("acme", project_dir.path())),
             data_dir.path(),
         );
         let (chunk, _) =
@@ -9378,10 +9225,7 @@ mod tests {
         let data_dir = tempfile::tempdir().unwrap();
         let mut parser = StreamParser::new();
         parser.set_slash_project(
-            Some(speedwave_runtime::api::slash::ProjectHandle::new(
-                "acme",
-                project_dir.path(),
-            )),
+            Some(crate::slash::ProjectHandle::new("acme", project_dir.path())),
             data_dir.path(),
         );
         let (chunk, _) = parser.parse_system_message(&serde_json::json!({
@@ -9399,10 +9243,7 @@ mod tests {
         let data_dir = tempfile::tempdir().unwrap();
         let mut parser = StreamParser::new();
         parser.set_slash_project(
-            Some(speedwave_runtime::api::slash::ProjectHandle::new(
-                "acme",
-                project_dir.path(),
-            )),
+            Some(crate::slash::ProjectHandle::new("acme", project_dir.path())),
             data_dir.path(),
         );
         let (chunk, _) = parser.parse_system_message(&serde_json::json!({
@@ -9420,11 +9261,11 @@ mod tests {
         let chunk = StreamChunk::SystemInit {
             model: "test".to_string(),
             session_id: None,
-            slash_commands: Some(vec![speedwave_runtime::api::slash::SlashCommand {
+            slash_commands: Some(vec![crate::slash::SlashCommand {
                 name: "simplify".to_string(),
                 description: None,
                 argument_hint: None,
-                kind: speedwave_runtime::api::slash::SlashKind::Command,
+                kind: crate::slash::SlashKind::Command,
                 plugin: None,
             }]),
         };
@@ -9432,53 +9273,6 @@ mod tests {
         assert_eq!(json["data"]["slash_commands"][0]["name"], "simplify");
         let back: StreamChunk = serde_json::from_value(json).unwrap();
         assert_eq!(system_init_commands(back).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn system_init_chunk_fields_match_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/chat.ts");
-        let marker = "chunk_type: 'SystemInit';";
-        let idx = ts
-            .find(marker)
-            .expect("chat.ts must declare the SystemInit arm");
-        let arm = &ts[idx..ts[idx..].find("\n  |").map_or(ts.len(), |end| idx + end)];
-        let chunk = StreamChunk::SystemInit {
-            model: "m".to_string(),
-            session_id: Some("s".to_string()),
-            slash_commands: Some(Vec::new()),
-        };
-        let json = serde_json::to_value(&chunk).unwrap();
-        let mut rust: Vec<&str> = json["data"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        rust.sort_unstable();
-        for field in rust {
-            assert!(
-                arm.contains(&format!("{field}?: ")) || arm.contains(&format!("{field}: ")),
-                "the TS SystemInit arm must declare `{field}`: {arm}"
-            );
-        }
-    }
-
-    #[test]
-    fn slash_command_fields_match_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/slash.ts");
-        let mut ts_fields: Vec<&str> = crate::ts_mirror::ts_interface_fields(ts, "SlashCommand")
-            .into_iter()
-            .map(|field| field.trim_start_matches("readonly "))
-            .collect();
-        ts_fields.sort_unstable();
-        let sample = speedwave_runtime::api::slash::SlashCommand {
-            name: "x".to_string(),
-            description: None,
-            argument_hint: None,
-            kind: speedwave_runtime::api::slash::SlashKind::Command,
-            plugin: None,
-        };
-        assert_eq!(crate::ts_mirror::rust_fields(&sample), ts_fields);
     }
 
     #[test]
@@ -9759,48 +9553,6 @@ mod tests {
     }
 
     #[test]
-    fn rate_limit_chunk_fields_match_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/chat.ts");
-        let marker = "export interface RateLimitInfo {";
-        let idx = ts
-            .find(marker)
-            .expect("chat.ts must declare `export interface RateLimitInfo`");
-        let body = ts[idx + marker.len()..]
-            .split("\n}")
-            .next()
-            .expect("RateLimitInfo must close");
-        let mut ts_fields: Vec<&str> = body
-            .lines()
-            .filter_map(|l| l.split(':').next())
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.starts_with('/') && !s.starts_with('*'))
-            .collect();
-        ts_fields.sort_unstable();
-        let chunk = StreamChunk::RateLimit {
-            status: "allowed".to_string(),
-            rate_limit_type: None,
-            utilization_percent: None,
-            resets_at: None,
-            overage_status: None,
-            is_using_overage: None,
-        };
-        let json = serde_json::to_value(&chunk).unwrap();
-        let mut rust_fields: Vec<&str> = json["data"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        rust_fields.sort_unstable();
-        assert_eq!(rust_fields, ts_fields);
-        let compact: String = ts.split_whitespace().collect();
-        assert!(
-            compact.contains("chunk_type:'RateLimit';data:RateLimitInfo"),
-            "the RateLimit chunk must carry RateLimitInfo"
-        );
-    }
-
-    #[test]
     fn parse_invalid_json_is_skipped() {
         let mut parser = StreamParser::new();
         assert!(parse_line_str(&mut parser, "not json at all").is_none());
@@ -9909,7 +9661,7 @@ mod tests {
 
     #[test]
     fn full_turn_fixture_produces_expected_chunk_sequence() {
-        let fixture = include_str!("../tests/fixtures/full_turn.ndjson");
+        let fixture = include_str!("../../tests/fixtures/full_turn.ndjson");
         let mut parser = StreamParser::new();
         let chunks: Vec<StreamChunk> = fixture
             .lines()
@@ -10139,7 +9891,7 @@ mod tests {
     }
 
     const SAFETY_CHECK_CAPTURE: &str =
-        include_str!("../tests/fixtures/cc-safety-check.sanitized.json");
+        include_str!("../../tests/fixtures/cc-safety-check.sanitized.json");
 
     fn safety_check_capture() -> serde_json::Value {
         serde_json::from_str(SAFETY_CHECK_CAPTURE).unwrap()
@@ -10876,10 +10628,7 @@ mod tests {
         );
         assert!(result.is_ok());
         let args = result.unwrap().args;
-        assert!(args.contains(&format!(
-            "{}=my-inst",
-            speedwave_runtime::api::session::SESSION_INSTANCE_ENV
-        )));
+        assert!(args.contains(&format!("{}=my-inst", crate::session::SESSION_INSTANCE_ENV)));
         assert!(args.contains(&"--resume".to_string()));
         assert!(args.contains(&session_id.to_string()));
         assert!(!args.contains(&"--resume-session-at".to_string()));
@@ -11091,7 +10840,7 @@ mod tests {
         let pos = args.iter().position(|a| a == "--settings").unwrap();
         assert_eq!(
             Some(&args[pos + 1]),
-            crate::model_picker::picker_settings_arg(None).as_ref()
+            crate::chat::model_picker::picker_settings_arg(None).as_ref()
         );
     }
 
@@ -11115,7 +10864,7 @@ mod tests {
         let pos = args.iter().position(|a| a == "--settings").unwrap();
         assert_eq!(
             Some(&args[pos + 1]),
-            crate::model_picker::picker_settings_arg(Some(&own)).as_ref()
+            crate::chat::model_picker::picker_settings_arg(Some(&own)).as_ref()
         );
     }
 
@@ -11304,7 +11053,7 @@ mod tests {
 
     #[test]
     fn control_request_turn_fixture_produces_expected_chunks() {
-        let fixture = include_str!("../tests/fixtures/control_request_turn.ndjson");
+        let fixture = include_str!("../../tests/fixtures/control_request_turn.ndjson");
         let mut parser = StreamParser::new();
         let mut chunks: Vec<StreamChunk> = Vec::new();
 
@@ -11606,7 +11355,7 @@ mod tests {
 
     #[test]
     fn slash_command_fixture_produces_result_with_text() {
-        let fixture = include_str!("../tests/fixtures/slash_command_turn.ndjson");
+        let fixture = include_str!("../../tests/fixtures/slash_command_turn.ndjson");
         let mut parser = StreamParser::new();
         let chunks: Vec<StreamChunk> = fixture
             .lines()
@@ -12277,8 +12026,8 @@ mod tests {
 
     #[test]
     fn start_truncates_the_session_log_only_when_no_sibling_tab_exists() {
-        let source = include_str!("chat.rs");
-        let body = extract_fn_body(source, "pub fn start_with_retry(");
+        let source = include_str!("session.rs");
+        let body = extract_fn_body(source, "pub(crate) fn start_with_retry(");
         assert!(
             body.contains("allow_log_truncate"),
             "truncation must be gated by the caller-computed sibling check"
@@ -12372,7 +12121,7 @@ mod tests {
 
     #[test]
     fn the_stdout_reader_refreshes_the_title_after_a_result_before_draining_the_queue() {
-        let src = include_str!("chat.rs");
+        let src = include_str!("session.rs");
         let prod = src.split("\nmod tests {").next().unwrap_or(src);
         let result_pos = prod
             .find("let result_session_id = chunks.iter().find_map")
@@ -12392,9 +12141,9 @@ mod tests {
 
     #[test]
     fn a_resumed_session_reads_its_title_at_start() {
-        let src = include_str!("chat.rs");
+        let src = include_str!("session.rs");
         let prod = src.split("\nmod tests {").next().unwrap_or(src);
-        let start = prod.find("    pub fn start_with_retry(").unwrap();
+        let start = prod.find("    pub(crate) fn start_with_retry(").unwrap();
         let body = &prod[start..];
         let reset = body
             .find("self.title_state.restart(")

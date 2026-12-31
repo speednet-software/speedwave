@@ -6,6 +6,7 @@ mod audit;
 mod binary;
 mod build;
 mod bundle;
+mod chat;
 mod claude_home;
 mod claude_managed;
 mod claude_settings;
@@ -113,6 +114,26 @@ pub mod api {
             sync_claude_resources, validate_bundled_runtime_assets, BundleManifest,
             BundleReconcilePhase, BundleState, BundledAssetKind, BUNDLE_MANIFEST_FILE,
         };
+    }
+    /// Items of `chat` that other crates use.
+    pub mod chat {
+        pub use crate::chat::{
+            build_picker, claude_container_name, ensure_effort_pin_migrated,
+            last_session_model_impl, plan_for, validate_session_id, validate_tab_id, AccountInfo,
+            ChatEvent, ChatHost, ChatService, ChatSubscription, ContextCategory, ContextKind,
+            ContextUsage, ExtraUsage, ModelPicker, ModelRow, ModelScopedWindow,
+            ModelSwitchFailedEvent, ModelSwitchOutcome, PickerRow, PlanUsage, RateLimits,
+            RateWindow, RetryError, SessionEvent, SessionInfo, SessionInfoEvent, SessionInfoState,
+            StreamChunk, SubagentCall, TabSessionInfo, TabStreamChunk, TaskState,
+            TitleChangedEvent, TurnOrigin, TurnUsage, UsageInfo, WireContentBlock, WorkflowAgent,
+            WorkflowPhase, CHAT_EVENT_CAPACITY,
+        };
+        /// Transcript types of `chat`, apart from `stream::state_tree::MessageBlock`.
+        pub mod history {
+            pub use crate::chat::{
+                ConversationMessage, ConversationSummary, ConversationTranscript, MessageBlock,
+            };
+        }
     }
     /// Items of `claude_home` that other crates use.
     pub mod claude_home {
@@ -469,7 +490,7 @@ pub mod api {
     pub mod slash {
         pub use crate::slash::{
             discover_slash_commands, invalidate_cache, is_bare_slash, parse_control_command,
-            ProjectHandle, SessionSlash, SlashCommand, SlashDiscovery, SlashKind,
+            project_handle, ProjectHandle, SessionSlash, SlashCommand, SlashDiscovery, SlashKind,
         };
     }
     /// Stack reads and operations.

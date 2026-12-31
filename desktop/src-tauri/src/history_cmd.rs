@@ -1,23 +1,19 @@
-use crate::history;
+use std::sync::Arc;
+
+use speedwave_runtime::api::chat::history::{ConversationSummary, ConversationTranscript};
+use speedwave_runtime::api::chat::ChatService;
+
 use crate::types::check_project;
 
 #[tauri::command]
 pub(crate) async fn list_conversations(
     project: String,
-) -> Result<Vec<history::ConversationSummary>, String> {
+    state: tauri::State<'_, Arc<ChatService>>,
+) -> Result<Vec<ConversationSummary>, String> {
+    let chat = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         check_project(&project)?;
-        log::info!("listing conversations for project={project}");
-        let mut summaries = history::list_conversations(&project).map_err(|e| {
-            log::error!("failed to list conversations for project={project}: {e}");
-            e.to_string()
-        })?;
-        let policy = crate::pii_display::load_display_policy(
-            speedwave_runtime::api::consts::data_dir(),
-            &project,
-        );
-        crate::pii_display::detokenize_summaries(&mut summaries, &policy);
-        Ok(summaries)
+        chat.list_conversations(&project)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -27,48 +23,41 @@ pub(crate) async fn list_conversations(
 pub(crate) async fn get_conversation(
     project: String,
     session_id: String,
-) -> Result<history::ConversationTranscript, String> {
+    state: tauri::State<'_, Arc<ChatService>>,
+) -> Result<ConversationTranscript, String> {
+    let chat = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         check_project(&project)?;
-        log::info!("getting conversation for project={project}");
-        let mut transcript = history::get_conversation(&project, &session_id).map_err(|e| {
-            log::error!("failed to get conversation for project={project}: {e}");
-            e.to_string()
-        })?;
-        let policy = crate::pii_display::load_display_policy(
-            speedwave_runtime::api::consts::data_dir(),
-            &project,
-        );
-        crate::pii_display::detokenize_transcript(&mut transcript, &policy);
-        Ok(transcript)
+        chat.conversation(&project, &session_id)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub(crate) async fn delete_conversation(project: String, session_id: String) -> Result<(), String> {
+pub(crate) async fn delete_conversation(
+    project: String,
+    session_id: String,
+    state: tauri::State<'_, Arc<ChatService>>,
+) -> Result<(), String> {
+    let chat = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         check_project(&project)?;
-        log::info!("deleting conversation for project={project}");
-        history::delete_conversation(&project, &session_id).map_err(|e| {
-            log::error!("failed to delete conversation for project={project}: {e}");
-            e.to_string()
-        })
+        chat.delete_conversation(&project, &session_id)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub(crate) async fn get_project_memory(project: String) -> Result<String, String> {
+pub(crate) async fn get_project_memory(
+    project: String,
+    state: tauri::State<'_, Arc<ChatService>>,
+) -> Result<String, String> {
+    let chat = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         check_project(&project)?;
-        log::info!("getting project memory for project={project}");
-        history::get_project_memory(&project).map_err(|e| {
-            log::error!("failed to get project memory for project={project}: {e}");
-            e.to_string()
-        })
+        chat.project_memory(&project)
     })
     .await
     .map_err(|e| e.to_string())?

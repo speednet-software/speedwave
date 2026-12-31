@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
+use speedwave_runtime::api::chat::SessionEvent;
 use speedwave_runtime::api::config::NotificationPrefs;
 use speedwave_runtime::api::settings;
 use tauri::{AppHandle, Emitter, Manager};
@@ -30,14 +31,6 @@ const TOAST_SETTING_ENABLED: i32 = 0;
 const HRESULT_ERROR_NOT_FOUND: i32 = 0x8007_0490_u32.cast_signed();
 
 static ACTIVATION_APP: OnceLock<AppHandle> = OnceLock::new();
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum SessionEvent {
-    TurnFinished,
-    AwaitingInput,
-    SessionError,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

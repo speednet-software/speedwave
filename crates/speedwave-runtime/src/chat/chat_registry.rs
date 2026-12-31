@@ -2,17 +2,18 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use speedwave_runtime::api::resources::MAX_CHAT_TABS;
+use crate::resources::MAX_CHAT_TABS;
 
-use crate::chat::ChatSession;
+use crate::chat::session::ChatSession;
 
 pub(crate) const MSG_TRANSCRIPT_OPEN_IN_OTHER_TAB: &str =
     "conversation is already open in another tab";
 
 pub(crate) const MSG_TAB_LIMIT_REACHED: &str = "tab limit reached";
 
-pub(crate) fn validate_tab_id(tab_id: &str) -> Result<(), String> {
-    crate::history::validate_session_id(tab_id).map_err(|e| e.to_string())
+/// Checks that an id has the shape of a tab id.
+pub fn validate_tab_id(tab_id: &str) -> Result<(), String> {
+    crate::chat::history::validate_session_id(tab_id).map_err(|e| e.to_string())
 }
 
 #[derive(Clone)]
@@ -26,12 +27,12 @@ pub(crate) struct TabEntry {
 }
 
 #[derive(Default)]
-pub struct ChatSessions {
+pub(crate) struct ChatSessions {
     tabs: Mutex<HashMap<String, TabEntry>>,
     next_seq: AtomicU64,
 }
 
-pub type SharedChatSessions = Arc<ChatSessions>;
+pub(crate) type SharedChatSessions = Arc<ChatSessions>;
 
 impl TabEntry {
     pub(crate) fn fresh_session(&self, tab_id: &str) -> ChatSession {

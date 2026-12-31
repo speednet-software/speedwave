@@ -222,7 +222,7 @@ pub fn start_containers(project: &str) -> anyhow::Result<()> {
     )?;
     log::info!("containers started, verifying health");
 
-    let claude_container = crate::chat::claude_container_name(project);
+    let claude_container = speedwave_runtime::api::chat::claude_container_name(project);
     crate::containers_cmd::ensure_exec_healthy(&rt, project, &claude_container)?;
 
     let mut state = SetupState::load();
@@ -283,7 +283,7 @@ fn auth_status_exec_argv() -> Vec<String> {
 }
 
 fn probe_claude_sign_in(rt: &runtime::LockedRuntime, project: &str) -> anyhow::Result<bool> {
-    let container_name = crate::chat::claude_container_name(project);
+    let container_name = speedwave_runtime::api::chat::claude_container_name(project);
     log::info!("checking Claude auth in container {container_name}");
     crate::containers_cmd::ensure_exec_healthy(rt, project, &container_name)?;
     log::info!("container {container_name} healthy, checking auth");

@@ -1,23 +1,35 @@
-use crate::chat::{StreamChunk, TaskState};
+use crate::chat::session::{StreamChunk, TaskState};
 use serde::{Deserialize, Serialize};
 
+/// A phase of a workflow.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct WorkflowPhase {
+    /// Index.
     pub index: u32,
+    /// Title.
     pub title: String,
 }
 
+/// An agent of a workflow.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct WorkflowAgent {
+    /// Label.
     pub label: String,
+    /// Phase index.
     pub phase_index: u32,
+    /// State.
     pub state: TaskState,
+    /// Last tool name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_tool_name: Option<String>,
+    /// Last tool summary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_tool_summary: Option<String>,
+    /// Tool calls.
     pub tool_calls: u32,
+    /// Duration ms.
     pub duration_ms: u64,
+    /// Result preview.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result_preview: Option<String>,
 }

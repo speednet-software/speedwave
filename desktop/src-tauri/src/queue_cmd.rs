@@ -1,5 +1,7 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
-use speedwave_runtime::api::session::QueuedMessageService;
+use speedwave_runtime::api::chat::ChatService;
 use speedwave_runtime::api::stream::QueuedMessage;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -26,33 +28,14 @@ impl From<QueuedMessagePayload> for QueuedMessage {
     }
 }
 
-const MAX_QUEUED_LEN: usize = 1_000_000;
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 #[tauri::command]
 pub async fn queue_message(
     session_id: String,
     text: String,
-    state: tauri::State<'_, QueuedMessageService>,
+    state: tauri::State<'_, Arc<ChatService>>,
 ) -> Result<Option<QueuedMessagePayload>, String> {
-    if text.len() > MAX_QUEUED_LEN {
-        return Err("Message too long".to_string());
-    }
-    if session_id.is_empty() {
-        return Err("session_id required".to_string());
-    }
-    let msg = QueuedMessage {
-        text,
-        queued_at: now_ms(),
-    };
     let prior = state
-        .queue(&session_id, msg)
+        .queue_message(&session_id, text)?
         .map(QueuedMessagePayload::from);
     Ok(prior)
 }
@@ -60,12 +43,9 @@ pub async fn queue_message(
 #[tauri::command]
 pub async fn cancel_queued_message(
     session_id: String,
-    state: tauri::State<'_, QueuedMessageService>,
+    state: tauri::State<'_, Arc<ChatService>>,
 ) -> Result<bool, String> {
-    if session_id.is_empty() {
-        return Err("session_id required".to_string());
-    }
-    Ok(state.cancel(&session_id))
+    state.cancel_queued_message(&session_id)
 }
 
 #[cfg(test)]

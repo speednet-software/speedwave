@@ -8,15 +8,16 @@ mod auth;
 mod auth_commands;
 mod bridges;
 mod browser;
-mod chat;
 mod chat_cards_cmd;
-mod chat_registry;
+mod chat_events;
+mod chat_host;
 mod chat_session_cmd;
+#[cfg(test)]
+mod chat_ts_mirror;
 mod clipboard_bridge;
 mod cloudstorage_cmd;
 mod container_logs_cmd;
 mod containers_cmd;
-mod control_channel;
 mod diagnostics;
 #[cfg(any(test, feature = "e2e"))]
 mod e2e_support;
@@ -25,7 +26,6 @@ mod git_repositories_cmd;
 mod github_oauth_cmd;
 mod gitlab_connection_cmd;
 mod health;
-mod history;
 mod history_cmd;
 mod http_util;
 mod ide_bridge_cmd;
@@ -47,7 +47,6 @@ mod paste_cmd;
 #[cfg(target_os = "windows")]
 mod path_util;
 mod pending_changes_cmd;
-mod pii_display;
 mod pii_ner_service;
 mod pin_cmd;
 mod plugin_cmd;
@@ -58,9 +57,7 @@ mod reconcile;
 mod redmine_api_cmd;
 mod retry_cmd;
 mod secret_store_cmd;
-mod session_model;
 mod session_refresh;
-mod session_title;
 mod settings_edit;
 mod setup_wizard;
 mod slack_features;
@@ -80,11 +77,8 @@ mod update_commands;
 mod updater;
 mod url_validation;
 mod window;
-mod workflow_progress;
 
 use types::check_project;
-
-use chat_registry::SharedChatSessions;
 
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -468,8 +462,6 @@ fn main() {
         }
     }
 
-    let chat_sessions: SharedChatSessions = Arc::new(chat_registry::ChatSessions::default());
-    let queue_service = speedwave_runtime::api::session::QueuedMessageService::new();
     let transcript_store: transcription_cmd::TranscriptStoreHandle =
         Arc::new(speedwave_runtime::api::transcription::TranscriptStore::new());
     let model_store: transcription_cmd::ModelStoreHandle =
@@ -609,14 +601,12 @@ fn main() {
                 }
             }
         }))
-        .manage(chat_sessions)
         .manage(system_health::LastProjects::default())
         .manage(migration_notices)
         .manage(ide_bridge.clone())
         .manage(clipboard_bridge_slot.clone())
         .manage(plugin_bridges.clone())
         .manage(mcp_os.clone())
-        .manage(queue_service.clone())
         .manage(transcript_store.clone())
         .manage(model_store.clone())
         .manage(transcript_drivers.clone())
@@ -626,6 +616,13 @@ fn main() {
         .setup(move |app| {
             log::set_max_level(log::LevelFilter::Trace);
             logging_cmd::init_bundle_identifier(app.config().identifier.clone());
+            let chat_service = speedwave_runtime::api::chat::ChatService::new(
+                speedwave_runtime::api::consts::data_dir().to_path_buf(),
+                Arc::new(chat_host::DesktopChatHost::new(app.handle().clone())),
+                speedwave_runtime::api::session::QueuedMessageService::new(),
+            );
+            chat_events::start(app.handle().clone(), &chat_service);
+            app.manage(chat_service);
             match &migrations {
                 Ok(report) if report.failures.is_empty() => {
                     log::debug!("migrations: {report}");
