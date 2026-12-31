@@ -255,24 +255,10 @@ impl OpenTurn {
         if self.streamed.contains(id) {
             return Vec::new();
         }
-        let parts = |key: &str| -> Vec<String> {
-            item[key]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|p| p.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let mut texts = parts("summary");
-        if texts.is_empty() {
-            texts = parts("content");
+        match reasoning_text(item) {
+            Some(text) => self.prose(Prose::Thinking, id, text),
+            None => Vec::new(),
         }
-        if texts.is_empty() {
-            return Vec::new();
-        }
-        self.prose(Prose::Thinking, id, texts.join(SEPARATOR))
     }
 
     fn finish_plan(&mut self, id: &str, item: &Value) -> Vec<AdapterMessage> {
@@ -377,6 +363,24 @@ impl Failure {
             auth: is_auth(&error["codexErrorInfo"]),
         }
     }
+}
+
+pub(crate) fn reasoning_text(item: &Value) -> Option<String> {
+    let parts = |key: &str| -> Vec<String> {
+        item[key]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| p.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut texts = parts("summary");
+    if texts.is_empty() {
+        texts = parts("content");
+    }
+    (!texts.is_empty()).then(|| texts.join(SEPARATOR))
 }
 
 fn is_auth(info: &Value) -> bool {

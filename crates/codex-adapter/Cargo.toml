@@ -23,6 +23,7 @@ doc = false
 log = "0.4"
 serde_json = "1"
 speedwave-harness-protocol = { path = "../harness-protocol" }
+toml = "1"
 
 [dev-dependencies]
 tempfile = "3"

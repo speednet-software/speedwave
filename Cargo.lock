@@ -6626,6 +6626,7 @@ dependencies = [
  "serde_json",
  "speedwave-harness-protocol",
  "tempfile",
+ "toml",
 ]
 
 [[package]]

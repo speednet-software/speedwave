@@ -1,18 +1,22 @@
+use crate::commands::commands_of;
+use crate::history::{messages_of, turn_of_message};
 use crate::launch::{plan, Launch};
 use crate::mapper::Mapper;
 use crate::mode::Mode;
-use crate::operations;
+use crate::models;
 use crate::rpc::{
     classify, initialize_params, initialized, interrupt_params, open_method, open_params, request,
-    turn_start_params, Incoming, OpenThread, Turn,
+    skills_list_params, turn_start_params, Incoming, OpenThread, Turn,
 };
 use crate::server_requests::{Outcome, ServerRequests};
 use crate::stderr::spawn_forwarder;
+use crate::turns::read_turns;
+use crate::user_config::{codex_home, install, Environment};
 use serde_json::{json, Value};
 use speedwave_harness_protocol::{
-    decode_core_line, encode_adapter_line, read_line, AdapterMessage, ControlError, ControlResult,
-    CoreMessage, HistoryMessage, Line, LineError, Operation, OperationError, OperationErrorCode,
-    WireContentBlock, MAX_HISTORY_MESSAGES, MAX_LINE_BYTES, PROTOCOL_VERSION,
+    decode_core_line, encode_adapter_line, read_line, AdapterMessage, ControlError, ControlQuery,
+    ControlResult, CoreMessage, HistoryMessage, Line, LineError, Operation, OperationError,
+    OperationErrorCode, WireContentBlock, MAX_HISTORY_MESSAGES, MAX_LINE_BYTES, PROTOCOL_VERSION,
 };
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Write};
@@ -28,7 +32,8 @@ const CODEX_LINE_LIMIT: usize = 64 * 1024 * 1024;
 const IDLE_WAIT: Duration = Duration::from_secs(3600);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const NO_SESSION: &str = "no session is running";
-const UNSUPPORTED_CONTROL: &str = "the Codex adapter does not answer this control request";
+const UNSUPPORTED_CONTROL: &str = "Codex has no counterpart for this control request";
+const NO_TITLES: &str = "Codex cannot generate a session title";
 const UNSENDABLE: &str = "Speedwave could not pass a message of Codex to the core";
 const MAX_REFUSAL_BYTES: usize = 1024;
 
@@ -39,6 +44,8 @@ pub struct Config {
     pub codex_binary: PathBuf,
     /// How long `initialize` and the thread start may take before the session fails.
     pub startup_timeout: Duration,
+    /// The variables the Codex configuration comes from.
+    pub environment: Environment,
 }
 
 impl Config {
@@ -47,6 +54,7 @@ impl Config {
         Self {
             codex_binary: PathBuf::from(CODEX_BINARY),
             startup_timeout: STARTUP_TIMEOUT,
+            environment: Environment::from_process(),
         }
     }
 }
@@ -54,8 +62,17 @@ impl Config {
 enum Event {
     Core(Line),
     CoreClosed,
-    Codex { generation: u64, line: Line },
-    CodexClosed { generation: u64 },
+    Codex {
+        generation: u64,
+        line: Line,
+    },
+    CodexClosed {
+        generation: u64,
+    },
+    Exported {
+        request_id: String,
+        result: Result<Vec<HistoryMessage>, OperationError>,
+    },
 }
 
 enum Pending {
@@ -63,6 +80,7 @@ enum Pending {
     OpenThread,
     StartTurn,
     Interrupt,
+    ListSkills(String),
 }
 
 struct Live {
@@ -90,6 +108,7 @@ struct Adapter<W: Write> {
     requests: ServerRequests,
     mode: Mode,
     opening: Option<OpenThread>,
+    working_dir: Option<String>,
     deadline: Option<Instant>,
     ready: bool,
     queue: VecDeque<String>,
@@ -156,6 +175,7 @@ impl<W: Write> Adapter<W> {
             requests: ServerRequests::default(),
             mode: Mode::Normal,
             opening: None,
+            working_dir: None,
             deadline: None,
             ready: false,
             queue: VecDeque::new(),
@@ -179,6 +199,10 @@ impl<W: Write> Adapter<W> {
                     self.handle_exit()?;
                 }
             }
+            Event::Exported { request_id, result } => match result {
+                Ok(messages) => self.send_history(request_id, messages)?,
+                Err(error) => self.operation_failed(request_id, Operation::ExportHistory, error)?,
+            },
         }
         Ok(open)
     }
@@ -263,15 +287,10 @@ impl<W: Write> Adapter<W> {
             CoreMessage::SetEffort { request_id, level } => {
                 self.set_preference(request_id, |a| &mut a.effort, "level", level)
             }
-            CoreMessage::ControlQuery { request_id, .. }
-            | CoreMessage::GenerateTitle { request_id, .. } => self.reply(
-                request_id,
-                ControlResult::Failure {
-                    error: ControlError::Rejected {
-                        message: UNSUPPORTED_CONTROL.to_string(),
-                    },
-                },
-            ),
+            CoreMessage::ControlQuery { request_id, query } => {
+                self.control_query(request_id, query)
+            }
+            CoreMessage::GenerateTitle { request_id, .. } => self.refuse(request_id, NO_TITLES),
             CoreMessage::AnswerQuestion {
                 tool_id,
                 question_index,
@@ -280,20 +299,14 @@ impl<W: Write> Adapter<W> {
             CoreMessage::AnswerPermission { request_id, .. } => {
                 self.fail(format!("no pending permission request {request_id}"))
             }
-            CoreMessage::ListCommands { request_id, .. } => match operations::list_commands() {
-                Ok(commands) => self.send(&AdapterMessage::CommandList {
-                    request_id,
-                    commands,
-                }),
-                Err(error) => self.operation_failed(request_id, Operation::ListCommands, error),
-            },
+            CoreMessage::ListCommands {
+                request_id,
+                refresh,
+            } => self.list_commands(request_id, refresh),
             CoreMessage::ExportHistory {
                 request_id,
                 session_id,
-            } => match operations::export_history(&session_id) {
-                Ok(messages) => self.send_history(request_id, messages),
-                Err(error) => self.operation_failed(request_id, Operation::ExportHistory, error),
-            },
+            } => self.export_history(request_id, session_id),
             CoreMessage::CurrentSessionId { request_id } => self.current_session(request_id),
         }
     }
@@ -325,13 +338,17 @@ impl<W: Write> Adapter<W> {
         launch_args: &[String],
         launch_settings: Option<&str>,
     ) -> Result<(), String> {
-        if start.resume_at_message.is_some() {
-            return Err("Codex cannot resume a conversation at a message".to_string());
-        }
         let Launch { mode, config } = plan(launch_args, launch_settings)
             .map_err(|error| format!("refused to start the session: {error}"))?;
+        install(&self.config.environment)
+            .map_err(|error| format!("could not prepare the Codex configuration: {error}"))?;
+        let fork_through = self.fork_point(
+            start.resume_session_id.as_deref(),
+            start.resume_at_message.as_deref(),
+        )?;
         let spawned = self.spawn_codex(&start.working_dir)?;
         self.attach(spawned);
+        self.working_dir = Some(start.working_dir.clone());
         self.mode = mode;
         self.model.clone_from(&start.model);
         self.effort = start.effort;
@@ -339,6 +356,7 @@ impl<W: Write> Adapter<W> {
             cwd: start.working_dir,
             model: start.model,
             resume: start.resume_session_id,
+            fork_through,
             mode,
             config,
         });
@@ -348,11 +366,35 @@ impl<W: Write> Adapter<W> {
         Ok(())
     }
 
+    fn fork_point(
+        &self,
+        thread_id: Option<&str>,
+        message: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let Some(message) = message else {
+            return Ok(None);
+        };
+        let Some(thread_id) = thread_id else {
+            return Err("a message to resume at needs a conversation to resume".to_string());
+        };
+        let turns = read_turns(
+            &self.config.codex_binary,
+            &self.config.environment,
+            thread_id,
+        )
+        .map_err(|error| format!("could not read the conversation: {}", error.message))?;
+        turn_of_message(&turns, message)
+            .map(Some)
+            .ok_or_else(|| "the conversation has no such message".to_string())
+    }
+
     fn spawn_codex(&self, working_dir: &str) -> Result<Spawned, String> {
+        let home = codex_home(&self.config.environment).map_err(|error| error.to_string())?;
         // SSOT-allow: the adapter is a standalone crate in the harness container and cannot use the runtime's spawn helpers.
         let mut child = Command::new(&self.config.codex_binary)
             .arg("app-server")
             .current_dir(working_dir)
+            .env("CODEX_HOME", home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -411,6 +453,7 @@ impl<W: Write> Adapter<W> {
         self.deadline = None;
         self.ready = false;
         self.opening = None;
+        self.working_dir = None;
         self.pending.clear();
         self.requests.clear();
         self.queue.clear();
@@ -544,6 +587,72 @@ impl<W: Write> Adapter<W> {
         }
     }
 
+    fn control_query(&mut self, request_id: String, query: ControlQuery) -> io::Result<()> {
+        match query {
+            ControlQuery::Initialize => self.reply(
+                request_id,
+                ControlResult::Success {
+                    value: models::session_info(),
+                },
+            ),
+            ControlQuery::Usage | ControlQuery::ContextUsage => {
+                self.refuse(request_id, UNSUPPORTED_CONTROL)
+            }
+        }
+    }
+
+    fn refuse(&mut self, request_id: String, message: &str) -> io::Result<()> {
+        self.reply(
+            request_id,
+            ControlResult::Failure {
+                error: ControlError::Rejected {
+                    message: message.to_string(),
+                },
+            },
+        )
+    }
+
+    fn list_commands(&mut self, request_id: String, refresh: bool) -> io::Result<()> {
+        let cwd = self.working_dir.clone().filter(|_| self.ready);
+        let Some(cwd) = cwd else {
+            return self.operation_failed(request_id, Operation::ListCommands, no_session_error());
+        };
+        let params = skills_list_params(&cwd, refresh);
+        match self.call(
+            Pending::ListSkills(request_id.clone()),
+            "skills/list",
+            params,
+        ) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let error = OperationError {
+                    code: OperationErrorCode::Unavailable,
+                    message: format!("could not write to codex: {}", error.kind()),
+                };
+                self.operation_failed(request_id, Operation::ListCommands, error)
+            }
+        }
+    }
+
+    fn export_history(&mut self, request_id: String, session_id: String) -> io::Result<()> {
+        if session_id.is_empty() {
+            let error = OperationError {
+                code: OperationErrorCode::InvalidRequest,
+                message: "the session id is empty".to_string(),
+            };
+            return self.operation_failed(request_id, Operation::ExportHistory, error);
+        }
+        let binary = self.config.codex_binary.clone();
+        let environment = self.config.environment.clone();
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let result =
+                read_turns(&binary, &environment, &session_id).map(|turns| messages_of(&turns));
+            let _ = events.send(Event::Exported { request_id, result });
+        });
+        Ok(())
+    }
+
     fn current_session(&mut self, request_id: String) -> io::Result<()> {
         match self.mapper.thread_id().map(str::to_string) {
             Some(id) => self.send(&AdapterMessage::CurrentSession {
@@ -551,11 +660,7 @@ impl<W: Write> Adapter<W> {
                 session_id: Some(id),
             }),
             None => {
-                let error = OperationError {
-                    code: OperationErrorCode::NoSession,
-                    message: NO_SESSION.to_string(),
-                };
-                self.operation_failed(request_id, Operation::CurrentSessionId, error)
+                self.operation_failed(request_id, Operation::CurrentSessionId, no_session_error())
             }
         }
     }
@@ -667,6 +772,19 @@ impl<W: Write> Adapter<W> {
         };
         match (kind, outcome) {
             (Pending::Interrupt, _) => Ok(()),
+            (Pending::ListSkills(request_id), Ok(result)) => {
+                self.send(&AdapterMessage::CommandList {
+                    request_id,
+                    commands: commands_of(&result),
+                })
+            }
+            (Pending::ListSkills(request_id), Err(_)) => {
+                let error = OperationError {
+                    code: OperationErrorCode::Unreadable,
+                    message: "Codex refused to list its skills".to_string(),
+                };
+                self.operation_failed(request_id, Operation::ListCommands, error)
+            }
             (Pending::Initialize, Ok(_)) => self.open_thread(),
             (Pending::OpenThread, Ok(result)) => self.thread_opened(&result),
             (Pending::StartTurn, Ok(result)) => self.turn_started(&result),
@@ -789,6 +907,13 @@ struct Start {
     resume_session_id: Option<String>,
     resume_at_message: Option<String>,
     working_dir: String,
+}
+
+fn no_session_error() -> OperationError {
+    OperationError {
+        code: OperationErrorCode::NoSession,
+        message: NO_SESSION.to_string(),
+    }
 }
 
 fn refusal(prefix: &str, detail: &str) -> String {

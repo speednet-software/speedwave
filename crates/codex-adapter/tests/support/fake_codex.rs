@@ -14,6 +14,7 @@ use std::io::{self, BufRead, Write};
 const CONFIG_FILE: &str = "fake-codex.json";
 const ARGS_FILE: &str = "args.json";
 const STDIN_FILE: &str = "stdin.ndjson";
+const PARSED_CONFIG_FILE: &str = "config-parsed.json";
 
 struct Fake {
     config: Value,
@@ -34,6 +35,7 @@ fn main() {
         json!({ "args": args, "cwd": cwd.to_str().unwrap() }).to_string(),
     )
     .unwrap();
+    record_user_config();
     let record = OpenOptions::new()
         .create(true)
         .append(true)
@@ -65,22 +67,22 @@ impl Fake {
         if method == "initialize" && self.config["silent_initialize"].as_bool() == Some(true) {
             return;
         }
+        let call = *self
+            .calls
+            .entry(method.to_string())
+            .and_modify(|n| *n += 1)
+            .or_insert(0);
         let result = self.config["results"][method].clone();
-        let result = if result.is_null() {
-            default_result(method)
-        } else {
-            result
+        let result = match result["$pages"].as_array() {
+            Some(pages) => pages[call.min(pages.len() - 1)].clone(),
+            None if result.is_null() => default_result(method),
+            None => result,
         };
         let reply = match result["$error"].as_str() {
             Some(message) => json!({ "id": id, "error": { "code": -32000, "message": message } }),
             None => json!({ "id": id, "result": result }),
         };
         self.print(&reply);
-        let call = *self
-            .calls
-            .entry(method.to_string())
-            .and_modify(|n| *n += 1)
-            .or_insert(0);
         let after = self.config["after"][method].clone();
         let items = match after.as_array() {
             Some(list) if list.first().is_some_and(Value::is_array) => list
@@ -164,10 +166,39 @@ impl Fake {
     }
 }
 
+fn record_user_config() {
+    let Ok(home) = std::env::var("CODEX_HOME") else {
+        return;
+    };
+    let Ok(text) = fs::read_to_string(std::path::Path::new(&home).join("config.toml")) else {
+        return;
+    };
+    let parsed: Value = serde_json::to_value(text.parse::<toml::Table>().unwrap()).unwrap();
+    let resolved = json!({
+        "provider": resolve_headers(&parsed["model_providers"]["speedwave"]),
+        "hub": resolve_headers(&parsed["mcp_servers"]["speedwave-hub"]),
+    });
+    fs::write(
+        PARSED_CONFIG_FILE,
+        json!({ "config": parsed, "resolved_headers": resolved, "codex_home": home }).to_string(),
+    )
+    .unwrap();
+}
+
+fn resolve_headers(entry: &Value) -> Value {
+    let mut headers = serde_json::Map::new();
+    for (header, variable) in entry["env_http_headers"].as_object().into_iter().flatten() {
+        if let Ok(value) = std::env::var(variable.as_str().unwrap()) {
+            headers.insert(header.clone(), json!(value));
+        }
+    }
+    Value::Object(headers)
+}
+
 fn default_result(method: &str) -> Value {
     match method {
         "initialize" => json!({ "userAgent": "fake-codex" }),
-        "thread/start" | "thread/resume" => {
+        "thread/start" | "thread/resume" | "thread/fork" => {
             json!({ "thread": { "id": "thread-1" }, "model": "fake-model" })
         }
         "turn/start" => json!({ "turn": { "id": "turn-1", "status": "inProgress" } }),

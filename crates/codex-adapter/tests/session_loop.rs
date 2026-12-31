@@ -8,10 +8,11 @@
 )]
 
 use serde_json::{json, Value};
-use speedwave_codex_adapter::{run, Config};
+use speedwave_codex_adapter::{run, Config, Environment};
 use speedwave_harness_protocol::{
-    encode_core_line, AdapterMessage, AdapterReader, ControlResult, CoreMessage, Operation,
-    OperationErrorCode, ToolKind, TurnErrorKind, WireContentBlock, PROTOCOL_VERSION,
+    encode_core_line, AdapterMessage, AdapterReader, CommandKind, ControlError, ControlQuery,
+    ControlResult, CoreMessage, HistoryBlock, Operation, OperationErrorCode, ToolKind,
+    TurnErrorKind, WireContentBlock, PROTOCOL_VERSION,
 };
 use std::io::{pipe, BufRead, BufReader, PipeWriter, Write};
 use std::path::PathBuf;
@@ -20,6 +21,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(30);
+const RESPONSES_BASE_URL: &str = "http://proxy:4000/r/cfg-1/v1";
 
 struct Loop {
     to_core: PipeWriter,
@@ -39,6 +41,15 @@ impl Loop {
     }
 
     fn start_with(fake: Value, codex_binary: PathBuf, startup_timeout: Duration) -> Self {
+        Self::start_in(fake, codex_binary, startup_timeout, |_| {})
+    }
+
+    fn start_in(
+        fake: Value,
+        codex_binary: PathBuf,
+        startup_timeout: Duration,
+        adjust: impl FnOnce(&mut Environment),
+    ) -> Self {
         let work = tempfile::tempdir().unwrap();
         std::fs::write(work.path().join("fake-codex.json"), fake.to_string()).unwrap();
         let (input, to_core) = pipe().unwrap();
@@ -51,9 +62,16 @@ impl Loop {
                 }
             }
         });
+        let mut environment = Environment {
+            codex_home: Some(work.path().to_path_buf()),
+            responses_base_url: Some(RESPONSES_BASE_URL.to_string()),
+            mcp_hub_port: Some("4000".to_string()),
+        };
+        adjust(&mut environment);
         let config = Config {
             codex_binary,
             startup_timeout,
+            environment,
         };
         let done = std::thread::spawn(move || run(config, BufReader::new(input), output));
         Self {
@@ -701,23 +719,6 @@ fn a_second_message_waits_for_the_turn_in_progress() {
 }
 
 #[test]
-fn a_start_that_asks_for_a_message_to_resume_at_is_refused() {
-    let mut session = Loop::start(json!({}));
-    session.start_session_with(Some("t"), Some("m1"), &[], None);
-    let error = session.next_matching(|m| matches!(m, AdapterMessage::Error { .. }));
-    assert!(matches!(
-        error,
-        AdapterMessage::Error {
-            turn_ended: false,
-            ..
-        }
-    ));
-    session.next_matching(|m| matches!(m, AdapterMessage::SessionEnded { .. }));
-    assert!(!session.work.path().join("args.json").exists());
-    session.finish();
-}
-
-#[test]
 fn launch_arguments_the_adapter_does_not_know_are_refused_before_codex_starts() {
     let mut session = Loop::start(json!({}));
     session.start_session(&["--yolo"]);
@@ -774,34 +775,6 @@ fn a_second_start_while_a_session_runs_is_refused_and_keeps_the_session() {
 }
 
 #[test]
-fn operations_the_adapter_does_not_provide_yet_fail_as_unavailable() {
-    let mut session = Loop::ready_session(json!({}));
-    session.send(&CoreMessage::ListCommands {
-        request_id: "l".to_string(),
-        refresh: false,
-    });
-    let listed = session.next_matching(|m| matches!(m, AdapterMessage::OperationFailed { .. }));
-    assert!(matches!(
-        listed,
-        AdapterMessage::OperationFailed { operation: Operation::ListCommands, ref error, .. }
-            if error.code == OperationErrorCode::Unavailable
-    ));
-    session.send(&CoreMessage::ExportHistory {
-        request_id: "e".to_string(),
-        session_id: "thread-1".to_string(),
-    });
-    let exported = session.next_matching(|m| matches!(m, AdapterMessage::OperationFailed { .. }));
-    assert!(matches!(
-        exported,
-        AdapterMessage::OperationFailed {
-            operation: Operation::ExportHistory,
-            ..
-        }
-    ));
-    session.finish();
-}
-
-#[test]
 fn the_current_session_id_is_the_thread_id_once_a_session_runs() {
     let mut session = Loop::start(json!({}));
     let before = ask_session_id(&mut session, "a");
@@ -818,5 +791,335 @@ fn the_current_session_id_is_the_thread_id_once_a_session_runs() {
             session_id: Some("thread-1".to_string()),
         }
     );
+    session.finish();
+}
+
+fn parsed_config(session: &Loop) -> Value {
+    let text = std::fs::read_to_string(session.work.path().join("config-parsed.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn all_strings(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::String(s) => found.push(s.clone()),
+        Value::Array(items) => items.iter().for_each(|v| all_strings(v, found)),
+        Value::Object(map) => map.values().for_each(|v| all_strings(v, found)),
+        _ => {}
+    }
+}
+
+#[test]
+fn codex_starts_with_a_config_that_routes_to_the_speedwave_proxy_and_turns_telemetry_off() {
+    let session = Loop::ready_session(json!({}));
+    let parsed = parsed_config(&session);
+    let config = &parsed["config"];
+    assert_eq!(config["model_provider"], "speedwave");
+    let provider = &config["model_providers"]["speedwave"];
+    assert_eq!(provider["base_url"], RESPONSES_BASE_URL);
+    assert_eq!(provider["wire_api"], "responses");
+    assert_eq!(provider["requires_openai_auth"], true);
+    assert_eq!(provider["supports_websockets"], false);
+    assert_eq!(config["analytics"]["enabled"], false);
+    assert_eq!(config["feedback"]["enabled"], false);
+    assert_eq!(config["check_for_update_on_startup"], false);
+    assert_eq!(config["otel"]["metrics_exporter"], "none");
+    assert_eq!(config["features"]["apps"], false);
+    assert_eq!(
+        config["project_doc_fallback_filenames"],
+        json!(["CLAUDE.md"])
+    );
+    assert_eq!(
+        config["mcp_servers"]["speedwave-hub"]["url"],
+        "http://mcp-hub:4000"
+    );
+    assert_eq!(parsed["codex_home"], session.work.path().to_str().unwrap());
+    session.finish();
+}
+
+#[test]
+fn the_caller_token_reaches_codex_through_its_environment_and_never_the_config_file() {
+    const SENTINEL: &str = "caller-token-sentinel-4711";
+    std::env::set_var("SPEEDWAVE_CALLER_TOKEN", SENTINEL);
+    let session = Loop::ready_session(json!({}));
+    std::env::remove_var("SPEEDWAVE_CALLER_TOKEN");
+    let parsed = parsed_config(&session);
+    let header = "x-speedwave-proxy-auth";
+    assert_eq!(parsed["resolved_headers"]["provider"][header], SENTINEL);
+    assert_eq!(parsed["resolved_headers"]["hub"][header], SENTINEL);
+    let mut strings = Vec::new();
+    all_strings(&parsed["config"], &mut strings);
+    assert!(strings.iter().all(|s| !s.contains(SENTINEL)));
+    session.finish();
+}
+
+#[cfg(unix)]
+#[test]
+fn the_config_file_is_private_to_the_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let session = Loop::ready_session(json!({}));
+    let mode = std::fs::metadata(session.work.path().join("config.toml"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    session.finish();
+}
+
+fn refused_start(adjust: impl FnOnce(&mut Environment)) -> Loop {
+    let mut session = Loop::start_in(
+        json!({}),
+        PathBuf::from(env!("CARGO_BIN_EXE_fake-codex")),
+        Duration::from_secs(30),
+        adjust,
+    );
+    session.start_session(&[]);
+    let error = session.next_matching(|m| matches!(m, AdapterMessage::Error { .. }));
+    assert!(matches!(
+        error,
+        AdapterMessage::Error {
+            turn_ended: false,
+            ..
+        }
+    ));
+    session.next_matching(|m| matches!(m, AdapterMessage::SessionEnded { .. }));
+    assert!(!session.work.path().join("args.json").exists());
+    session
+}
+
+#[test]
+fn a_missing_or_malformed_responses_url_fails_the_start_before_codex_runs() {
+    refused_start(|env| env.responses_base_url = None).finish();
+    refused_start(|env| env.responses_base_url = Some("ftp://proxy/v1".to_string())).finish();
+    refused_start(|env| env.mcp_hub_port = None).finish();
+}
+
+#[test]
+fn the_initialize_query_answers_with_the_static_model_list() {
+    let mut session = Loop::start(json!({}));
+    session.send(&CoreMessage::ControlQuery {
+        request_id: "q".to_string(),
+        query: ControlQuery::Initialize,
+    });
+    let reply = session.next_matching(|m| matches!(m, AdapterMessage::ControlReply { .. }));
+    let AdapterMessage::ControlReply {
+        result: ControlResult::Success { value },
+        ..
+    } = reply
+    else {
+        panic!("expected a success");
+    };
+    let models = value["models"].as_array().unwrap();
+    assert!(!models.is_empty());
+    assert!(models.iter().all(|m| m["value"].is_string()
+        && m["displayName"].is_string()
+        && m["supportedEffortLevels"].is_array()));
+    session.finish();
+}
+
+#[test]
+fn usage_queries_and_title_generation_are_rejected_with_a_message() {
+    let mut session = Loop::start(json!({}));
+    for query in [ControlQuery::Usage, ControlQuery::ContextUsage] {
+        session.send(&CoreMessage::ControlQuery {
+            request_id: "q".to_string(),
+            query,
+        });
+        let reply = session.next_matching(|m| matches!(m, AdapterMessage::ControlReply { .. }));
+        assert!(matches!(
+            reply,
+            AdapterMessage::ControlReply {
+                result: ControlResult::Failure {
+                    error: ControlError::Rejected { .. }
+                },
+                ..
+            }
+        ));
+    }
+    session.send(&CoreMessage::GenerateTitle {
+        request_id: "t".to_string(),
+        description: "hello".to_string(),
+    });
+    let reply = session.next_matching(|m| matches!(m, AdapterMessage::ControlReply { .. }));
+    assert!(matches!(
+        reply,
+        AdapterMessage::ControlReply {
+            result: ControlResult::Failure {
+                error: ControlError::Rejected { .. }
+            },
+            ..
+        }
+    ));
+    session.finish();
+}
+
+fn list_commands(session: &mut Loop, refresh: bool) -> AdapterMessage {
+    session.send(&CoreMessage::ListCommands {
+        request_id: "l".to_string(),
+        refresh,
+    });
+    session.next_matching(|m| {
+        matches!(
+            m,
+            AdapterMessage::CommandList { .. } | AdapterMessage::OperationFailed { .. }
+        )
+    })
+}
+
+#[test]
+fn skills_become_commands_and_disabled_ones_are_left_out() {
+    let skills = json!({ "data": [{ "cwd": "/w", "errors": [], "skills": [
+        { "name": "review", "description": "long", "enabled": true, "path": "/p", "scope": "user",
+          "interface": { "shortDescription": "Review code" } },
+        { "name": "off", "description": "x", "enabled": false, "path": "/p", "scope": "user" },
+        { "name": "deploy", "description": "Ship it", "enabled": true, "path": "/p", "scope": "repo",
+          "pluginId": "ops" }
+    ] }] });
+    let mut session = Loop::ready_session(json!({ "results": { "skills/list": skills } }));
+    let AdapterMessage::CommandList { commands, .. } = list_commands(&mut session, true) else {
+        panic!("expected a command list");
+    };
+    let names: Vec<&str> = commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["review", "deploy"]);
+    assert_eq!(commands[0].description.as_deref(), Some("Review code"));
+    assert_eq!(commands[0].kind, CommandKind::Skill);
+    assert_eq!(commands[1].kind, CommandKind::Plugin);
+    assert_eq!(commands[1].plugin.as_deref(), Some("ops"));
+    let call = &session.recorded_call("skills/list")[0]["params"];
+    assert_eq!(call["forceReload"], true);
+    assert_eq!(call["cwds"], json!([session.work.path().to_str().unwrap()]));
+    session.finish();
+}
+
+#[test]
+fn listing_commands_without_a_session_fails_with_no_session() {
+    let mut session = Loop::start(json!({}));
+    let reply = list_commands(&mut session, false);
+    assert!(matches!(
+        reply,
+        AdapterMessage::OperationFailed { operation: Operation::ListCommands, ref error, .. }
+            if error.code == OperationErrorCode::NoSession
+    ));
+    session.finish();
+}
+
+fn history_turns() -> Value {
+    json!({ "$pages": [
+        { "data": [{ "id": "turn-a", "status": "completed", "startedAt": 1_700_000_000,
+            "completedAt": 1_700_000_060, "items": [
+            { "type": "userMessage", "id": "u1",
+              "content": [{ "type": "text", "text": "list files", "text_elements": [] }] },
+            { "type": "reasoning", "id": "r1", "summary": ["thinking hard"], "content": [] },
+            { "type": "commandExecution", "id": "c1", "command": "ls", "cwd": "/w",
+              "status": "completed", "aggregatedOutput": "a b", "exitCode": 0,
+              "commandActions": [] },
+            { "type": "agentMessage", "id": "m1", "text": "two files" }
+        ] }], "nextCursor": "page-2" },
+        { "data": [{ "id": "turn-b", "status": "completed", "startedAt": 1_700_000_100,
+            "completedAt": 1_700_000_110, "items": [
+            { "type": "userMessage", "id": "u2",
+              "content": [{ "type": "text", "text": "thanks", "text_elements": [] }] },
+            { "type": "agentMessage", "id": "m2", "text": "welcome" }
+        ] }] }
+    ] })
+}
+
+fn export(session: &mut Loop, id: &str) -> Vec<AdapterMessage> {
+    session.send(&CoreMessage::ExportHistory {
+        request_id: "e".to_string(),
+        session_id: id.to_string(),
+    });
+    let mut seen = Vec::new();
+    loop {
+        let message = session.next_matching(|m| {
+            matches!(
+                m,
+                AdapterMessage::HistoryChunk { .. } | AdapterMessage::OperationFailed { .. }
+            )
+        });
+        let last = matches!(
+            message,
+            AdapterMessage::HistoryChunk { last: true, .. }
+                | AdapterMessage::OperationFailed { .. }
+        );
+        seen.push(message);
+        if last {
+            return seen;
+        }
+    }
+}
+
+#[test]
+fn an_export_reads_every_page_of_turns_without_a_running_session() {
+    let mut session = Loop::start(json!({ "results": { "thread/turns/list": history_turns() } }));
+    let seen = export(&mut session, "thread-1");
+    let AdapterMessage::HistoryChunk { messages, .. } = &seen[0] else {
+        panic!("expected a chunk");
+    };
+    let roles: Vec<_> = messages.iter().map(|m| format!("{:?}", m.role)).collect();
+    assert_eq!(roles, ["User", "Assistant", "User", "Assistant"]);
+    assert_eq!(messages[0].content, "list files");
+    assert_eq!(messages[1].content, "two files");
+    assert_eq!(messages[3].content, "welcome");
+    assert_eq!(
+        messages[1].timestamp.as_deref(),
+        Some("2023-11-14T22:14:20.000Z")
+    );
+    let blocks = messages[1].blocks.as_ref().unwrap();
+    assert!(matches!(blocks[0], HistoryBlock::Thinking { .. }));
+    assert!(matches!(
+        blocks[1],
+        HistoryBlock::ToolUse { ref tool_id, kind: ToolKind::Bash, .. } if tool_id == "c1"
+    ));
+    assert!(matches!(blocks[2], HistoryBlock::Text { .. }));
+    assert!(messages[3].blocks.is_none());
+    let pages = session.recorded_call("thread/turns/list");
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0]["params"]["threadId"], "thread-1");
+    assert_eq!(pages[1]["params"]["cursor"], "page-2");
+    session.finish();
+}
+
+#[test]
+fn an_export_of_an_unknown_thread_fails_as_not_found() {
+    let mut session = Loop::start(
+        json!({ "results": { "thread/turns/list": { "$error": "thread not found: x" } } }),
+    );
+    let seen = export(&mut session, "x");
+    assert!(matches!(
+        seen.last(),
+        Some(AdapterMessage::OperationFailed { operation: Operation::ExportHistory, error, .. })
+            if error.code == OperationErrorCode::NotFound
+    ));
+    session.finish();
+}
+
+#[test]
+fn a_start_that_resumes_at_a_message_forks_the_thread_through_that_turn() {
+    let mut session = Loop::start(json!({
+        "results": {
+            "thread/turns/list": history_turns(),
+            "thread/fork": { "thread": { "id": "forked" }, "model": "m" }
+        }
+    }));
+    session.start_session_with(Some("thread-1"), Some("m1"), &[], None);
+    let init = session.next_matching(|m| matches!(m, AdapterMessage::SessionInit { .. }));
+    assert!(
+        matches!(init, AdapterMessage::SessionInit { session_id: Some(ref id), .. } if id == "forked")
+    );
+    let fork = &session.recorded_call("thread/fork")[0]["params"];
+    assert_eq!(fork["threadId"], "thread-1");
+    assert_eq!(fork["lastTurnId"], "turn-a");
+    assert_eq!(fork["excludeTurns"], true);
+    assert!(session.recorded_call("thread/resume").is_empty());
+    session.finish();
+}
+
+#[test]
+fn resuming_at_a_message_the_thread_does_not_have_fails_the_start() {
+    let mut session = Loop::start(json!({ "results": { "thread/turns/list": history_turns() } }));
+    session.start_session_with(Some("thread-1"), Some("nope"), &[], None);
+    session.next_matching(|m| matches!(m, AdapterMessage::Error { .. }));
+    session.next_matching(|m| matches!(m, AdapterMessage::SessionEnded { .. }));
+    assert!(session.recorded_call("thread/fork").is_empty());
     session.finish();
 }

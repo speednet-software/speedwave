@@ -2,6 +2,7 @@ use crate::mode::{Mode, APPROVAL_POLICY};
 use serde_json::{json, Map, Value};
 
 const CLIENT_NAME: &str = "speedwave-codex-adapter";
+const TURNS_PAGE: u32 = 50;
 const METHOD_NOT_FOUND: i64 = -32601;
 const SILENCED_NOTIFICATIONS: &[&str] = &[
     "item/commandExecution/outputDelta",
@@ -34,6 +35,7 @@ pub(crate) struct OpenThread {
     pub(crate) cwd: String,
     pub(crate) model: Option<String>,
     pub(crate) resume: Option<String>,
+    pub(crate) fork_through: Option<String>,
     pub(crate) mode: Mode,
     pub(crate) config: Option<Map<String, Value>>,
 }
@@ -104,10 +106,10 @@ pub(crate) fn initialize_params() -> Value {
 }
 
 pub(crate) fn open_method(open: &OpenThread) -> &'static str {
-    if open.resume.is_some() {
-        "thread/resume"
-    } else {
-        "thread/start"
+    match (&open.resume, &open.fork_through) {
+        (Some(_), Some(_)) => "thread/fork",
+        (Some(_), None) => "thread/resume",
+        _ => "thread/start",
     }
 }
 
@@ -126,6 +128,9 @@ pub(crate) fn open_params(open: &OpenThread) -> Value {
     if let Some(thread_id) = &open.resume {
         params["threadId"] = json!(thread_id);
         params["excludeTurns"] = json!(true);
+    }
+    if let Some(turn_id) = &open.fork_through {
+        params["lastTurnId"] = json!(turn_id);
     }
     params
 }
@@ -150,6 +155,23 @@ pub(crate) fn turn_start_params(turn: &Turn<'_>) -> Value {
     }
     if let Some(effort) = turn.effort {
         params["effort"] = json!(effort);
+    }
+    params
+}
+
+pub(crate) fn skills_list_params(cwd: &str, refresh: bool) -> Value {
+    json!({ "cwds": [cwd], "forceReload": refresh })
+}
+
+pub(crate) fn turns_list_params(thread_id: &str, cursor: Option<&str>) -> Value {
+    let mut params = json!({
+        "threadId": thread_id,
+        "itemsView": "full",
+        "sortDirection": "asc",
+        "limit": TURNS_PAGE,
+    });
+    if let Some(cursor) = cursor {
+        params["cursor"] = json!(cursor);
     }
     params
 }

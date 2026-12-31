@@ -60,6 +60,7 @@ fn a_resumed_thread_asks_for_the_thread_and_leaves_the_turns_out() {
         cwd: "/workspace".to_string(),
         model: Some("m".to_string()),
         resume: Some("t-1".to_string()),
+        fork_through: None,
         mode: Mode::ReadOnly,
         config: None,
     };
