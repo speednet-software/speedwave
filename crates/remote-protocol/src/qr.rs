@@ -98,21 +98,22 @@ impl QrPayload {
     /// The text to put in the code.
     pub fn to_text(&self) -> Zeroizing<String> {
         let mut counter = ByteCounter(0);
-        if serde_json::to_writer(&mut counter, self).is_err() {
-            return Zeroizing::new(String::new());
-        }
-        let mut buffer = Zeroizing::new(Vec::with_capacity(counter.0));
-        if serde_json::to_writer(&mut *buffer, self).is_err() {
-            return Zeroizing::new(String::new());
-        }
-        debug_assert_eq!(buffer.len(), counter.0);
-        match String::from_utf8(std::mem::take(&mut *buffer)) {
-            Ok(text) => Zeroizing::new(text),
-            Err(error) => {
-                drop(Zeroizing::new(error.into_bytes()));
-                Zeroizing::new(String::new())
-            }
-        }
+        serde_json::to_writer(&mut counter, self)
+            .ok()
+            .and_then(|()| {
+                let mut buffer = Zeroizing::new(Vec::with_capacity(counter.0));
+                serde_json::to_writer(&mut *buffer, self)
+                    .ok()
+                    .map(|()| buffer)
+            })
+            .and_then(|mut buffer| {
+                debug_assert_eq!(buffer.len(), counter.0);
+                String::from_utf8(std::mem::take(&mut *buffer))
+                    .map_err(|error| drop(Zeroizing::new(error.into_bytes())))
+                    .ok()
+            })
+            .map(Zeroizing::new)
+            .unwrap_or_else(|| Zeroizing::new(String::new()))
     }
 
     fn check(&self) -> Result<(), QrError> {

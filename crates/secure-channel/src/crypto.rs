@@ -233,6 +233,10 @@ pub fn hmac_sha256(key: &[u8; 32], parts: &[&[u8]]) -> Digest {
 
 /// HMAC-SHA-256 over the concatenated parts, for an output that is key material.
 pub fn hmac_sha256_secret(key: &[u8; 32], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
+    hmac_of(key, parts)
+}
+
+fn hmac_of(key: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key)
         .unwrap_or_else(|_| unreachable!("HMAC takes a key of any length"));
     for part in parts {
@@ -245,7 +249,9 @@ pub fn hmac_sha256_secret(key: &[u8; 32], parts: &[&[u8]]) -> Zeroizing<[u8; 32]
 
 /// HKDF-SHA-256 with a 32-byte output.
 pub fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
-    let hkdf = Hkdf::<Sha256>::new(Some(salt), ikm);
+    let prk = hmac_of(salt, &[ikm]);
+    let hkdf = Hkdf::<Sha256>::from_prk(prk.as_slice())
+        .unwrap_or_else(|_| unreachable!("a 32-byte PRK is the length of the hash output"));
     let mut okm = Zeroizing::new([0u8; 32]);
     hkdf.expand(info, okm.as_mut_slice())
         .unwrap_or_else(|_| unreachable!("32 bytes is a valid HKDF-SHA-256 length"));
@@ -253,7 +259,8 @@ pub fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> 
 }
 
 fn public_key_of(secret: &p256::SecretKey) -> PublicKey {
-    let point = secret.public_key().to_sec1_point(false);
+    let scalar = Zeroizing::new(secret.to_nonzero_scalar());
+    let point = p256::PublicKey::from_secret_scalar(&scalar).to_sec1_point(false);
     let mut out = [0u8; 65];
     out.copy_from_slice(point.as_bytes());
     PublicKey::new(out)
@@ -463,6 +470,28 @@ mod tests {
         assert_ne!(*base, *hkdf_sha256(b"ikm2", b"salt", b"info"));
         assert_ne!(*base, *hkdf_sha256(b"ikm", b"salt2", b"info"));
         assert_ne!(*base, *hkdf_sha256(b"ikm", b"salt", b"info2"));
+    }
+
+    #[test]
+    fn hkdf_matches_rfc_5869_case_1_and_the_one_step_api() {
+        let ikm = [0x0b; 22];
+        let salt: Vec<u8> = (0x00..=0x0c).collect();
+        let info: Vec<u8> = (0xf0..=0xf9).collect();
+        let derived = hkdf_sha256(&ikm, &salt, &info);
+        assert_eq!(
+            derived
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
+        );
+        for (ikm, salt) in [(&[1u8; 64][..], &[2u8; 32][..]), (&[3u8; 5][..], &[][..])] {
+            let mut expected = [0u8; 32];
+            Hkdf::<Sha256>::new(Some(salt), ikm)
+                .expand(b"info", &mut expected)
+                .unwrap_or_else(|_| panic!("valid length"));
+            assert_eq!(*hkdf_sha256(ikm, salt, b"info"), expected);
+        }
     }
 
     #[test]
