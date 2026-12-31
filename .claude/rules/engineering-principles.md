@@ -18,6 +18,15 @@ Build only what's needed now — no speculative features, flags, or "future exte
 
 `LockedRuntime` is the public façade over the crate-internal `ContainerRuntime` trait; a new platform = a new trait impl, zero changes to public callers. Keep modules single-purpose; high-level crates depend on the façade, never on Lima/WSL2 directly.
 
+## Cause before patch
+
+A fix removes the cause of a defect. A patch, a change that hides the symptom or repairs one place where the cause shows, is the last resort.
+
+- **Name the cause first**, in one sentence: the structure or the assumption in the code that lets the defect happen.
+- **One cause, all its places.** Search the code for every place where the same cause shows and fix them together. Where the scope allows it, change the structure so that the defect cannot be written again: the wrong value is out of reach, the rule has one owner.
+- **A test that fails because the product is wrong is fixed in the product.** The test changes only when its own assumption is wrong; a longer wait or a retry around a product defect is a patch.
+- **A patch only when removing the cause is too large for the change.** The commit body and the PR body name the cause, say why it stays and link the issue that removes it.
+
 ## Code hygiene (hard rules)
 
 - **Write no comments.** This codebase is read by AI agents with full repository context, not scanned line-by-line by a human waiting on prose — a comment explaining what/why is redundant the moment an agent can just read the code, the git history, and the ADRs. Default to zero comments in every language (Rust, TS, Swift, shell, YAML, Makefile, config files — no exceptions by file type). Add one ONLY when something other than a human reader requires it: doc comments consumed by tooling (`///`, `//!`, JSDoc summaries — required by `missing_docs`/`jsdoc/require-jsdoc`, capped at ~2 lines of prose; structured `@param`/`@returns` tags follow the eslint `jsdoc` rules), `// SAFETY:` on every `unsafe` block, `// SSOT-allow: <reason>` drift-test escape hatches, and directives a tool itself parses (shebangs, `# shellcheck disable=...`, `#Requires`, `// swift-tools-version:`, `eslint-disable`/`@ts-expect-error`/`@ts-ignore`), the reason comment on a baseline entry of the unused-code checks (`debt`, `false positive: ...` or `e2e: <spec>`; the tools have no reason field) and the `@internal <spec>` marker line that the Tauri command generator reads. When a linter would otherwise demand a placeholder comment on an intentionally-empty branch (e.g. `no-empty`), restructure the code instead — merge the branches, invert the condition, configure the narrowest lint exception (`allowEmptyCatch`) — never add a comment just to satisfy it. Rationale, trade-offs, and "why this is correct" go in the PR description or an ADR, never in the code.
