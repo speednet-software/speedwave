@@ -1,6 +1,11 @@
-import { applyPendingChangesAndWait, requestBackendRestart, waitForChatApply } from './shell';
+import {
+  applyPendingChangesAndWait,
+  defaultProjectName,
+  requestBackendRestart,
+  waitForChatApply,
+} from './shell';
 import { activeTabId, chatSpawn, waitForReadySession } from './spawn-args';
-import { defaultProjectSlug, openProjects } from './projects';
+import { defaultProjectSlug, filterByProject, openProjects } from './projects';
 import { invokeCommand } from './tauri-invoke';
 import type { LlmConfigResponse } from '../../src/src/app/models/llm';
 
@@ -34,10 +39,27 @@ export function requireLocalLlm(): { baseUrl: string; apiKey: string; model: str
 
 async function openProjectSection(section: string, appears: string): Promise<void> {
   await openProjects();
+  await selectProjectRow(await defaultProjectName());
   await clickUntil(`[data-testid="project-tab-${section}"]`, appears, {
     timeout: 25_000,
     timeoutMsg: `${appears} never appeared after opening the ${section} subsection of the default project`,
   });
+}
+
+async function selectProjectRow(project: string): Promise<void> {
+  await browser.waitUntil(
+    async () => {
+      const row = await $(`[data-testid="project-list-select-${project}"]`);
+      if ((await row.getAttribute('aria-current')) === 'true') return true;
+      await row.click();
+      return false;
+    },
+    {
+      timeout: 25_000,
+      interval: 500,
+      timeoutMsg: `the Projects view never selected '${project}'`,
+    }
+  );
 }
 
 export async function openLlmSettings(): Promise<void> {
@@ -154,12 +176,7 @@ async function storedAnthropic(): Promise<{ kind: string | null; active: boolean
 }
 
 async function defaultProjectLlmConfig(): Promise<LlmConfigResponse> {
-  const project = await defaultProjectSlug();
-  if (project === null) {
-    throw new Error(
-      'list_projects has no default_project, so get_llm_config has no project to read'
-    );
-  }
+  const project = await defaultProjectName();
   const result = await invokeCommand<LlmConfigResponse>('get_llm_config', { project });
   if (!result.ok) {
     throw new Error(`get_llm_config for project ${project} failed: ${result.reason}`);
@@ -315,7 +332,7 @@ export async function openUsage(project?: string): Promise<void> {
   await (await $('[data-testid="nav-usage"]')).click();
   await $('[data-testid="usage-title"]').waitForExist({ timeout: 10_000 });
   const chosen = project ?? (await defaultProjectSlug());
-  if (chosen) await (await $('[data-testid="project-filter"]')).selectByAttribute('value', chosen);
+  if (chosen) await filterByProject(chosen);
   await $('[data-testid="llm-usage"]').waitForExist({ timeout: 10_000 });
 }
 

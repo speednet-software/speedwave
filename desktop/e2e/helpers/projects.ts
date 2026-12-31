@@ -4,6 +4,7 @@
 
 import { waitForHealthy } from './health';
 import { waitForShellReady } from './shell';
+import { chatSpawn, waitForReadySession, type ChatSpawn } from './spawn-args';
 import { invokeOr } from './tauri-invoke';
 
 export async function projectRegistered(slug: string): Promise<boolean> {
@@ -51,6 +52,35 @@ export async function defaultProjectSlug(): Promise<string | null> {
   return projects?.default_project ?? null;
 }
 
+export async function filterByProject(project: string): Promise<void> {
+  const filter = '[data-testid="project-filter"]';
+  await $(filter).waitForExist({
+    timeout: 10_000,
+    timeoutMsg: `the project filter never appeared, so it cannot be set to '${project}'`,
+  });
+  await browser.waitUntil(
+    async () => {
+      if (await $(`${filter}[data-project="${project}"]`).isExisting()) return true;
+      await browser.execute(
+        (selector, value) => {
+          const select = document.querySelector<HTMLSelectElement>(selector);
+          if (!select) return;
+          select.value = value;
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+        },
+        filter,
+        project
+      );
+      return false;
+    },
+    {
+      timeout: 10_000,
+      interval: 250,
+      timeoutMsg: `the project filter never showed '${project}'`,
+    }
+  );
+}
+
 /** Reads whether a project's containers are running, via the Tauri command. */
 export async function containersRunning(project: string): Promise<boolean> {
   return invokeOr<boolean>(false, 'check_containers_running', { project });
@@ -65,12 +95,7 @@ export async function ensureProjectRunning(
     return;
   }
   await waitForShellReady();
-  await (await $('[data-testid="nav-chat"]')).click();
-  await $('[data-testid="chat-tabs"]').waitForExist({
-    timeout: 30_000,
-    timeoutMsg:
-      'chat tab bar never appeared: the active tab must not be in a project that shows no_provider, auth_required or apply_required',
-  });
+  await openChatTabBar();
   const tabsBefore = await chatTabCount();
   await openTabIn(project);
   await closeOpenedTab(tabsBefore, project);
@@ -80,6 +105,55 @@ export async function ensureProjectRunning(
     timeoutMsg: `the tab opened in '${project}' did not start its containers within ${startTimeoutMs}ms`,
   });
   await waitForHealthy(project);
+}
+
+/** Replaces all chat tabs by one new tab in a project; needs the tab bar (the active tab must not be in a blocked project). */
+export async function openOnlyTabIn(project: string): Promise<ChatSpawn> {
+  const mark = await chatSpawn();
+  await openChatTabBar();
+  const tabsBefore = await chatTabCount();
+  await openTabIn(project);
+  await browser.waitUntil(
+    async () => {
+      const tabs = await $$('[data-testid="chat-tab"]').getElements();
+      if (tabs.length <= tabsBefore) return false;
+      return (await tabs[tabs.length - 1].getAttribute('data-active')) === 'true';
+    },
+    {
+      timeout: 30_000,
+      interval: 250,
+      timeoutMsg: `the tab opened in '${project}' never became the active one`,
+    }
+  );
+  await closeInactiveTabs();
+  await $('[data-testid="chat-view"]').waitForExist({
+    timeout: 180_000,
+    timeoutMsg: `the chat of '${project}' never opened: its containers did not start or the project is blocked`,
+  });
+  return waitForReadySession(mark);
+}
+
+async function openChatTabBar(): Promise<void> {
+  await (await $('[data-testid="nav-chat"]')).click();
+  await $('[data-testid="chat-tabs"]').waitForExist({
+    timeout: 30_000,
+    timeoutMsg:
+      'chat tab bar never appeared: the active tab must not be in a project that shows no_provider, auth_required or apply_required',
+  });
+}
+
+async function closeInactiveTabs(): Promise<void> {
+  await browser.waitUntil(
+    async () => {
+      const close = await $(
+        '[data-testid="chat-tab"]:not([data-active="true"]) [data-testid="chat-tab-close"]'
+      );
+      if (!(await close.isExisting())) return true;
+      await close.click();
+      return false;
+    },
+    { timeout: 30_000, interval: 250, timeoutMsg: 'the inactive chat tabs did not close' }
+  );
 }
 
 /** Opens a chat tab in a project through the new-tab menu; needs the tab bar (an unblocked active tab). */

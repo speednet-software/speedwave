@@ -10,7 +10,7 @@
  * Runs after spec 16 on e2e-test (containers running) and before spec 07.
  */
 
-import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug, filterByProject } from '../helpers/projects';
 
 const LLM_PROJECT = 'e2e-test';
 
@@ -72,7 +72,7 @@ describe('Logs & Diagnostics', function () {
   it('exports the diagnostics ZIP and surfaces the path', async function () {
     this.timeout(180_000);
     expect(await $('[data-testid="logs-export"]').isEnabled()).toBe(false);
-    await (await $('[data-testid="project-filter"]')).selectByAttribute('value', LLM_PROJECT);
+    await filterByProject(LLM_PROJECT);
     await (await $('[data-testid="logs-export"]')).click();
 
     await $('[data-testid="export-diagnostics-overlay"]').waitForExist({
