@@ -6665,6 +6665,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "speedwave-opencode-adapter"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "speedwave-pii-engine"
 version = "0.0.0"
 dependencies = [
@@ -6741,6 +6748,7 @@ dependencies = [
  "speedwave-crypto",
  "speedwave-fs",
  "speedwave-harness-protocol",
+ "speedwave-opencode-adapter",
  "speedwave-pii-engine",
  "speedwave-pii-ner",
  "speedwave-secret-store",

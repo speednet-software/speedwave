@@ -110,7 +110,7 @@ dev-config: guard-dev-instance
         test-build-phase test-rust-run test-angular-run test-mcp-run test-desktop-build-run test-desktop-run test-run-lanes test-proxy \
         test-e2e-desktop _e2e-macos _e2e-windows test-e2e-all test-e2e-audio setup-e2e-vms \
         test-e2e-plugin-tamper-release test-engine-contract test-e2e-update-dirty \
-        check-clippy check-desktop-clippy check-proxy-clippy check-claude-adapter-clippy check-angular check-mcp check-fmt \
+        check-clippy check-desktop-clippy check-proxy-clippy check-claude-adapter-clippy check-opencode-adapter-clippy check-angular check-mcp check-fmt \
         check-mcp-lint check-angular-lint generate-tauri-commands check-tauri-commands check-e2e-types check-unused check-unused-swift check-workflows check-all \
         coverage coverage-rust coverage-mcp coverage-html \
         audit audit-rust audit-npm audit-root audit-mcp audit-playwright audit-desktop audit-e2e audit-office lock-office \
@@ -246,7 +246,7 @@ test: guard-not-prod-data-dir
 	@"$(MAKE)" -j$(TEST_LANES_JOBS) test-run-lanes
 	@echo "\n✅ All tests passed"
 
-check: check-clippy check-desktop-clippy check-proxy-clippy check-claude-adapter-clippy check-fmt check-mcp check-mcp-lint check-angular-lint
+check: check-clippy check-desktop-clippy check-proxy-clippy check-claude-adapter-clippy check-opencode-adapter-clippy check-fmt check-mcp check-mcp-lint check-angular-lint
 	@echo "\n✅ All checks passed"
 
 clean:
@@ -399,7 +399,7 @@ endif
 	@echo "✅ Build phase complete"
 
 test-rust-run: guard-not-prod-data-dir
-	$(call RUN_CARGO_ISOLATED,cargo test -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-harness-protocol -p speedwave-claude-code-adapter -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-runtime/test-support,speedwave-version/cli)
+	$(call RUN_CARGO_ISOLATED,cargo test -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-harness-protocol -p speedwave-claude-code-adapter -p speedwave-opencode-adapter -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-runtime/test-support,speedwave-version/cli)
 	"$(MAKE)" test-transcription
 	@echo "✅ Rust tests passed"
 
@@ -438,7 +438,7 @@ test-proxy: guard-not-prod-data-dir
 	@echo "✅ proxy tests passed"
 
 test-rust: guard-not-prod-data-dir
-	$(call RUN_CARGO_ISOLATED,cargo test -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-harness-protocol -p speedwave-claude-code-adapter -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-runtime/test-support,speedwave-version/cli)
+	$(call RUN_CARGO_ISOLATED,cargo test -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-harness-protocol -p speedwave-claude-code-adapter -p speedwave-opencode-adapter -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-runtime/test-support,speedwave-version/cli)
 	"$(MAKE)" test-transcription
 	@echo "✅ Rust tests passed"
 
@@ -584,7 +584,7 @@ test-e2e-update-dirty: build-cli
 
 test-entrypoint:
 	@$(REQUIRE_BATS)
-	bats _tests/entrypoint/entrypoint.bats _tests/entrypoint/install-claude.bats \
+	bats _tests/entrypoint/entrypoint.bats _tests/entrypoint/opencode-harness.bats _tests/entrypoint/install-claude.bats \
 	  _tests/entrypoint/statusline.bats _tests/entrypoint/osc52-copy.bats \
 	  _tests/entrypoint/git-transport.bats _tests/entrypoint/speedwave-exec.bats \
 	  _tests/entrypoint/record-session-id.bats
@@ -730,7 +730,7 @@ setup-e2e-vms:
 	@bash scripts/e2e-vm-setup.sh all
 
 check-clippy:
-	cargo clippy -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-harness-protocol -p speedwave-claude-code-adapter -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-version/cli --all-targets -- -D warnings
+	cargo clippy -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-harness-protocol -p speedwave-claude-code-adapter -p speedwave-opencode-adapter -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-version/cli --all-targets -- -D warnings
 	cargo clippy -p speedwave-runtime --all-targets --features test-support,audio-transcription -- -D warnings
 	cargo clippy -p speedwave-pii-ner --all-targets --features bench,model-e2e -- -D warnings
 	@echo "✅ Clippy: 0 warnings"
@@ -749,6 +749,10 @@ check-proxy-clippy:
 check-claude-adapter-clippy:
 	cd containers/claude-adapter && cargo clippy --all-targets --locked -- -D warnings
 	@echo "✅ Claude adapter image build clippy: 0 warnings"
+
+check-opencode-adapter-clippy:
+	cd containers/opencode-adapter && cargo clippy --all-targets --locked -- -D warnings
+	@echo "✅ OpenCode adapter image build clippy: 0 warnings"
 
 check-mcp: $(MCP_NPM_INSTALL)
 	@echo "  Building mcp-servers/shared (required by other workspaces)..."
@@ -774,6 +778,7 @@ check-fmt:
 	cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --all -- --check
 	cargo fmt --manifest-path containers/proxy/Cargo.toml --all -- --check
 	cargo fmt --manifest-path containers/claude-adapter/Cargo.toml --all -- --check
+	cargo fmt --manifest-path containers/opencode-adapter/Cargo.toml --all -- --check
 	$(NPX) prettier --check $(PRETTIER_GLOBS)
 	@echo "✅ Format check passed"
 
@@ -803,6 +808,7 @@ check-unused: check-tauri-commands check-e2e-types $(ROOT_NPM_INSTALL) $(MCP_NPM
 	cargo shear --deny-warnings --locked desktop/src-tauri
 	cargo shear --deny-warnings --locked containers/proxy
 	cargo shear --deny-warnings --locked containers/claude-adapter
+	cargo shear --deny-warnings --locked containers/opencode-adapter
 	scripts/python-tool.sh vulture $$(git ls-files '*.py' | grep -v '/test_')
 	cd mcp-servers/office && ../../scripts/python-tool.sh deptry .
 	shellcheck=$$(scripts/install-shellcheck.sh) && git ls-files '*.sh' | xargs "$$shellcheck" --include=SC2329,SC2034
@@ -897,11 +903,12 @@ fmt:
 	cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --all
 	cargo fmt --manifest-path containers/proxy/Cargo.toml --all
 	cargo fmt --manifest-path containers/claude-adapter/Cargo.toml --all
+	cargo fmt --manifest-path containers/opencode-adapter/Cargo.toml --all
 	$(NPX) prettier --write $(PRETTIER_GLOBS)
 	@echo "✅ Formatted"
 
 lint: $(MCP_NPM_INSTALL) $(ANGULAR_NPM_INSTALL)
-	cargo clippy -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-harness-protocol -p speedwave-claude-code-adapter -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-version/cli -- -D warnings
+	cargo clippy -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-harness-protocol -p speedwave-claude-code-adapter -p speedwave-opencode-adapter -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-version/cli -- -D warnings
 	cd desktop/src-tauri && cargo clippy -- -D warnings
 	cd mcp-servers && $(NPX) eslint --fix .
 	cd desktop/src && $(NPX) eslint --fix 'src/**/*.ts'

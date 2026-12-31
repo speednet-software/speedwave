@@ -3122,6 +3122,9 @@ mod tests {
         let harness_protocol = include_str!("../../harness-protocol/Cargo.toml");
         let claude_adapter_lib = include_str!("../../claude-code-adapter/Cargo.toml");
         let claude_adapter_build = include_str!("../../../containers/claude-adapter/Cargo.toml");
+        let opencode_adapter_lib = include_str!("../../opencode-adapter/Cargo.toml");
+        let opencode_adapter_build =
+            include_str!("../../../containers/opencode-adapter/Cargo.toml");
         let tauri_commands = include_str!("../../tauri-commands/Cargo.toml");
 
         let root_clippy = lint_table(root, "[workspace.lints.clippy]");
@@ -3150,6 +3153,8 @@ mod tests {
             ("harness-protocol", harness_protocol),
             ("claude-code-adapter", claude_adapter_lib),
             ("claude-adapter", claude_adapter_build),
+            ("opencode-adapter-lib", opencode_adapter_lib),
+            ("opencode-adapter", opencode_adapter_build),
             ("tauri-commands", tauri_commands),
         ] {
             assert_eq!(
@@ -3162,6 +3167,7 @@ mod tests {
             ("desktop", desktop),
             ("proxy", proxy),
             ("claude-adapter", claude_adapter_build),
+            ("opencode-adapter", opencode_adapter_build),
             ("cli", cli),
             ("tauri-commands", tauri_commands),
         ] {
@@ -3177,6 +3183,7 @@ mod tests {
             ("speedwave-crypto", crypto),
             ("harness-protocol", harness_protocol),
             ("claude-code-adapter", claude_adapter_lib),
+            ("opencode-adapter-lib", opencode_adapter_lib),
         ] {
             assert_eq!(
                 root_rust,

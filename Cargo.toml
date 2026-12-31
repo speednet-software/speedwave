@@ -11,6 +11,7 @@ members = [
     "crates/browser-host",
     "crates/harness-protocol",
     "crates/claude-code-adapter",
+    "crates/opencode-adapter",
     "crates/speedwave-crypto",
     "crates/speedwave-fs",
     "crates/speedwave-secret-store",
