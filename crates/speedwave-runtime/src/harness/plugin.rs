@@ -100,6 +100,12 @@ pub fn registered_descriptions() -> Vec<HarnessDescription> {
         .collect()
 }
 
+pub(crate) fn registered_plugin(slug: &str) -> Option<&'static HarnessPlugin> {
+    registered_plugins()
+        .into_iter()
+        .find(|plugin| plugin.manifest().slug == slug)
+}
+
 pub(crate) fn registered_plugins() -> Vec<&'static HarnessPlugin> {
     vec![claude_code()]
 }

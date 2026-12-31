@@ -303,8 +303,9 @@ pub mod api {
     /// Items of `llm_selection` that other crates use.
     pub mod llm_selection {
         pub use crate::llm_selection::{
-            available_pairs, default_pair, harness_choices, launch_selection, resolve_selection,
-            set_default_pair, LaunchSelection, SelectionError,
+            available_pairs, default_choice, default_pair, harness_choices, interactive_launch,
+            launch_selection, resolve_selection, set_default_pair, set_default_selection,
+            InteractiveLaunch, LaunchSelection, SelectionError,
         };
         pub use speedwave_llm_config::{DefaultPair, HarnessChoice};
     }
