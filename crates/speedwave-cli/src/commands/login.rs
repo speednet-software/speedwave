@@ -1,10 +1,11 @@
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
-use speedwave_runtime::api::harness::{self, Interactive};
+use speedwave_runtime::api::harness::{self, HarnessPlugin, Interactive};
+use speedwave_runtime::api::oauth_login::{relay_login_callback, RelayControls, RelayNotice};
 use speedwave_runtime::api::runtime::LockedRuntime;
 use speedwave_runtime::api::settings::{self, ProjectSettings};
 
-use super::session;
+use super::{integration, session};
 use crate::project_command::ProjectContext;
 use crate::{cli_logger, redact_err, terminal_restore};
 
@@ -18,22 +19,38 @@ const LOGIN_PASTE_STEP: &[&str] = &[
 const LOGIN_PASTE_STEP: &[&str] =
     &["2. Paste it at the \"Paste code here\" prompt with Cmd+V, then press Enter."];
 
-pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Result<()> {
-    if let Err(e) = select_anthropic_after_login(&project.name) {
-        err!(
-            "Login failed: could not select Anthropic: {}",
-            redact_err(&e)
-        );
-        std::process::exit(1);
+pub(super) fn run(
+    source: &str,
+    project: ProjectContext,
+    runtime: LockedRuntime,
+) -> anyhow::Result<()> {
+    let plugin = harness::plugin_for_login_source(source)
+        .ok_or_else(|| anyhow::anyhow!("unknown sign-in source '{source}'"))?;
+    if is_claude_code(plugin) {
+        if let Err(e) = select_anthropic_after_login(&project.name) {
+            err!(
+                "Login failed: could not select Anthropic: {}",
+                redact_err(&e)
+            );
+            std::process::exit(1);
+        }
     }
-    let mut started = session::bring_up(&project, &runtime)?;
+    let mut started = harness_container_for_login(plugin, &project, &runtime)?;
 
-    err!("{}", login_instructions());
-    let interactive = Interactive::login(harness::claude_code());
-    let terminal = cli_logger::hand_over_terminal();
-    let status_result = interactive.run(&runtime, &started.container_name);
-    terminal_restore::sanitize_host_terminal();
-    drop(terminal);
+    err!("{}", instructions_for(plugin));
+    let interactive = Interactive::login(plugin);
+    let controls = RelayControls {
+        paste: &integration::paste_receiver,
+        notify: &|notice| err!("{}", relay_notice(&notice)),
+    };
+    let status_result =
+        relay_login_callback(plugin, &runtime, &started.container_name, controls, || {
+            let terminal = cli_logger::hand_over_terminal();
+            let status = interactive.run(&runtime, &started.container_name);
+            terminal_restore::sanitize_host_terminal();
+            drop(terminal);
+            status
+        });
     session::reap_instance(&interactive, &runtime, &started.container_name);
     started.release_detector_at_exit();
     let status = status_result?;
@@ -42,6 +59,24 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
             .code()
             .unwrap_or(if status.success() { 0 } else { 1 }),
     )
+}
+
+fn is_claude_code(plugin: &HarnessPlugin) -> bool {
+    plugin.manifest().slug == harness::claude_code().manifest().slug
+}
+
+fn harness_container_for_login(
+    plugin: &HarnessPlugin,
+    project: &ProjectContext,
+    runtime: &LockedRuntime,
+) -> anyhow::Result<session::Started> {
+    if !is_claude_code(plugin) {
+        anyhow::bail!(
+            "the harness container of {} cannot be started yet",
+            plugin.manifest().name
+        );
+    }
+    session::bring_up(project, runtime)
 }
 
 fn select_anthropic_after_login(project: &str) -> anyhow::Result<()> {
@@ -61,6 +96,51 @@ fn select_anthropic_in(
     let migrated = config::migrate_llm(llm, evidence);
     let selected = llm.set_active_to_anthropic();
     selected || migrated
+}
+
+fn instructions_for(plugin: &HarnessPlugin) -> String {
+    if is_claude_code(plugin) {
+        login_instructions()
+    } else {
+        callback_login_instructions(&plugin.manifest().name)
+    }
+}
+
+fn callback_login_instructions(harness_name: &str) -> String {
+    framed(&[
+        format!("{harness_name} sign-in"),
+        String::new(),
+        "1. Open the link printed below and sign in.".to_string(),
+        "2. The browser returns to this computer and Speedwave passes".to_string(),
+        "   the sign-in on to the container.".to_string(),
+        "3. Close this terminal when sign-in is done.".to_string(),
+    ])
+}
+
+fn relay_notice(notice: &RelayNotice) -> String {
+    match notice {
+        RelayNotice::PortBusy {
+            port,
+            can_paste: true,
+        } => format!(
+            "Port {port} is already in use, so the browser cannot return to Speedwave by itself. Finish the sign-in in the browser, then paste the address the browser ends on and press Enter."
+        ),
+        RelayNotice::PortBusy {
+            port,
+            can_paste: false,
+        } => format!(
+            "Port {port} is already in use, so the sign-in cannot reach the container. Close the program that uses port {port} and run the command again."
+        ),
+        RelayNotice::PastedAddressRejected(reason) => reason.clone(),
+        RelayNotice::Delivered => "The sign-in was passed on to the container.".to_string(),
+        RelayNotice::DeliveryFailed => {
+            "The sign-in could not be passed on to the container. Try the sign-in again."
+                .to_string()
+        }
+        RelayNotice::TimedOut => {
+            "No sign-in came back in time. Run the command again to sign in.".to_string()
+        }
+    }
 }
 
 fn login_instructions() -> String {
@@ -96,6 +176,62 @@ fn framed(lines: &[String]) -> String {
 )]
 mod tests {
     use super::*;
+
+    fn project_context() -> ProjectContext {
+        ProjectContext {
+            name: "proj".to_string(),
+            dir: std::path::PathBuf::from("."),
+            cli_file_drop: false,
+        }
+    }
+
+    #[test]
+    fn a_harness_other_than_claude_code_has_no_container_yet() {
+        use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
+        let (runtime, _handles) = MockRuntimeBuilder::new().build();
+        let plugin = harness::plugin_for_login_source("chatgpt").unwrap();
+        let error = harness_container_for_login(plugin, &project_context(), &runtime)
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "the harness container of Codex cannot be started yet"
+        );
+    }
+
+    #[test]
+    fn the_sources_resolve_to_their_harness() {
+        let anthropic = harness::plugin_for_login_source("anthropic").unwrap();
+        assert!(is_claude_code(anthropic));
+        let chatgpt = harness::plugin_for_login_source("chatgpt").unwrap();
+        assert!(!is_claude_code(chatgpt));
+    }
+
+    #[test]
+    fn the_chatgpt_instructions_name_the_harness() {
+        assert!(instructions_for(harness::codex()).contains("Codex sign-in"));
+    }
+
+    #[test]
+    fn every_relay_notice_has_a_text_without_the_pasted_value() {
+        let notices = [
+            RelayNotice::PortBusy {
+                port: 1455,
+                can_paste: true,
+            },
+            RelayNotice::PortBusy {
+                port: 1455,
+                can_paste: false,
+            },
+            RelayNotice::Delivered,
+            RelayNotice::DeliveryFailed,
+            RelayNotice::TimedOut,
+        ];
+        for notice in &notices {
+            assert!(!relay_notice(notice).is_empty());
+        }
+        assert!(relay_notice(&notices[0]).contains("1455"));
+    }
 
     #[test]
     fn framed_pads_every_line_to_the_widest_one() {

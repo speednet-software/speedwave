@@ -285,7 +285,10 @@ mod tests {
     #[test]
     fn resolve_action_project_login_override_wins() {
         let cfg = config_with(vec![proj("alpha"), proj("beta")], Some("alpha"));
-        let action = CliAction::Login(Some("beta".to_string()));
+        let action = CliAction::Login {
+            source: "anthropic".to_string(),
+            project: Some("beta".to_string()),
+        };
         assert_eq!(resolve_action_project(&action, &cfg).unwrap(), "beta");
     }
 

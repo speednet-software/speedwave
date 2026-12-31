@@ -203,7 +203,7 @@ fn browser_run<'a>(
     }
 }
 
-fn paste_receiver() -> Option<mpsc::Receiver<String>> {
+pub(super) fn paste_receiver() -> Option<mpsc::Receiver<String>> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
         return None;

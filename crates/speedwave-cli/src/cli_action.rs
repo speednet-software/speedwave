@@ -18,7 +18,10 @@ pub(crate) enum CliAction {
     },
     Check,
     Init(Option<String>),
-    Login(Option<String>),
+    Login {
+        source: String,
+        project: Option<String>,
+    },
     Logout(Option<String>),
     SelfUpdate,
     Update(Option<String>),
@@ -92,7 +95,7 @@ impl CliAction {
     pub(crate) fn explicit_project(&self) -> Option<&str> {
         match self {
             CliAction::Run { project, .. }
-            | CliAction::Login(project)
+            | CliAction::Login { project, .. }
             | CliAction::Logout(project)
             | CliAction::Update(project) => project.as_deref(),
             CliAction::PluginEnable { project, .. }
@@ -137,7 +140,10 @@ mod tests {
                 project: Some("p".to_string()),
                 resume: None,
             },
-            CliAction::Login(Some("p".to_string())),
+            CliAction::Login {
+                source: "anthropic".to_string(),
+                project: Some("p".to_string()),
+            },
             CliAction::Logout(Some("p".to_string())),
             CliAction::Update(Some("p".to_string())),
             CliAction::PluginEnable {
@@ -204,7 +210,10 @@ mod tests {
                 project: None,
                 resume: None,
             },
-            CliAction::Login(None),
+            CliAction::Login {
+                source: "chatgpt".to_string(),
+                project: None,
+            },
             CliAction::Check,
             CliAction::Init(Some("name".to_string())),
             CliAction::SelfUpdate,

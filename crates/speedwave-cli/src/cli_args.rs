@@ -1,5 +1,6 @@
-use clap::builder::NonEmptyStringValueParser;
+use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use speedwave_runtime::api::harness;
 
 use crate::cli_action::{CliAction, SchemaKind, Scope, SettingInput};
 
@@ -36,7 +37,33 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    Cli::try_parse_from(args).map(CliAction::from)
+    let cli = Cli::try_parse_from(args)?;
+    if let Some(Command::Login(LoginArgs { source: None, .. })) = &cli.command {
+        return Err(clap::Error::raw(
+            clap::error::ErrorKind::MissingRequiredArgument,
+            missing_login_source(),
+        ));
+    }
+    Ok(CliAction::from(cli))
+}
+
+fn login_sources() -> Vec<&'static str> {
+    harness::registered_plugins()
+        .iter()
+        .copied()
+        .map(|plugin| plugin.login_source())
+        .collect()
+}
+
+fn missing_login_source() -> String {
+    let sources: Vec<String> = harness::registered_plugins()
+        .iter()
+        .map(|plugin| format!("  {}  ({})", plugin.login_source(), plugin.manifest().name))
+        .collect();
+    format!(
+        "error: a sign-in source is required\n\nAvailable sources:\n{}\n\nUsage: speedwave login <SOURCE> [--project <PROJECT>]",
+        sources.join("\n")
+    )
 }
 
 fn diagnostic(error: &clap::Error) -> Option<String> {
@@ -78,8 +105,8 @@ enum Command {
     Check,
     #[command(about = "Register the current directory as a project")]
     Init { name: Option<String> },
-    #[command(about = "Run Anthropic OAuth login")]
-    Login(OptionalProject),
+    #[command(about = "Sign in to a harness: speedwave login <source>")]
+    Login(LoginArgs),
     #[command(about = "Delete Claude Code credentials for the project")]
     Logout(OptionalProject),
     #[command(about = "Rebuild container images for the default project (or <p>)")]
@@ -113,6 +140,18 @@ enum Command {
 
 #[derive(Args)]
 struct OptionalProject {
+    #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
+    project: Option<String>,
+}
+
+#[derive(Args)]
+struct LoginArgs {
+    #[arg(
+        value_name = "SOURCE",
+        value_parser = PossibleValuesParser::new(login_sources()),
+        help = "Where to sign in"
+    )]
+    source: Option<String>,
     #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
     project: Option<String>,
 }
@@ -287,7 +326,10 @@ impl From<Command> for CliAction {
         match command {
             Command::Check => CliAction::Check,
             Command::Init { name } => CliAction::Init(name),
-            Command::Login(arg) => CliAction::Login(arg.project),
+            Command::Login(arg) => CliAction::Login {
+                source: arg.source.unwrap_or_default(),
+                project: arg.project,
+            },
             Command::Logout(arg) => CliAction::Logout(arg.project),
             Command::Update(arg) => CliAction::Update(arg.project),
             Command::SelfUpdate => CliAction::SelfUpdate,
@@ -459,6 +501,13 @@ mod tests {
         Some(name.to_string())
     }
 
+    fn login(source: &str, project: Option<String>) -> CliAction {
+        CliAction::Login {
+            source: source.to_string(),
+            project,
+        }
+    }
+
     fn run(project: Option<String>, resume: Option<String>) -> CliAction {
         CliAction::Run { project, resume }
     }
@@ -505,8 +554,8 @@ mod tests {
     fn resume_flag_is_not_a_flag_of_the_subcommands() {
         let id = "550e8400-e29b-41d4-a716-446655440000";
         for parts in [
-            &["speedwave", "login", "--resume", id][..],
-            &["speedwave", "--resume", id, "login"],
+            &["speedwave", "login", "anthropic", "--resume", id][..],
+            &["speedwave", "--resume", id, "login", "anthropic"],
         ] {
             assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
         }
@@ -517,8 +566,8 @@ mod tests {
         for parts in [
             &["speedwave", "--project"][..],
             &["speedwave", "--project="],
-            &["speedwave", "login", "--project"],
-            &["speedwave", "login", "--project="],
+            &["speedwave", "login", "anthropic", "--project"],
+            &["speedwave", "login", "anthropic", "--project="],
             &["speedwave", "plugin", "enable", "slack", "--project="],
         ] {
             assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
@@ -527,7 +576,7 @@ mod tests {
 
     #[test]
     fn project_flag_before_a_subcommand_is_a_usage_error() {
-        let error = parse_error(&["speedwave", "--project", "acme", "login"]);
+        let error = parse_error(&["speedwave", "--project", "acme", "login", "anthropic"]);
         assert_eq!(error.exit_code(), 2);
     }
 
@@ -544,10 +593,13 @@ mod tests {
 
     #[test]
     fn login_logout_and_update_take_an_optional_project() {
-        assert_eq!(parse(&["speedwave", "login"]), CliAction::Login(None));
         assert_eq!(
-            parse(&["speedwave", "login", "--project", "My Project"]),
-            CliAction::Login(some("My Project"))
+            parse(&["speedwave", "login", "anthropic"]),
+            login("anthropic", None)
+        );
+        assert_eq!(
+            parse(&["speedwave", "login", "anthropic", "--project", "My Project"]),
+            login("anthropic", some("My Project"))
         );
         assert_eq!(parse(&["speedwave", "logout"]), CliAction::Logout(None));
         assert_eq!(
@@ -562,13 +614,63 @@ mod tests {
     }
 
     #[test]
+    fn login_takes_the_source_of_each_registered_harness() {
+        assert_eq!(
+            parse(&["speedwave", "login", "chatgpt"]),
+            login("chatgpt", None)
+        );
+        assert_eq!(
+            parse(&["speedwave", "login", "--project", "acme", "chatgpt"]),
+            login("chatgpt", some("acme"))
+        );
+    }
+
+    #[test]
+    fn login_without_a_source_is_a_usage_error_that_lists_the_sources() {
+        for parts in [
+            &["speedwave", "login"][..],
+            &["speedwave", "login", "--project", "acme"],
+        ] {
+            let error = parse_error(parts);
+            assert_eq!(error.exit_code(), 2, "{parts:?}");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument
+            );
+            let text = diagnostic(&error).unwrap();
+            assert!(text.contains("a sign-in source is required"), "{text}");
+            assert!(text.contains("anthropic  (Claude Code)"), "{text}");
+            assert!(text.contains("chatgpt  (Codex)"), "{text}");
+            assert!(text.contains("speedwave login <SOURCE>"), "{text}");
+        }
+    }
+
+    #[test]
+    fn login_with_an_unknown_source_is_a_usage_error_that_lists_the_sources() {
+        for source in ["openai", "Anthropic", "claude-code", "codex", ""] {
+            let error = parse_error(&["speedwave", "login", source]);
+            assert_eq!(error.exit_code(), 2, "{source:?}");
+            let text = error.to_string();
+            assert!(text.contains("anthropic"), "{source:?}: {text}");
+            assert!(text.contains("chatgpt"), "{source:?}: {text}");
+        }
+    }
+
+    #[test]
     fn extra_arguments_are_usage_errors() {
         for parts in [
             &["speedwave", "check", "junk"][..],
             &["speedwave", "self-update", "junk"],
             &["speedwave", "init", "name", "junk"],
-            &["speedwave", "login", "extra", "junk"],
-            &["speedwave", "login", "--project", "acme", "junk"],
+            &["speedwave", "login", "anthropic", "junk"],
+            &[
+                "speedwave",
+                "login",
+                "anthropic",
+                "--project",
+                "acme",
+                "junk",
+            ],
             &["speedwave", "plugin", "install", "x.zip", "junk"],
             &["speedwave", "plugin", "list", "junk"],
         ] {

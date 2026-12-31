@@ -17,7 +17,7 @@ pub(crate) struct CommandNeeds {
 
 pub(crate) fn command_needs(action: &CliAction) -> CommandNeeds {
     match action {
-        CliAction::Run { .. } | CliAction::Login(_) | CliAction::Update(_) => CommandNeeds {
+        CliAction::Run { .. } | CliAction::Login { .. } | CliAction::Update(_) => CommandNeeds {
             project: true,
             runtime: RuntimeNeed::Start,
             session_lock: true,
@@ -97,6 +97,13 @@ mod tests {
         }
     }
 
+    fn login(project: Option<String>) -> CliAction {
+        CliAction::Login {
+            source: "anthropic".to_string(),
+            project,
+        }
+    }
+
     fn enable() -> CliAction {
         CliAction::PluginEnable {
             service_id: "svc".to_string(),
@@ -129,11 +136,8 @@ mod tests {
     #[test]
     fn login_needs_a_project_a_started_runtime_the_lock_and_the_audit() {
         let expected = needs(true, RuntimeNeed::Start, true, true);
-        assert_eq!(command_needs(&CliAction::Login(None)), expected);
-        assert_eq!(
-            command_needs(&CliAction::Login(Some("p".to_string()))),
-            expected
-        );
+        assert_eq!(command_needs(&login(None)), expected);
+        assert_eq!(command_needs(&login(Some("p".to_string()))), expected);
     }
 
     #[test]
@@ -214,7 +218,7 @@ mod tests {
                 project: None,
                 resume: None,
             },
-            CliAction::Login(None),
+            login(None),
             CliAction::Logout(None),
             CliAction::Update(None),
             CliAction::Check,
@@ -232,7 +236,7 @@ mod tests {
                 project: None,
                 resume: None,
             },
-            CliAction::Login(None),
+            login(None),
             CliAction::Update(None),
         ];
         let unlocked = [
