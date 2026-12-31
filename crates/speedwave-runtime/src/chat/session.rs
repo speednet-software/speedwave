@@ -2597,7 +2597,7 @@ impl ChatSession {
         allow_log_truncate: bool,
         model_override: Option<&str>,
     ) -> anyhow::Result<()> {
-        ctx.reset_turn(&self.tab_id);
+        let ctx = ctx.begin_generation(&self.tab_id);
         let rt = runtime::detect_runtime();
         crate::chat::pin::ensure_effort_pin_migrated(&self.project_name)
             .map_err(|e| anyhow::anyhow!(e))?;
@@ -5549,7 +5549,7 @@ mod tests {
     }
 
     #[test]
-    fn a_start_resets_the_turn_first_and_announces_the_session_before_the_reader_runs() {
+    fn a_start_begins_its_generation_first_and_announces_the_session_before_the_reader_runs() {
         let source = include_str!("session.rs");
         let from = source
             .find("    pub(crate) fn start_with_retry(")
@@ -5561,8 +5561,8 @@ mod tests {
         let body: String = source[from..to].split_whitespace().collect();
 
         assert!(
-            body.contains("->anyhow::Result<()>{ctx.reset_turn(&self.tab_id);"),
-            "the turn state is reset before anything stops or spawns"
+            body.contains("->anyhow::Result<()>{letctx=ctx.begin_generation(&self.tab_id);"),
+            "the generation begins and the turn state is reset before anything stops or spawns"
         );
         let announced = body
             .find("ctx.session_started(&self.tab_id,resume_session_id);")

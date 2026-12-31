@@ -727,6 +727,7 @@ mod tests {
             history_until: Some(1),
             session_info: SessionInfoState::Pending,
             turn: TurnBuffer::default(),
+            last_seq: 0,
         };
         let snapshot = ChatSnapshot {
             cards: OpenCards::default(),
@@ -744,6 +745,33 @@ mod tests {
         assert_eq!(
             crate::ts_mirror::rust_fields(&tab.turn),
             crate::ts_mirror::ts_interface_fields(ts, "TurnBuffer")
+        );
+    }
+
+    #[test]
+    fn the_event_number_is_the_one_optional_field_the_payloads_gain() {
+        let ts = include_str!("../../src/src/app/models/chat-cards.ts");
+        let payload = SessionInfoEvent {
+            project: "p".to_string(),
+            tab_id: "t".to_string(),
+            status: SessionInfoState::Pending,
+        };
+        let plain = crate::ts_mirror::rust_fields(&payload);
+        let numbered = crate::ts_mirror::rust_fields(&crate::chat_events::Numbered {
+            payload: &payload,
+            seq: Some(1),
+        });
+
+        let added: Vec<&str> = numbered
+            .iter()
+            .filter(|f| !plain.contains(f))
+            .map(String::as_str)
+            .collect();
+
+        assert_eq!(added, ["seq"]);
+        assert_eq!(
+            crate::ts_mirror::ts_interface_fields(ts, "EventNumber"),
+            ["seq?"]
         );
     }
 

@@ -123,10 +123,10 @@ pub mod api {
             ChatEvent, ChatHost, ChatService, ChatSnapshot, ContextCategory, ContextKind,
             ContextUsage, ExtraUsage, ModelPicker, ModelRow, ModelScopedWindow,
             ModelSwitchFailedEvent, ModelSwitchOutcome, PickerRow, PlanUsage, RateLimits,
-            RateWindow, RetryError, SessionEvent, SessionInfo, SessionInfoEvent, SessionInfoState,
-            StreamChunk, SubagentCall, TabSessionInfo, TabSnapshot, TabStreamChunk, TaskState,
-            TitleChangedEvent, TurnBuffer, TurnOrigin, TurnUsage, WireContentBlock, WorkflowAgent,
-            WorkflowPhase,
+            RateWindow, RetryError, SequencedEvent, SessionEvent, SessionInfo, SessionInfoEvent,
+            SessionInfoState, StreamChunk, SubagentCall, TabSessionInfo, TabSnapshot,
+            TabStreamChunk, TaskState, TitleChangedEvent, TurnBuffer, TurnOrigin, TurnUsage,
+            WireContentBlock, WorkflowAgent, WorkflowPhase,
         };
         /// Transcript types of `chat`.
         pub mod history {

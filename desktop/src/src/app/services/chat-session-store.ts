@@ -34,7 +34,7 @@ import { LoggerService } from './logger.service';
 import { DEFAULT_ALIAS } from './model-picker.service';
 import type { ClaudeContextUsage, ModelSwitchOutcome } from '../models/claude-control';
 import type { ChatSessionEventKind } from '../models/notifications';
-import type { TabSnapshot } from '../models/chat-cards';
+import type { EventNumber, TabSnapshot } from '../models/chat-cards';
 import {
   isBlankOrSlashOnly,
   isControlShaped,
@@ -1034,6 +1034,7 @@ export class ChatSessionStore {
   }
 
   private _attachBuffer: StreamChunk[] | null = null;
+  private _snapshotSeq = 0;
   private readonly _turnCutOffSession = signal<string | null>(null);
 
   /**
@@ -1781,7 +1782,8 @@ export class ChatSessionStore {
    * Takes a chunk routed to this tab and drops it when the store cannot use it right now.
    * @param chunk - The stream chunk addressed to this tab.
    */
-  receiveChunk(chunk: StreamChunk): void {
+  receiveChunk(chunk: StreamChunk & EventNumber): void {
+    if (chunk.seq !== undefined && chunk.seq <= this._snapshotSeq) return;
     if (this._attachBuffer !== null) {
       this._attachBuffer.push(chunk);
       return;
@@ -2559,6 +2561,7 @@ export class ChatSessionStore {
    */
   async attachRunningTab(tab: TabSnapshot): Promise<void> {
     if (this._disposed) return;
+    this._snapshotSeq = tab.last_seq;
     this.holdForAttach();
     this.clearConversationView();
     this.initialized = true;

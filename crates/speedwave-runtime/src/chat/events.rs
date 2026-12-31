@@ -56,6 +56,27 @@ pub enum ChatEvent {
     CardsChanged(OpenCards),
 }
 
+impl ChatEvent {
+    pub(crate) fn tab_id(&self) -> Option<&str> {
+        match self {
+            Self::Chunk { tab_id, .. } | Self::SessionEvent { tab_id, .. } => Some(tab_id),
+            Self::SessionInfo(event) => Some(&event.tab_id),
+            Self::ModelSwitchFailed(event) => Some(&event.tab_id),
+            Self::TitleChanged(event) => Some(&event.tab_id),
+            Self::CardsChanged(_) => None,
+        }
+    }
+}
+
+/// An event with the number the module gave it in its card.
+#[derive(Debug, Clone)]
+pub struct SequencedEvent {
+    /// Position in the card's events, from 1; `None` for an event no card owns.
+    pub seq: Option<u64>,
+    /// The event.
+    pub event: ChatEvent,
+}
+
 /// What a chat session needs from the process that hosts it.
 pub trait ChatHost: Send + Sync {
     /// Prepares the machine before a session starts.
@@ -98,6 +119,8 @@ pub struct TabSnapshot {
     pub session_info: SessionInfoState,
     /// The running turn.
     pub turn: TurnBuffer,
+    /// Number of the last event of the tab in the snapshot; 0 when none was published.
+    pub last_seq: u64,
 }
 
 /// The state of the chat service.
@@ -111,7 +134,7 @@ pub struct ChatSnapshot {
 
 pub struct ChatSubscription {
     pub snapshot: ChatSnapshot,
-    pub events: broadcast::Receiver<ChatEvent>,
+    pub events: broadcast::Receiver<SequencedEvent>,
 }
 
 pub(crate) struct TabIdentity {
@@ -185,6 +208,9 @@ impl TabState {
 #[derive(Default)]
 struct ChatState {
     tabs: HashMap<String, TabState>,
+    seqs: HashMap<String, u64>,
+    generations: HashMap<String, u64>,
+    last_generation: u64,
 }
 
 impl ChatState {
@@ -215,9 +241,23 @@ impl ChatState {
         }
     }
 
+    fn accepts(&self, generation: Option<u64>, tab_id: Option<&str>) -> bool {
+        match (generation, tab_id) {
+            (Some(generation), Some(tab_id)) => self.generations.get(tab_id) == Some(&generation),
+            _ => true,
+        }
+    }
+
+    fn next_seq(&mut self, tab_id: &str) -> u64 {
+        let seq = self.seqs.entry(tab_id.to_string()).or_insert(0);
+        *seq += 1;
+        *seq
+    }
+
     fn tab_snapshot(&self, identity: TabIdentity) -> TabSnapshot {
         let kept = self.tabs.get(&identity.tab_id);
         TabSnapshot {
+            last_seq: self.seqs.get(&identity.tab_id).copied().unwrap_or(0),
             tab_id: identity.tab_id,
             project: identity.project,
             session_id: identity.session_id,
@@ -231,7 +271,8 @@ impl ChatState {
 
 #[derive(Clone)]
 pub(crate) struct ChatContext {
-    events: broadcast::Sender<ChatEvent>,
+    events: broadcast::Sender<SequencedEvent>,
+    generation: Option<u64>,
     state: Arc<Mutex<ChatState>>,
     cards: Arc<Mutex<OpenCards>>,
     host: Arc<dyn ChatHost>,
@@ -249,6 +290,7 @@ impl ChatContext {
         let cards = load_cards(&data_dir);
         Self {
             events,
+            generation: None,
             state: Arc::default(),
             cards: Arc::new(Mutex::new(cards)),
             host,
@@ -265,6 +307,20 @@ impl ChatContext {
         self.cards.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(crate) fn begin_generation(&self, tab_id: &str) -> Self {
+        let mut state = self.lock_state();
+        state.last_generation += 1;
+        let generation = state.last_generation;
+        state.generations.insert(tab_id.to_string(), generation);
+        if let Some(tab) = state.tabs.get_mut(tab_id) {
+            tab.reset_turn();
+        }
+        Self {
+            generation: Some(generation),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn publish(&self, event: ChatEvent) {
         let card_update = match &event {
             ChatEvent::Chunk { tab_id, chunk } => {
@@ -274,8 +330,12 @@ impl ChatContext {
         };
         {
             let mut state = self.lock_state();
+            if !state.accepts(self.generation, event.tab_id()) {
+                return;
+            }
+            let seq = event.tab_id().map(|tab_id| state.next_seq(tab_id));
             state.record(&event);
-            let _ = self.events.send(event);
+            let _ = self.events.send(SequencedEvent { seq, event });
         }
         if let Some((tab_id, update)) = card_update {
             let _ = self.edit_cards(|open| Ok(update.apply(open, &tab_id)));
@@ -317,15 +377,21 @@ impl ChatContext {
     }
 
     pub(crate) fn mark_history_until(&self, tab_id: &str, history_until: Option<u64>) {
-        self.lock_state()
-            .tabs
-            .entry(tab_id.to_string())
-            .or_default()
-            .history_until = history_until;
+        let mut state = self.lock_state();
+        if state.accepts(self.generation, Some(tab_id)) {
+            state
+                .tabs
+                .entry(tab_id.to_string())
+                .or_default()
+                .history_until = history_until;
+        }
     }
 
     pub(crate) fn begin_turn(&self, tab_id: &str, prompt: &str, history_until: Option<u64>) {
         let mut state = self.lock_state();
+        if !state.accepts(self.generation, Some(tab_id)) {
+            return;
+        }
         let tab = state.tabs.entry(tab_id.to_string()).or_default();
         let shown = if crate::slash::parse_control_command(prompt).is_some() {
             String::new()
@@ -338,7 +404,11 @@ impl ChatContext {
     }
 
     pub(crate) fn reset_turn(&self, tab_id: &str) {
-        if let Some(tab) = self.lock_state().tabs.get_mut(tab_id) {
+        let mut state = self.lock_state();
+        if !state.accepts(self.generation, Some(tab_id)) {
+            return;
+        }
+        if let Some(tab) = state.tabs.get_mut(tab_id) {
             tab.reset_turn();
         }
     }
@@ -349,11 +419,22 @@ impl ChatContext {
     }
 
     pub(crate) fn forget_tab(&self, tab_id: &str) {
-        self.lock_state().tabs.remove(tab_id);
+        let mut state = self.lock_state();
+        if state.accepts(self.generation, Some(tab_id)) {
+            state.tabs.remove(tab_id);
+        }
+    }
+
+    pub(crate) fn retire_tab(&self, tab_id: &str) {
+        let mut state = self.lock_state();
+        state.tabs.remove(tab_id);
+        state.generations.remove(tab_id);
     }
 
     pub(crate) fn retain_tabs(&self, keep: impl Fn(&str) -> bool) {
-        self.lock_state().tabs.retain(|tab_id, _| keep(tab_id));
+        let mut state = self.lock_state();
+        state.tabs.retain(|tab_id, _| keep(tab_id));
+        state.generations.retain(|tab_id, _| keep(tab_id));
     }
 
     pub(crate) fn host(&self) -> &dyn ChatHost {

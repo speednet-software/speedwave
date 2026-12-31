@@ -29,12 +29,18 @@ export interface TabSnapshot {
   history_until: number | null;
   session_info: ClaudeSessionInfoState;
   turn: TurnBuffer;
+  last_seq: number;
 }
 
 /** The result of `attach_chat`. */
 export interface ChatSnapshot {
   cards: OpenCards;
   tabs: TabSnapshot[];
+}
+
+/** The number the backend gives an event of a card; old payloads carry none. */
+export interface EventNumber {
+  seq?: number;
 }
 
 export const CHAT_RESYNC_REQUIRED_EVENT = 'chat_resync_required';

@@ -1,5 +1,5 @@
 use serde::Serialize;
-use speedwave_runtime::api::chat::{ChatEvent, ChatService, TabStreamChunk};
+use speedwave_runtime::api::chat::{ChatEvent, ChatService, SequencedEvent, TabStreamChunk};
 use std::sync::Arc;
 use tauri::Emitter;
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -47,20 +47,33 @@ fn relay<T: Clone>(
     }
 }
 
-fn forward(app: &tauri::AppHandle, event: ChatEvent) {
+#[derive(Serialize)]
+pub(crate) struct Numbered<'a, T> {
+    #[serde(flatten)]
+    pub(crate) payload: &'a T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) seq: Option<u64>,
+}
+
+fn emit_numbered<T: Serialize>(app: &tauri::AppHandle, name: &str, payload: &T, seq: Option<u64>) {
+    emit(app, name, &Numbered { payload, seq });
+}
+
+fn forward(app: &tauri::AppHandle, published: SequencedEvent) {
+    let SequencedEvent { seq, event } = published;
     match event {
         ChatEvent::Chunk { tab_id, chunk } => {
             let wrapped = TabStreamChunk {
                 tab_id: &tab_id,
                 chunk,
             };
-            if let Err(e) = app.emit("chat_stream", wrapped) {
-                log::warn!("failed to emit chat_stream event: {e}");
-            }
+            emit_numbered(app, "chat_stream", &wrapped, seq);
         }
-        ChatEvent::SessionInfo(payload) => emit(app, SESSION_INFO_EVENT, &payload),
-        ChatEvent::ModelSwitchFailed(payload) => emit(app, MODEL_SWITCH_FAILED_EVENT, &payload),
-        ChatEvent::TitleChanged(payload) => emit(app, TITLE_CHANGED_EVENT, &payload),
+        ChatEvent::SessionInfo(payload) => emit_numbered(app, SESSION_INFO_EVENT, &payload, seq),
+        ChatEvent::ModelSwitchFailed(payload) => {
+            emit_numbered(app, MODEL_SWITCH_FAILED_EVENT, &payload, seq)
+        }
+        ChatEvent::TitleChanged(payload) => emit_numbered(app, TITLE_CHANGED_EVENT, &payload, seq),
         ChatEvent::SessionEvent {
             project,
             tab_id,
@@ -80,6 +93,32 @@ fn emit<S: Serialize>(app: &tauri::AppHandle, name: &str, payload: &S) {
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
+    use speedwave_runtime::api::chat::StreamChunk;
+
+    #[test]
+    fn a_numbered_payload_adds_the_number_and_keeps_every_other_field() {
+        let chunk = TabStreamChunk {
+            tab_id: "tab",
+            chunk: StreamChunk::Text {
+                content: "hello".to_string(),
+            },
+        };
+        let plain = serde_json::to_value(&chunk).unwrap();
+        let mut expected = plain.clone();
+        expected["seq"] = 7.into();
+
+        let numbered = Numbered {
+            payload: &chunk,
+            seq: Some(7),
+        };
+        let unnumbered = Numbered {
+            payload: &chunk,
+            seq: None,
+        };
+
+        assert_eq!(serde_json::to_value(numbered).unwrap(), expected);
+        assert_eq!(serde_json::to_value(unnumbered).unwrap(), plain);
+    }
 
     #[test]
     fn a_lagged_receiver_is_replaced_and_the_stale_events_are_not_forwarded() {

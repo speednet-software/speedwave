@@ -20,7 +20,9 @@ pub use control_channel::{
     ModelScopedWindow, ModelSwitchFailedEvent, ModelSwitchOutcome, PlanUsage, RateLimits,
     RateWindow, SessionInfo, SessionInfoEvent, SessionInfoState,
 };
-pub use events::{ChatEvent, ChatHost, ChatSnapshot, SessionEvent, TabSnapshot, TurnBuffer};
+pub use events::{
+    ChatEvent, ChatHost, ChatSnapshot, SequencedEvent, SessionEvent, TabSnapshot, TurnBuffer,
+};
 pub use history::{
     last_session_model_impl, validate_session_id, ConversationMessage, ConversationSummary,
     ConversationTranscript, MessageBlock,

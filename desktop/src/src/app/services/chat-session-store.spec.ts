@@ -460,7 +460,8 @@ describe('ChatSessionStore', () => {
     function runningTab(
       chunks: StreamChunk[],
       session: string | null = null,
-      prompt: string | null = null
+      prompt: string | null = null,
+      lastSeq = 0
     ): TabSnapshot {
       return {
         tab_id: 'test-tab-id',
@@ -470,6 +471,7 @@ describe('ChatSessionStore', () => {
         history_until: null,
         session_info: { state: 'pending' },
         turn: { chunks, truncated: false, prompt },
+        last_seq: lastSeq,
       };
     }
 
@@ -483,6 +485,37 @@ describe('ChatSessionStore', () => {
       await store.attachRunningTab(runningTab([started, text('Check')]));
 
       expect(JSON.stringify(store.currentBlocksFromState())).toContain('Check more');
+    });
+
+    it('drops a held chunk the snapshot already holds and keeps the later ones', async () => {
+      store.holdForAttach();
+      store.receiveChunk({ ...text('dup'), seq: 3 });
+      store.receiveChunk({ ...text(' more'), seq: 4 });
+
+      await store.attachRunningTab(runningTab([started, text('Check')], null, null, 3));
+
+      const shown = JSON.stringify(store.currentBlocksFromState());
+      expect(shown).toContain('Check more');
+      expect(shown).not.toContain('dup');
+    });
+
+    it('drops a live chunk numbered at or below the snapshot after the attach', async () => {
+      await store.attachRunningTab(runningTab([started, text('Check')], null, null, 5));
+
+      store.receiveChunk({ ...text('old'), seq: 5 });
+      store.receiveChunk({ ...text('ing'), seq: 6 });
+
+      const shown = JSON.stringify(store.currentBlocksFromState());
+      expect(shown).toContain('Checking');
+      expect(shown).not.toContain('old');
+    });
+
+    it('keeps a chunk that carries no number', async () => {
+      await store.attachRunningTab(runningTab([started, text('Check')], null, null, 5));
+
+      store.receiveChunk(text('ing'));
+
+      expect(JSON.stringify(store.currentBlocksFromState())).toContain('Checking');
     });
 
     it('releases the hold when the history cannot be loaded', async () => {

@@ -512,6 +512,7 @@ describe('ChatStateService', () => {
       session_id: string | null;
       running: boolean;
       history_until: number | null;
+      last_seq: number;
       session_info: { state: string };
       turn: { chunks: unknown[]; truncated: boolean; prompt: string | null };
     };
@@ -527,6 +528,7 @@ describe('ChatStateService', () => {
         session_id: session,
         running: true,
         history_until: 100,
+        last_seq: 0,
         session_info: { state: 'pending' },
         turn: {
           chunks: [
@@ -1104,6 +1106,29 @@ describe('ChatStateService', () => {
         streamed(CARD_A, ' now');
         history.resolve();
         await vi.waitFor(() => expect(shownText(CARD_A)).toContain('Checking now'));
+      });
+
+      it('drops a chunk the snapshot holds when its event arrives after the attach', async () => {
+        answerWith([card(CARD_A, SESSION_A, true)], CARD_A, [
+          liveTab(CARD_A, SESSION_A, { last_seq: 8 }),
+        ]);
+        await startApp();
+
+        mockTauri.dispatchEvent('chat_stream', {
+          tab_id: CARD_A,
+          chunk_type: 'Text',
+          data: { content: ' again' },
+          seq: 8,
+        });
+        mockTauri.dispatchEvent('chat_stream', {
+          tab_id: CARD_A,
+          chunk_type: 'Text',
+          data: { content: ' now' },
+          seq: 9,
+        });
+
+        expect(shownText(CARD_A)).toContain('Checking now');
+        expect(shownText(CARD_A)).not.toContain('again');
       });
 
       function holdHistoryOf(session: string): { release: () => void; requested: () => boolean } {

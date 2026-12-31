@@ -130,7 +130,7 @@ impl ChatService {
     pub fn close_tab(&self, tab_id: &str) -> Result<(), String> {
         chat_registry::validate_tab_id(tab_id)?;
         let closed = operations::close_chat_tab_inner(&self.registry, tab_id);
-        self.ctx.forget_tab(tab_id);
+        self.ctx.retire_tab(tab_id);
         let saved = self.ctx.edit_cards(|open| Ok(remove_card(open, tab_id)));
         closed.and(saved)
     }
@@ -311,7 +311,8 @@ mod tests {
     use crate::chat::control_channel::SessionInfoEvent;
     use crate::chat::events::test_support::NoopHost;
     use crate::chat::events::{
-        ChatEvent, SessionEvent, TabSnapshot, CHAT_EVENT_CAPACITY, MAX_TURN_BUFFER_BYTES,
+        ChatEvent, SequencedEvent, SessionEvent, TabSnapshot, CHAT_EVENT_CAPACITY,
+        MAX_TURN_BUFFER_BYTES,
     };
     use crate::chat::pii_display::DisplayPolicy;
     use crate::chat::session::{emit_sanitized_chunk, StreamChunk, TurnOrigin};
@@ -331,10 +332,10 @@ mod tests {
         crate::session::read_open_cards(dir)
     }
 
-    fn drain_cards_changed(events: &mut broadcast::Receiver<ChatEvent>) -> Vec<OpenCards> {
+    fn drain_cards_changed(events: &mut broadcast::Receiver<SequencedEvent>) -> Vec<OpenCards> {
         let mut seen = Vec::new();
         while let Ok(event) = events.try_recv() {
-            if let ChatEvent::CardsChanged(open) = event {
+            if let ChatEvent::CardsChanged(open) = event.event {
                 seen.push(open);
             }
         }
@@ -402,10 +403,10 @@ mod tests {
             .collect()
     }
 
-    fn chunk_names(events: &mut broadcast::Receiver<ChatEvent>) -> Vec<String> {
+    fn chunk_names(events: &mut broadcast::Receiver<SequencedEvent>) -> Vec<String> {
         let mut names = Vec::new();
         while let Ok(event) = events.try_recv() {
-            if let ChatEvent::Chunk { tab_id, chunk } = event {
+            if let ChatEvent::Chunk { tab_id, chunk } = event.event {
                 let value = serde_json::to_value(&chunk).unwrap();
                 names.push(format!(
                     "{tab_id}:{}",
@@ -730,6 +731,7 @@ mod tests {
 
     const CARD_ID: &str = "550e8400-e29b-41d4-a716-446655440000";
     const SESSION_ID: &str = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
+    const OTHER_SESSION_ID: &str = "6ba7b811-9dad-11d1-80b4-00c04fd430c8";
 
     #[test]
     fn opening_a_card_writes_it_to_the_file_and_publishes_the_list() {
@@ -1139,5 +1141,256 @@ mod tests {
         assert!(!tab.turn.truncated);
         assert_eq!(tab.history_until, None);
         assert_eq!(tab.session_info, SessionInfoState::Pending);
+    }
+
+    fn drain_events(events: &mut broadcast::Receiver<SequencedEvent>) -> Vec<SequencedEvent> {
+        let mut seen = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            seen.push(event);
+        }
+        seen
+    }
+
+    fn seqs_of(events: &[SequencedEvent], tab_id: &str) -> Vec<u64> {
+        events
+            .iter()
+            .filter(|published| published.event.tab_id() == Some(tab_id))
+            .map(|published| published.seq.unwrap())
+            .collect()
+    }
+
+    fn session_event(tab_id: &str) -> ChatEvent {
+        ChatEvent::SessionEvent {
+            project: "proj".to_string(),
+            tab_id: tab_id.to_string(),
+            kind: SessionEvent::TurnFinished,
+        }
+    }
+
+    #[test]
+    fn the_events_of_a_card_are_numbered_from_one_in_the_order_they_are_delivered() {
+        let chat = service();
+        let mut events = chat.subscribe().events;
+
+        publish_chunk(&chat, turn_started());
+        chat.ctx.publish(session_event(TEST_TAB_ID));
+        chat.ctx.publish(ChatEvent::SessionInfo(SessionInfoEvent {
+            project: "proj".to_string(),
+            tab_id: TEST_TAB_ID.to_string(),
+            status: SessionInfoState::Pending,
+        }));
+        publish_chunk(&chat, text("hello"));
+
+        let seen = drain_events(&mut events);
+        assert_eq!(seqs_of(&seen, TEST_TAB_ID), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn each_card_counts_its_own_events() {
+        let chat = service();
+        let mut events = chat.subscribe().events;
+
+        publish_chunk(&chat, turn_started());
+        chat.ctx.publish(session_event(OTHER_TAB_ID));
+        publish_chunk(&chat, text("hello"));
+        chat.ctx.publish(session_event(OTHER_TAB_ID));
+
+        let seen = drain_events(&mut events);
+        assert_eq!(seqs_of(&seen, TEST_TAB_ID), [1, 2]);
+        assert_eq!(seqs_of(&seen, OTHER_TAB_ID), [1, 2]);
+    }
+
+    #[test]
+    fn the_list_of_cards_belongs_to_no_card_and_carries_no_number() {
+        let chat = service();
+        let mut events = chat.subscribe().events;
+
+        chat.open_card(CARD_ID, "acme").unwrap();
+
+        let seen = drain_events(&mut events);
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].seq, None);
+    }
+
+    #[test]
+    fn the_snapshot_carries_the_last_number_and_the_receiver_continues_after_it() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        publish_chunk(&chat, turn_started());
+        publish_chunk(&chat, text("one"));
+
+        let mut subscription = chat.subscribe();
+        publish_chunk(&chat, text("two"));
+
+        let tab = subscription
+            .snapshot
+            .tabs
+            .iter()
+            .find(|tab| tab.tab_id == TEST_TAB_ID)
+            .unwrap();
+        assert_eq!(tab.last_seq, 2);
+        assert_eq!(snapshot_chunk_types(tab), ["TurnStarted", "Text"]);
+        let seen = drain_events(&mut subscription.events);
+        assert_eq!(seqs_of(&seen, TEST_TAB_ID), [3]);
+    }
+
+    #[test]
+    fn a_card_that_published_nothing_has_the_number_zero() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+
+        assert_eq!(tab_snapshot(&chat, TEST_TAB_ID).unwrap().last_seq, 0);
+    }
+
+    #[test]
+    fn the_counter_of_a_card_keeps_counting_after_the_card_is_closed_and_reopened() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        let mut events = chat.subscribe().events;
+        publish_chunk(&chat, turn_started());
+        publish_chunk(&chat, text("one"));
+
+        chat.close_tab(TEST_TAB_ID).unwrap();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        publish_chunk(&chat, turn_started());
+
+        let seen = drain_events(&mut events);
+        assert_eq!(seqs_of(&seen, TEST_TAB_ID), [1, 2, 3]);
+        assert_eq!(tab_snapshot(&chat, TEST_TAB_ID).unwrap().last_seq, 3);
+    }
+
+    #[test]
+    fn the_counter_of_a_card_keeps_counting_when_a_new_session_replaces_the_old_one() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        let mut events = chat.subscribe().events;
+        let first = chat.ctx.begin_generation(TEST_TAB_ID);
+        emit_sanitized_chunk(
+            &first,
+            TEST_TAB_ID,
+            turn_started(),
+            &DisplayPolicy::default(),
+        );
+        emit_sanitized_chunk(&first, TEST_TAB_ID, text("one"), &DisplayPolicy::default());
+
+        let second = chat.ctx.begin_generation(TEST_TAB_ID);
+        emit_sanitized_chunk(
+            &second,
+            TEST_TAB_ID,
+            turn_started(),
+            &DisplayPolicy::default(),
+        );
+
+        let seen = drain_events(&mut events);
+        assert_eq!(seqs_of(&seen, TEST_TAB_ID), [1, 2, 3]);
+        assert_eq!(tab_snapshot(&chat, TEST_TAB_ID).unwrap().last_seq, 3);
+    }
+
+    #[test]
+    fn a_replaced_session_cannot_publish_or_touch_the_buffer_of_the_new_turn() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        let policy = DisplayPolicy::default();
+        let old = chat.ctx.begin_generation(TEST_TAB_ID);
+        emit_sanitized_chunk(&old, TEST_TAB_ID, turn_started(), &policy);
+        let new = chat.ctx.begin_generation(TEST_TAB_ID);
+        new.begin_turn(TEST_TAB_ID, "new prompt", Some(7));
+        let mut events = chat.subscribe().events;
+        emit_sanitized_chunk(&new, TEST_TAB_ID, turn_started(), &policy);
+        emit_sanitized_chunk(&new, TEST_TAB_ID, text("new"), &policy);
+
+        emit_sanitized_chunk(&old, TEST_TAB_ID, text("late"), &policy);
+        emit_sanitized_chunk(&old, TEST_TAB_ID, system_init(), &policy);
+        emit_sanitized_chunk(&old, TEST_TAB_ID, result(), &policy);
+        old.publish(session_event(TEST_TAB_ID));
+        old.publish(ChatEvent::SessionInfo(SessionInfoEvent {
+            project: "proj".to_string(),
+            tab_id: TEST_TAB_ID.to_string(),
+            status: SessionInfoState::Unavailable,
+        }));
+        old.begin_turn(TEST_TAB_ID, "old prompt", Some(1));
+        old.mark_history_until(TEST_TAB_ID, Some(2));
+        old.reset_turn(TEST_TAB_ID);
+        old.forget_tab(TEST_TAB_ID);
+
+        let seen = drain_events(&mut events);
+        assert_eq!(
+            chunk_names_of(&seen),
+            [
+                format!("{TEST_TAB_ID}:TurnStarted"),
+                format!("{TEST_TAB_ID}:Text")
+            ]
+        );
+        assert_eq!(seen.len(), 2);
+        let tab = tab_snapshot(&chat, TEST_TAB_ID).unwrap();
+        assert_eq!(tab.turn.prompt.as_deref(), Some("new prompt"));
+        assert_eq!(snapshot_chunk_types(&tab), ["TurnStarted", "Text"]);
+        assert_eq!(tab.history_until, Some(7));
+        assert_eq!(tab.session_info, SessionInfoState::Unavailable);
+        assert_eq!(tab.last_seq, 3);
+    }
+
+    #[test]
+    fn a_dropped_event_takes_no_number_and_changes_no_card() {
+        let chat = service();
+        let policy = DisplayPolicy::default();
+        let old = chat.ctx.begin_generation(TEST_TAB_ID);
+        let new = chat.ctx.begin_generation(TEST_TAB_ID);
+        chat.open_card(TEST_TAB_ID, "proj").unwrap();
+
+        emit_sanitized_chunk(&old, TEST_TAB_ID, result_for(SESSION_ID), &policy);
+        emit_sanitized_chunk(&new, TEST_TAB_ID, result_for(OTHER_SESSION_ID), &policy);
+
+        let shown = chat.subscribe().snapshot.cards.cards.remove(0);
+        assert_eq!(shown.session_id.as_deref(), Some(OTHER_SESSION_ID));
+        let mut events = chat.subscribe().events;
+        emit_sanitized_chunk(&new, TEST_TAB_ID, text("x"), &policy);
+        assert_eq!(seqs_of(&drain_events(&mut events), TEST_TAB_ID), [2]);
+    }
+
+    #[test]
+    fn a_session_of_a_closed_card_publishes_nothing_after_the_close() {
+        let chat = service();
+        chat.registry.prepare(TEST_TAB_ID, "proj").unwrap();
+        let session = chat.ctx.begin_generation(TEST_TAB_ID);
+        let mut events = chat.subscribe().events;
+
+        chat.close_tab(TEST_TAB_ID).unwrap();
+        emit_sanitized_chunk(
+            &session,
+            TEST_TAB_ID,
+            turn_started(),
+            &DisplayPolicy::default(),
+        );
+
+        assert!(chunk_names(&mut events).is_empty());
+    }
+
+    #[test]
+    fn a_session_the_service_did_not_scope_is_never_dropped() {
+        let chat = service();
+        let mut events = chat.subscribe().events;
+        let scoped = chat.ctx.begin_generation(TEST_TAB_ID);
+
+        publish_chunk(&chat, turn_started());
+        scoped.publish(session_event(TEST_TAB_ID));
+
+        assert_eq!(seqs_of(&drain_events(&mut events), TEST_TAB_ID), [1, 2]);
+    }
+
+    fn chunk_names_of(events: &[SequencedEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|published| match &published.event {
+                ChatEvent::Chunk { tab_id, chunk } => {
+                    let value = serde_json::to_value(chunk).unwrap();
+                    Some(format!(
+                        "{tab_id}:{}",
+                        value["chunk_type"].as_str().unwrap()
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
     }
 }

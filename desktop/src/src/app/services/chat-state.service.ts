@@ -46,6 +46,7 @@ import type { ConversationStateTree } from '../models/state-tree';
 import {
   CHAT_RESYNC_REQUIRED_EVENT,
   type ChatSnapshot,
+  type EventNumber,
   type OpenCard,
   type TabSnapshot,
 } from '../models/chat-cards';
@@ -1216,7 +1217,7 @@ export class ChatStateService {
 
   private async setupStreamListener(): Promise<void> {
     try {
-      await this.tauri.listen<TabStreamChunk>('chat_stream', (event) => {
+      await this.tauri.listen<TabStreamChunk & EventNumber>('chat_stream', (event) => {
         const chunk = event.payload;
         this._tabs().get(chunk.tab_id)?.receiveChunk(chunk);
       });
