@@ -10,10 +10,12 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+base64 = "0.23"
 schemars = "1"
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 speedwave-secure-channel = { path = "../secure-channel" }
+zeroize = "1"
 
 [lints]
 workspace = true

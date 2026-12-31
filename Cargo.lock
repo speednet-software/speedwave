@@ -6719,10 +6719,12 @@ dependencies = [
 name = "speedwave-remote-protocol"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
  "schemars",
  "serde",
  "serde_json",
  "speedwave-secure-channel",
+ "zeroize",
 ]
 
 [[package]]

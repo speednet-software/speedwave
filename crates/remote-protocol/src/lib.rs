@@ -3,7 +3,10 @@
 mod body;
 mod codes;
 mod consts;
+mod crypto;
+mod frame;
 mod qr;
+mod schema;
 mod version;
 mod wire;
 
@@ -23,9 +26,17 @@ pub use consts::{
     MAX_HISTORY_PAGE, MAX_MESSAGE_BYTES, MAX_PAIRINGS, MAX_QR_ADDRS, MAX_QUESTIONS, MAX_SEQ,
     PAIRING_ECDH_PURPOSE, PAIRING_WINDOW_SECS, PROTOCOL_CURRENT, PROTOCOL_PREVIOUS,
 };
+pub use crypto::{
+    auth_transcript_hash, desktop_pairing_key_pair, device_auth_proof, match_device_proof,
+    pair_done_proof, pair_secret_proof, pair_transcript_hash, pairing_key, server_auth_proof,
+    session_keys, PairTranscript, SessionKeys,
+};
+pub use frame::{Frame, FrameError, FrameReceiver, FrameSender};
 pub use qr::{QrError, QrPayload};
+pub use schema::protocol_schema;
 pub use speedwave_secure_channel::{
-    Bytes, Digest, InvalidValue, Nonce, PairingId, PublicKey, VersionRange,
+    proofs_match, AeadKey, Bytes, Digest, EcdhKeyPair, EphemeralKeyPair, InvalidKey, InvalidValue,
+    Nonce, PairingId, PairingKey, PairingKeyError, PublicKey, SharedSecret, VersionRange,
 };
 pub use version::{local_version_range, negotiate, UpdateSide};
 pub use wire::{

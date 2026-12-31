@@ -1,0 +1,552 @@
+use std::collections::HashSet;
+use std::fmt;
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use speedwave_secure_channel::{nullable, open, push_lp, seal, AeadKey};
+
+use crate::body::Body;
+use crate::codes::{Direction, ErrorCode, FrameType, Stage};
+use crate::consts::{MAX_FRAME_BYTES, MAX_HANDSHAKE_FRAME_BYTES, MAX_SEQ, PROTOCOL_CURRENT};
+use crate::wire::FrameId;
+
+const AAD_LABEL: &[u8] = b"speedwave-remote-frame-v1";
+const SEALED_TEXT_PATTERN: &str = "^[A-Za-z0-9_-]{22,}$";
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HandshakeEnvelope {
+    pub(crate) v: u32,
+    #[serde(rename = "type")]
+    #[schemars(schema_with = "handshake_types")]
+    pub(crate) frame_type: FrameType,
+    pub(crate) id: FrameId,
+    #[serde(deserialize_with = "nullable")]
+    pub(crate) re: Option<FrameId>,
+    #[schemars(schema_with = "handshake_bodies")]
+    pub(crate) body: Box<RawValue>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SealedEnvelope {
+    pub(crate) v: u32,
+    #[schemars(range(min = 0, max = MAX_SEQ))]
+    pub(crate) seq: u64,
+    #[schemars(regex(pattern = SEALED_TEXT_PATTERN))]
+    pub(crate) ct: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InnerFrame {
+    #[serde(rename = "type")]
+    #[schemars(schema_with = "session_types")]
+    pub(crate) frame_type: FrameType,
+    pub(crate) id: FrameId,
+    #[serde(deserialize_with = "nullable")]
+    pub(crate) re: Option<FrameId>,
+    #[schemars(schema_with = "session_bodies")]
+    pub(crate) body: Box<RawValue>,
+}
+
+fn handshake_types(_: &mut SchemaGenerator) -> Schema {
+    types_of(Stage::Handshake)
+}
+
+fn session_types(_: &mut SchemaGenerator) -> Schema {
+    types_of(Stage::Session)
+}
+
+fn handshake_bodies(generator: &mut SchemaGenerator) -> Schema {
+    bodies_of(generator, Stage::Handshake)
+}
+
+fn session_bodies(generator: &mut SchemaGenerator) -> Schema {
+    bodies_of(generator, Stage::Session)
+}
+
+fn in_stage(frame_type: FrameType, stage: Stage) -> bool {
+    frame_type.stage().is_none_or(|own| own == stage)
+}
+
+fn types_of(stage: Stage) -> Schema {
+    let names: Vec<&str> = FrameType::ALL
+        .iter()
+        .filter(|frame_type| in_stage(**frame_type, stage))
+        .map(|frame_type| frame_type.as_str())
+        .collect();
+    json_schema!({ "type": "string", "enum": names })
+}
+
+fn bodies_of(generator: &mut SchemaGenerator, stage: Stage) -> Schema {
+    let mut bodies: Vec<serde_json::Value> = Vec::new();
+    for (frame_type, schema) in Body::schemas(generator) {
+        let value = schema.to_value();
+        if in_stage(frame_type, stage) && !bodies.contains(&value) {
+            bodies.push(value);
+        }
+    }
+    json_schema!({ "anyOf": bodies })
+}
+
+/// Why a frame was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameError {
+    /// Too large.
+    TooLarge,
+    /// Malformed.
+    Malformed,
+    /// Wrong direction.
+    WrongDirection,
+    /// Wrong stage.
+    WrongStage,
+    /// Repeated id before authentication.
+    DuplicateId,
+    /// Wrong version.
+    WrongVersion,
+    /// Wrong `seq`.
+    BadSeq,
+    /// Tag does not verify.
+    BadTag,
+    /// The sender used `MAX_SEQ`.
+    SeqExhausted,
+}
+
+impl FrameError {
+    /// The error code.
+    pub fn code(self) -> ErrorCode {
+        match self {
+            Self::TooLarge => ErrorCode::FrameTooLarge,
+            Self::Malformed
+            | Self::WrongDirection
+            | Self::WrongStage
+            | Self::DuplicateId
+            | Self::WrongVersion => ErrorCode::BadFrame,
+            Self::BadSeq | Self::BadTag => ErrorCode::BadTag,
+            Self::SeqExhausted => ErrorCode::Internal,
+        }
+    }
+}
+
+impl fmt::Display for FrameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Self::TooLarge => "frame too large",
+            Self::Malformed => "malformed frame",
+            Self::WrongDirection => "frame type in the wrong direction",
+            Self::WrongStage => "frame in the wrong stage",
+            Self::DuplicateId => "duplicate frame id",
+            Self::WrongVersion => "wrong protocol version",
+            Self::BadSeq => "unexpected sequence number",
+            Self::BadTag => "frame tag does not verify",
+            Self::SeqExhausted => "sequence numbers exhausted",
+        };
+        f.write_str(text)
+    }
+}
+
+impl std::error::Error for FrameError {}
+
+/// A checked frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    /// Protocol version.
+    pub version: u32,
+    /// Frame id.
+    pub id: FrameId,
+    /// Answered frame id.
+    pub re: Option<FrameId>,
+    /// Sequence number, only in the session stage.
+    pub seq: Option<u64>,
+    /// Parsed body.
+    pub body: Body,
+    /// Exact bytes of the frame on the wire.
+    pub raw: Vec<u8>,
+}
+
+impl Frame {
+    /// The frame type.
+    pub fn frame_type(&self) -> FrameType {
+        self.body.frame_type()
+    }
+}
+
+struct Wire {
+    version: u32,
+    frame_type: FrameType,
+    id: FrameId,
+    re: Option<FrameId>,
+    seq: Option<u64>,
+    body: Box<RawValue>,
+}
+
+/// Checks incoming frames.
+#[derive(Debug)]
+pub struct FrameReceiver {
+    direction: Direction,
+    version: Option<u32>,
+    key: Option<AeadKey>,
+    next_seq: u64,
+    seen_ids: HashSet<FrameId>,
+}
+
+impl FrameReceiver {
+    /// A receiver of frames that travel in `direction`.
+    pub fn new(direction: Direction) -> Self {
+        Self {
+            direction,
+            version: None,
+            key: None,
+            next_seq: 0,
+            seen_ids: HashSet::new(),
+        }
+    }
+
+    /// Sets the negotiated version.
+    pub fn set_version(&mut self, version: u32) {
+        self.version = Some(version);
+    }
+
+    /// Starts the session stage with the key of this direction.
+    pub fn authenticate(&mut self, key: AeadKey) {
+        self.key = Some(key);
+        self.next_seq = 0;
+        self.seen_ids = HashSet::new();
+    }
+
+    /// Parses and checks one frame.
+    pub fn receive(&mut self, bytes: &[u8]) -> Result<Frame, FrameError> {
+        let stage = stage_of(self.key.as_ref());
+        ensure(bytes.len() <= max_bytes(stage), FrameError::TooLarge)?;
+        let wire = match self.key.as_ref() {
+            None => read_handshake(bytes),
+            Some(key) => self.read_sealed(key, bytes),
+        }?;
+        ensure(
+            wire.frame_type.travels(self.direction),
+            FrameError::WrongDirection,
+        )?;
+        ensure(in_stage(wire.frame_type, stage), FrameError::WrongStage)?;
+        let body =
+            Body::parse(wire.frame_type, wire.body.get()).map_err(|_| FrameError::Malformed)?;
+        ensure(
+            self.version_ok(wire.version, hello_max(&body)),
+            FrameError::WrongVersion,
+        )?;
+        ensure(
+            stage == Stage::Session || !self.seen_ids.contains(&wire.id),
+            FrameError::DuplicateId,
+        )?;
+        if stage == Stage::Session {
+            self.next_seq += 1;
+        } else {
+            self.seen_ids.insert(wire.id.clone());
+        }
+        Ok(Frame {
+            version: wire.version,
+            id: wire.id,
+            re: wire.re,
+            seq: wire.seq,
+            body,
+            raw: bytes.to_vec(),
+        })
+    }
+
+    fn read_sealed(&self, key: &AeadKey, bytes: &[u8]) -> Result<Wire, FrameError> {
+        let envelope = serde_json::from_slice::<SealedEnvelope>(bytes)
+            .map_err(|_| refusal_of::<HandshakeEnvelope>(bytes))?;
+        ensure(self.version_ok(envelope.v, None), FrameError::WrongVersion)?;
+        ensure(envelope.seq == self.next_seq, FrameError::BadSeq)?;
+        let sealed = URL_SAFE_NO_PAD
+            .decode(&envelope.ct)
+            .map_err(|_| FrameError::Malformed)?;
+        let plaintext = open(key, envelope.seq, &aad(envelope.v, envelope.seq), &sealed)
+            .map_err(|_| FrameError::BadTag)?;
+        let inner =
+            serde_json::from_slice::<InnerFrame>(&plaintext).map_err(|_| FrameError::Malformed)?;
+        Ok(Wire {
+            version: envelope.v,
+            frame_type: inner.frame_type,
+            id: inner.id,
+            re: inner.re,
+            seq: Some(envelope.seq),
+            body: inner.body,
+        })
+    }
+
+    fn version_ok(&self, version: u32, hello_max: Option<u32>) -> bool {
+        match (hello_max, self.version) {
+            (Some(max), _) => version == max,
+            (None, Some(negotiated)) => version == negotiated,
+            (None, None) => version >= 1,
+        }
+    }
+}
+
+fn read_handshake(bytes: &[u8]) -> Result<Wire, FrameError> {
+    serde_json::from_slice::<HandshakeEnvelope>(bytes)
+        .map(|envelope| Wire {
+            version: envelope.v,
+            frame_type: envelope.frame_type,
+            id: envelope.id,
+            re: envelope.re,
+            seq: None,
+            body: envelope.body,
+        })
+        .map_err(|_| refusal_of::<SealedEnvelope>(bytes))
+}
+
+fn refusal_of<Other: DeserializeOwned>(bytes: &[u8]) -> FrameError {
+    if serde_json::from_slice::<Other>(bytes).is_ok() {
+        FrameError::WrongStage
+    } else {
+        FrameError::Malformed
+    }
+}
+
+/// Builds outgoing frames.
+#[derive(Debug)]
+pub struct FrameSender {
+    direction: Direction,
+    version: u32,
+    key: Option<AeadKey>,
+    next_seq: Option<u64>,
+}
+
+impl FrameSender {
+    /// A sender of frames that travel in `direction`.
+    pub fn new(direction: Direction) -> Self {
+        Self {
+            direction,
+            version: PROTOCOL_CURRENT,
+            key: None,
+            next_seq: Some(0),
+        }
+    }
+
+    /// Sets the negotiated version.
+    pub fn set_version(&mut self, version: u32) {
+        self.version = version;
+    }
+
+    /// Starts the session stage with the key of this direction.
+    pub fn authenticate(&mut self, key: AeadKey) {
+        self.key = Some(key);
+        self.next_seq = Some(0);
+    }
+
+    /// Serializes one frame.
+    pub fn send(
+        &mut self,
+        id: FrameId,
+        re: Option<FrameId>,
+        body: &Body,
+    ) -> Result<String, FrameError> {
+        let frame_type = body.frame_type();
+        let stage = stage_of(self.key.as_ref());
+        ensure(
+            frame_type.travels(self.direction),
+            FrameError::WrongDirection,
+        )?;
+        ensure(in_stage(frame_type, stage), FrameError::WrongStage)?;
+        let body_text = body.to_text().map_err(|_| FrameError::Malformed)?;
+        Body::parse(frame_type, &body_text).map_err(|_| FrameError::Malformed)?;
+        let version = hello_max(body).unwrap_or(self.version);
+        let raw_body = RawValue::from_string(body_text).map_err(|_| FrameError::Malformed)?;
+        let text = match self.key.as_ref() {
+            None => serde_json::to_string(&HandshakeEnvelope {
+                v: version,
+                frame_type,
+                id,
+                re,
+                body: raw_body,
+            })
+            .map_err(|_| FrameError::Malformed),
+            Some(key) => self.seal_frame(
+                key,
+                version,
+                &InnerFrame {
+                    frame_type,
+                    id,
+                    re,
+                    body: raw_body,
+                },
+            ),
+        }?;
+        ensure(text.len() <= max_bytes(stage), FrameError::TooLarge)?;
+        if stage == Stage::Session {
+            self.next_seq = self
+                .next_seq
+                .and_then(|seq| seq.checked_add(1))
+                .filter(|seq| *seq <= MAX_SEQ);
+        }
+        Ok(text)
+    }
+
+    fn seal_frame(
+        &self,
+        key: &AeadKey,
+        version: u32,
+        inner: &InnerFrame,
+    ) -> Result<String, FrameError> {
+        let seq = self.next_seq.ok_or(FrameError::SeqExhausted)?;
+        let plaintext = serde_json::to_string(inner).map_err(|_| FrameError::Malformed)?;
+        let sealed = seal(key, seq, &aad(version, seq), plaintext.as_bytes())
+            .map_err(|_| FrameError::TooLarge)?;
+        serde_json::to_string(&SealedEnvelope {
+            v: version,
+            seq,
+            ct: URL_SAFE_NO_PAD.encode(sealed),
+        })
+        .map_err(|_| FrameError::Malformed)
+    }
+}
+
+fn stage_of(key: Option<&AeadKey>) -> Stage {
+    if key.is_some() {
+        Stage::Session
+    } else {
+        Stage::Handshake
+    }
+}
+
+fn max_bytes(stage: Stage) -> usize {
+    match stage {
+        Stage::Handshake => MAX_HANDSHAKE_FRAME_BYTES,
+        Stage::Session => MAX_FRAME_BYTES,
+    }
+}
+
+fn ensure(condition: bool, error: FrameError) -> Result<(), FrameError> {
+    if condition {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+fn hello_max(body: &Body) -> Option<u32> {
+    match body {
+        Body::ClientHello(hello) => Some(hello.protocol_max),
+        Body::ServerHello(hello) => Some(hello.protocol_max),
+        _ => None,
+    }
+}
+
+fn aad(version: u32, seq: u64) -> Vec<u8> {
+    let mut out = AAD_LABEL.to_vec();
+    push_lp(&mut out, version.to_string().as_bytes());
+    push_lp(&mut out, seq.to_string().as_bytes());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::body::{ByeBody, EmptyBody};
+    use crate::codes::ByeReason;
+
+    use super::*;
+
+    fn id(text: &str) -> FrameId {
+        FrameId::new(text).unwrap_or_else(|_| panic!("frame id"))
+    }
+
+    fn key(fill: u8) -> AeadKey {
+        AeadKey::from_bytes([fill; 32])
+    }
+
+    #[test]
+    fn the_aad_is_the_label_and_the_decimal_version_and_seq() {
+        let mut expected = b"speedwave-remote-frame-v1".to_vec();
+        for part in ["1", "42"] {
+            expected.extend_from_slice(&u32::try_from(part.len()).unwrap_or(0).to_be_bytes());
+            expected.extend_from_slice(part.as_bytes());
+        }
+        assert_eq!(aad(1, 42), expected);
+    }
+
+    #[test]
+    fn a_sender_refuses_the_frame_after_max_seq_and_the_frame_at_max_seq_opens() {
+        let mut sender = FrameSender::new(Direction::ServerToClient);
+        sender.authenticate(key(1));
+        sender.next_seq = Some(MAX_SEQ);
+        let last = sender
+            .send(id("a"), None, &Body::Ok(EmptyBody {}))
+            .unwrap_or_else(|_| panic!("frame at MAX_SEQ"));
+        assert_eq!(sender.next_seq, None);
+        assert_eq!(
+            sender.send(id("b"), None, &Body::Ok(EmptyBody {})),
+            Err(FrameError::SeqExhausted)
+        );
+        let mut receiver = FrameReceiver::new(Direction::ServerToClient);
+        receiver.authenticate(key(1));
+        receiver.next_seq = MAX_SEQ;
+        let frame = receiver
+            .receive(last.as_bytes())
+            .unwrap_or_else(|_| panic!("receive"));
+        assert_eq!(frame.seq, Some(MAX_SEQ));
+        assert_eq!(
+            receiver.receive(last.as_bytes()).err(),
+            Some(FrameError::BadSeq)
+        );
+    }
+
+    #[test]
+    fn a_refused_send_does_not_use_a_seq() {
+        let mut sender = FrameSender::new(Direction::ServerToClient);
+        sender.authenticate(key(1));
+        let wrong_stage = Body::Bye(ByeBody {
+            reason: ByeReason::Policy,
+        });
+        assert!(sender.send(id("a"), None, &wrong_stage).is_ok());
+        assert_eq!(sender.next_seq, Some(1));
+        let from_client = Body::AuthProof(crate::body::ProofBody {
+            proof: speedwave_secure_channel::Digest::new([0; 32]),
+        });
+        assert_eq!(
+            sender.send(id("b"), None, &from_client),
+            Err(FrameError::WrongDirection)
+        );
+        assert_eq!(sender.next_seq, Some(1));
+    }
+
+    #[test]
+    fn error_codes_follow_the_table() {
+        assert_eq!(FrameError::TooLarge.code(), ErrorCode::FrameTooLarge);
+        assert_eq!(FrameError::BadSeq.code(), ErrorCode::BadTag);
+        assert_eq!(FrameError::BadTag.code(), ErrorCode::BadTag);
+        for error in [
+            FrameError::Malformed,
+            FrameError::WrongDirection,
+            FrameError::WrongStage,
+            FrameError::DuplicateId,
+            FrameError::WrongVersion,
+        ] {
+            assert_eq!(error.code(), ErrorCode::BadFrame);
+        }
+        assert_eq!(FrameError::SeqExhausted.code(), ErrorCode::Internal);
+    }
+
+    #[test]
+    fn every_error_has_its_own_message() {
+        let errors = [
+            FrameError::TooLarge,
+            FrameError::Malformed,
+            FrameError::WrongDirection,
+            FrameError::WrongStage,
+            FrameError::DuplicateId,
+            FrameError::WrongVersion,
+            FrameError::BadSeq,
+            FrameError::BadTag,
+            FrameError::SeqExhausted,
+        ];
+        let messages: std::collections::BTreeSet<String> =
+            errors.iter().map(ToString::to_string).collect();
+        assert_eq!(messages.len(), errors.len());
+    }
+}

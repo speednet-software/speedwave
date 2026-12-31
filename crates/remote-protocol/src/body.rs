@@ -1,4 +1,4 @@
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use speedwave_secure_channel::{nullable, Digest, Nonce, PairingId, PublicKey};
@@ -640,6 +640,10 @@ macro_rules! bodies {
                 match self {
                     $(Self::$variant(body) => serde_json::to_string(body),)+
                 }
+            }
+
+            pub(crate) fn schemas(generator: &mut SchemaGenerator) -> Vec<(FrameType, Schema)> {
+                vec![$((FrameType::$variant, generator.subschema_for::<$ty>()),)+]
             }
         }
     };
