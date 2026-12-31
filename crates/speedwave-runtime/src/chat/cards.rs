@@ -6,6 +6,8 @@ use crate::resources::MAX_CHAT_TABS;
 use crate::session::{is_session_id, read_open_cards, OpenCard, OpenCards};
 
 const MSG_UNKNOWN_CARD: &str = "unknown chat card";
+const MSG_TOO_MANY_CARD_IDS: &str = "more card ids than open cards";
+const MSG_REPEATED_CARD_ID: &str = "a card id is listed twice";
 
 fn restorable(saved: OpenCards, registered: &[String]) -> OpenCards {
     let total = saved.cards.len();
@@ -86,7 +88,18 @@ pub(crate) fn set_active_card(open: &mut OpenCards, tab_id: &str) -> Result<bool
     Ok(changed)
 }
 
-pub(crate) fn reorder_cards(open: &mut OpenCards, order: &[String]) -> bool {
+pub(crate) fn reorder_cards(open: &mut OpenCards, order: &[String]) -> Result<bool, String> {
+    if order.len() > open.cards.len() {
+        return Err(MSG_TOO_MANY_CARD_IDS.to_string());
+    }
+    for (at, id) in order.iter().enumerate() {
+        if !open.cards.iter().any(|card| card.card_id == *id) {
+            return Err(MSG_UNKNOWN_CARD.to_string());
+        }
+        if order[..at].contains(id) {
+            return Err(MSG_REPEATED_CARD_ID.to_string());
+        }
+    }
     let rank = |card: &OpenCard| {
         order
             .iter()
@@ -95,10 +108,11 @@ pub(crate) fn reorder_cards(open: &mut OpenCards, order: &[String]) -> bool {
     };
     let before: Vec<String> = open.cards.iter().map(|card| card.card_id.clone()).collect();
     open.cards.sort_by_key(rank);
-    open.cards
+    Ok(open
+        .cards
         .iter()
         .map(|card| &card.card_id)
-        .ne(before.iter())
+        .ne(before.iter()))
 }
 
 pub(crate) fn remove_card(open: &mut OpenCards, tab_id: &str) -> bool {
@@ -447,7 +461,10 @@ mod tests {
     fn reordering_puts_the_cards_in_the_listed_order_and_keeps_the_active_card() {
         let mut open = three_cards();
 
-        assert!(reorder_cards(&mut open, &order(&[ID_C, ID, ID_B])));
+        assert_eq!(
+            reorder_cards(&mut open, &order(&[ID_C, ID, ID_B])),
+            Ok(true)
+        );
 
         assert_eq!(ids(&open), vec![ID_C, ID, ID_B]);
         assert_eq!(open.active_card_id.as_deref(), Some(ID_B));
@@ -458,33 +475,53 @@ mod tests {
     fn reordering_to_the_current_order_changes_nothing() {
         let mut open = three_cards();
 
-        assert!(!reorder_cards(&mut open, &order(&[ID, ID_B, ID_C])));
+        assert_eq!(
+            reorder_cards(&mut open, &order(&[ID, ID_B, ID_C])),
+            Ok(false)
+        );
 
         assert_eq!(open, three_cards());
     }
 
     #[test]
-    fn reordering_ignores_unknown_ids_and_repeats() {
+    fn reordering_rejects_a_list_longer_than_the_open_cards() {
         let mut open = three_cards();
 
-        let ids_listed = order(&[
-            "550e8400-e29b-41d4-a716-4466554400ff",
-            ID_C,
-            ID_C,
-            "not-a-card",
-            ID_B,
-        ]);
+        let err = reorder_cards(&mut open, &order(&[ID_C, ID, ID_B, ID_C])).unwrap_err();
 
-        assert!(reorder_cards(&mut open, &ids_listed));
+        assert_eq!(err, MSG_TOO_MANY_CARD_IDS);
+        assert_eq!(open, three_cards());
+    }
 
-        assert_eq!(ids(&open), vec![ID_C, ID_B, ID]);
+    #[test]
+    fn reordering_rejects_an_id_that_is_not_an_open_card() {
+        let mut open = three_cards();
+
+        let err = reorder_cards(
+            &mut open,
+            &order(&[ID_C, "550e8400-e29b-41d4-a716-4466554400ff"]),
+        )
+        .unwrap_err();
+
+        assert_eq!(err, MSG_UNKNOWN_CARD);
+        assert_eq!(open, three_cards());
+    }
+
+    #[test]
+    fn reordering_rejects_an_id_listed_twice() {
+        let mut open = three_cards();
+
+        let err = reorder_cards(&mut open, &order(&[ID_C, ID_B, ID_C])).unwrap_err();
+
+        assert_eq!(err, MSG_REPEATED_CARD_ID);
+        assert_eq!(open, three_cards());
     }
 
     #[test]
     fn reordering_keeps_cards_missing_from_the_list_after_the_listed_ones_in_their_order() {
         let mut open = three_cards();
 
-        assert!(reorder_cards(&mut open, &order(&[ID_C])));
+        assert_eq!(reorder_cards(&mut open, &order(&[ID_C])), Ok(true));
 
         assert_eq!(ids(&open), vec![ID_C, ID, ID_B]);
     }
@@ -493,7 +530,7 @@ mod tests {
     fn reordering_with_an_empty_list_changes_nothing() {
         let mut open = three_cards();
 
-        assert!(!reorder_cards(&mut open, &[]));
+        assert_eq!(reorder_cards(&mut open, &[]), Ok(false));
 
         assert_eq!(open, three_cards());
     }

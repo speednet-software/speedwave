@@ -69,7 +69,7 @@ impl ChatService {
 
     /// Saves the order of the cards.
     pub fn reorder_cards(&self, tab_ids: &[String]) -> Result<(), String> {
-        self.ctx.edit_cards(|open| Ok(reorder_cards(open, tab_ids)))
+        self.ctx.edit_cards(|open| reorder_cards(open, tab_ids))
     }
 
     /// Starts a session in a tab.
@@ -800,6 +800,36 @@ mod tests {
         assert_eq!(saved.active_card_id.as_deref(), Some(CARD_ID));
         assert_eq!(chat.subscribe().snapshot.cards, saved);
         assert_eq!(drain_cards_changed(&mut events), vec![saved]);
+    }
+
+    #[test]
+    fn a_rejected_reorder_publishes_nothing_and_does_not_rewrite_the_cards_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = service_in(dir.path().to_path_buf());
+        chat.open_card(CARD_ID, "acme").unwrap();
+        chat.open_card(OTHER_TAB_ID, "acme").unwrap();
+        let before = chat.subscribe().snapshot.cards;
+        let file = dir.path().join("open-cards.json");
+        std::fs::remove_file(&file).unwrap();
+        let mut events = chat.subscribe().events;
+        let unknown = "550e8400-e29b-41d4-a716-4466554400ff".to_string();
+        let lists = [
+            vec![
+                CARD_ID.to_string(),
+                OTHER_TAB_ID.to_string(),
+                CARD_ID.to_string(),
+            ],
+            vec![OTHER_TAB_ID.to_string(), unknown],
+            vec![OTHER_TAB_ID.to_string(), OTHER_TAB_ID.to_string()],
+        ];
+
+        for list in lists {
+            assert!(chat.reorder_cards(&list).is_err());
+        }
+
+        assert!(!file.exists());
+        assert!(drain_cards_changed(&mut events).is_empty());
+        assert_eq!(chat.subscribe().snapshot.cards, before);
     }
 
     #[test]
