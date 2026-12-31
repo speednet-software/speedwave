@@ -180,6 +180,14 @@ impl ProjectSettings {
         present
     }
 
+    pub(crate) fn llm_section_mut(&mut self) -> &mut LlmSettings {
+        if let Some(claude) = self.claude.as_mut() {
+            claude.llm = None;
+        }
+        self.llm
+            .get_or_insert_with(|| LlmSettings::from_config(&LlmConfig::default()))
+    }
+
     /// Hides what an organization gateway policy hides.
     pub(crate) fn restrict_llm_to_anthropic(&mut self) {
         if let Some(section) = self.llm.as_mut() {

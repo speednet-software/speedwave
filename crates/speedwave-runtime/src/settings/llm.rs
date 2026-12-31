@@ -132,6 +132,43 @@ impl LlmSettings {
         &self.configurations
     }
 
+    /// Appends a configuration. The section stays as it was when the result would break the rules of [`LlmSettings::check`].
+    pub(crate) fn add(&mut self, configuration: Configuration) -> Result<(), String> {
+        let mut candidate = self.clone();
+        candidate.configurations.push(configuration);
+        candidate.check()?;
+        *self = candidate;
+        Ok(())
+    }
+
+    /// Swaps the configuration with the same id for `configuration`, keeping its place.
+    pub(crate) fn replace(&mut self, configuration: Configuration) -> Result<(), String> {
+        let mut candidate = self.clone();
+        let slot = candidate
+            .configurations
+            .iter_mut()
+            .find(|c| c.id == configuration.id)
+            .ok_or_else(|| format!("the configuration '{}' does not exist", configuration.id))?;
+        *slot = configuration;
+        candidate.check()?;
+        *self = candidate;
+        Ok(())
+    }
+
+    /// Takes a configuration out. A default pair that names it goes with it.
+    pub(crate) fn remove(&mut self, id: &str) -> Option<Configuration> {
+        let position = self.configurations.iter().position(|c| c.id == id)?;
+        let removed = self.configurations.remove(position);
+        if self
+            .default
+            .as_ref()
+            .is_some_and(|pair| pair.configuration_id == id)
+        {
+            self.default = None;
+        }
+        Some(removed)
+    }
+
     /// The stored default pair.
     pub(crate) fn default_pair(&self) -> Option<&DefaultPair> {
         self.default.as_ref()
@@ -522,6 +559,116 @@ mod tests {
             ));
         });
         assert!(result.is_err());
+    }
+
+    fn stored(kinds: &[(&str, LlmProviderKind)], active: Option<&str>) -> LlmSettings {
+        let providers = kinds.iter().map(|(id, kind)| entry(id, *kind)).collect();
+        LlmSettings::from_config(&config(providers, active))
+    }
+
+    #[test]
+    fn a_configuration_of_a_kind_the_view_cannot_hold_is_added_beside_the_others() {
+        let mut settings = stored(&[("anthropic", LlmProviderKind::AnthropicOauth)], None);
+
+        settings
+            .add(Configuration::new("chatgpt", Kind::ChatgptSubscription))
+            .unwrap();
+
+        let ids: Vec<&str> = settings.configurations().iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["anthropic", "chatgpt"]);
+    }
+
+    #[test]
+    fn a_second_configuration_of_a_kind_is_refused_and_leaves_the_section_as_it_was() {
+        let mut settings = stored(&[("openrouter", LlmProviderKind::OpenRouter)], None);
+        let before = settings.clone();
+
+        let refused = settings.add(Configuration::new("openrouter-2", Kind::OpenRouter));
+
+        assert!(refused.is_err());
+        assert_eq!(settings, before);
+    }
+
+    #[test]
+    fn a_configuration_with_an_id_that_is_not_a_slug_is_refused() {
+        let mut settings = stored(&[], None);
+
+        let refused = settings.add(Configuration::new("Bad Id", Kind::OpenRouter));
+
+        assert!(refused.is_err());
+        assert!(settings.configurations().is_empty());
+    }
+
+    #[test]
+    fn replacing_a_configuration_keeps_its_place_and_the_rest() {
+        let mut settings = stored(
+            &[
+                ("anthropic", LlmProviderKind::AnthropicOauth),
+                ("local", LlmProviderKind::Local),
+            ],
+            Some("local"),
+        );
+        let mut changed = settings.configurations()[1].clone();
+        changed.name = "Workstation".to_string();
+
+        settings.replace(changed).unwrap();
+
+        let names: Vec<&str> = settings.configurations().iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Claude subscription", "Workstation"]);
+        assert_eq!(settings.default_pair().unwrap().configuration_id, "local");
+    }
+
+    #[test]
+    fn replacing_an_unknown_configuration_is_refused() {
+        let mut settings = stored(&[], None);
+
+        assert!(settings
+            .replace(Configuration::new("ghost", Kind::OpenRouter))
+            .is_err());
+    }
+
+    #[test]
+    fn removing_the_configuration_the_default_names_clears_the_default() {
+        let mut settings = stored(
+            &[
+                ("anthropic", LlmProviderKind::AnthropicOauth),
+                ("openrouter", LlmProviderKind::OpenRouter),
+            ],
+            Some("openrouter"),
+        );
+
+        let removed = settings.remove("openrouter");
+
+        assert_eq!(removed.unwrap().id, "openrouter");
+        assert!(settings.default_pair().is_none());
+        assert_eq!(settings.configurations().len(), 1);
+    }
+
+    #[test]
+    fn removing_another_configuration_keeps_the_default() {
+        let mut settings = stored(
+            &[
+                ("anthropic", LlmProviderKind::AnthropicOauth),
+                ("openrouter", LlmProviderKind::OpenRouter),
+            ],
+            Some("anthropic"),
+        );
+
+        settings.remove("openrouter");
+
+        assert_eq!(settings.default_pair().unwrap().configuration_id, "anthropic");
+    }
+
+    #[test]
+    fn a_project_without_a_section_gets_an_empty_one_to_write_to() {
+        let mut project = ProjectSettings::default();
+
+        project
+            .llm_section_mut()
+            .add(Configuration::new("openai", Kind::OpenAiApiKey))
+            .unwrap();
+
+        assert_eq!(project.llm.unwrap().configurations().len(), 1);
     }
 
     #[test]
