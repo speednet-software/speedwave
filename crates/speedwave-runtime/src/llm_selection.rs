@@ -291,10 +291,15 @@ impl<'a> Project<'a> {
         asked: &ConversationPair,
     ) -> Result<ConversationPair, SelectionError> {
         let pairs = self.pairs();
-        if pairs.can_run(&asked.pair) {
-            self.pair_to_run(&pairs, Some(asked.pair.clone()))
+        let named = asked.pair.model.clone();
+        let candidate = DefaultPair {
+            model: named.filter(|model| model != DEFAULT_MODEL_ALIAS || pairs.can_run(&asked.pair)),
+            ..asked.pair.clone()
+        };
+        if pairs.can_run(&candidate) {
+            self.pair_to_run(&pairs, Some(candidate.clone()))
                 .map(|pair| ConversationPair {
-                    pair: pair.unwrap_or_else(|| asked.pair.clone()),
+                    pair: pair.unwrap_or(candidate),
                     ..asked.clone()
                 })
         } else {
@@ -766,6 +771,16 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_that_asks_for_the_default_alias_starts_on_the_account_default() {
+        let dir = tempfile::tempdir().unwrap();
+        migrated_project(dir.path());
+
+        let start = tab_start(dir.path(), Some(pair(Some("default"), "anthropic"))).unwrap();
+
+        assert_eq!(start.conversation, Some(pair(None, "anthropic").into()));
+    }
+
+    #[test]
     fn a_tab_without_a_pick_starts_on_the_default_pair_of_the_moment() {
         let dir = tempfile::tempdir().unwrap();
         migrated_project(dir.path());
@@ -1173,12 +1188,14 @@ mod tests {
 
             assert_eq!(launch.flags, ["--model".to_string(), one_million.clone()]);
         }
-        assert_eq!(
-            project
-                .launch_selection(&pair(None, "anthropic").into())
-                .ok(),
-            Some(pair(Some(&one_million), "anthropic").into())
-        );
+        for model in [None, Some("default")] {
+            assert_eq!(
+                project
+                    .launch_selection(&pair(model, "anthropic").into())
+                    .ok(),
+                Some(pair(Some(&one_million), "anthropic").into())
+            );
+        }
     }
 
     #[test]
