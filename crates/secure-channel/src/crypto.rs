@@ -240,9 +240,9 @@ fn public_key_of(secret: &p256::SecretKey) -> PublicKey {
 }
 
 fn agree_with(secret: &p256::SecretKey, peer: &PublicKey) -> Result<SharedSecret, InvalidKey> {
-    if peer.as_bytes()[0] != 0x04 {
-        return Err(InvalidKey);
-    }
+    (peer.as_bytes()[0] == 0x04)
+        .then_some(())
+        .ok_or(InvalidKey)?;
     let peer = p256::PublicKey::from_sec1_bytes(peer.as_bytes()).map_err(|_| InvalidKey)?;
     let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
     let mut out = Zeroizing::new([0u8; 32]);
