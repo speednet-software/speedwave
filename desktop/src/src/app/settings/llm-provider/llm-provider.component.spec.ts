@@ -3485,6 +3485,68 @@ describe('LlmProviderComponent', () => {
     expect(el.querySelector('app-auth-terminal')).toBeTruthy();
   });
 
+  it('drops a status response older than the one loaded after a key save', async () => {
+    const stale: AuthStatusResponse = {
+      api_key_configured: false,
+      oauth_authenticated: true,
+      oauth_sign_in: 'verified',
+      needs_anthropic_auth: true,
+      provider_configured: true,
+    };
+    const first = createDeferred<AuthStatusResponse>();
+    const responses = [
+      first.promise,
+      Promise.resolve({
+        ...stale,
+        api_key_configured: true,
+        oauth_authenticated: false,
+        oauth_sign_in: 'none',
+      }),
+    ];
+    mockTauri.invokeHandler = async (cmd: string) => {
+      if (cmd === 'get_auth_status') return responses.shift();
+      if (cmd === 'save_api_key') return { restage_error: null };
+      return undefined;
+    };
+    const applySpy = vi.spyOn(TestBed.inject(ProjectStateService), 'applyAuthStatus');
+    fixture.componentRef.setInput('activeProject', 'proj');
+    fixture.detectChanges();
+    component.authMethod.set('api_key');
+    component.anthropicApiKeyInput.set('sk-ant-test');
+    await component.saveAnthropicApiKey();
+
+    first.resolve(stale);
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const el: HTMLElement = fixture.nativeElement;
+    const button = (testId: string) =>
+      el.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
+    expect(el.querySelector('[data-testid="auth-status-method"]')?.textContent).toBe('api key');
+    expect(button('settings-api-key-remove')?.disabled).toBe(false);
+    expect(button('settings-llm-save')?.disabled).toBe(true);
+    expect(applySpy).not.toHaveBeenCalledWith('proj', stale);
+  });
+
+  it('keeps checking sign-in when an older status request fails while a newer one is pending', async () => {
+    const first = createDeferred<AuthStatusResponse>();
+    const responses = [first.promise, createDeferred<AuthStatusResponse>().promise];
+    mockTauri.invokeHandler = async (cmd: string) =>
+      cmd === 'get_auth_status' ? responses.shift() : undefined;
+    fixture.componentRef.setInput('activeProject', 'proj');
+    fixture.detectChanges();
+    void component.loadAuthStatus();
+
+    first.reject(new Error('container not running'));
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelector('[data-testid="auth-status-value"]')?.textContent).toContain(
+      'checking sign-in'
+    );
+  });
+
   it('an invoke error while pending renders not configured (no verdict could be taken)', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
       if (cmd === 'get_auth_status') throw new Error('container not running');

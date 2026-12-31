@@ -11,6 +11,8 @@ export type SignInDisplay = OauthSignIn | 'pending';
 export interface OauthWatchContext {
   /** Current active project; re-read after the probe to drop stale results. */
   activeProject(): string | null;
+  /** Number of the newest status request; re-read after the probe to drop one older than it. */
+  latestStatusRequest(): number;
   /** Verdict last applied to the tile; 'pending' before the first load resolves. */
   lastKnown(): SignInDisplay;
   /** False makes a poll tick skip its IPC probe (e.g. non-Anthropic card active). */
@@ -98,16 +100,22 @@ export class OauthCompletionWatcher implements OnDestroy {
 
   /**
    * One probe: fires `onLoginDetected` on the none→verified edge, else
-   * `onVerdict` for any other verdict change (in-flight + stale-project guarded).
+   * `onVerdict` for any other verdict change (in-flight + stale-result guarded).
    */
   async checkNow(): Promise<void> {
     const ctx = this.context;
     const project = ctx?.activeProject();
     if (!ctx || !project || this.checkInFlight) return;
     this.checkInFlight = true;
+    const request = ctx.latestStatusRequest();
     try {
       const status = await getAuthStatus<AuthStatusResponse>(this.tauri, { project });
-      if (this.destroyed || ctx.activeProject() !== project) return;
+      if (
+        this.destroyed ||
+        ctx.activeProject() !== project ||
+        ctx.latestStatusRequest() !== request
+      )
+        return;
       const observed: OauthSignIn =
         status.oauth_sign_in ?? (status.oauth_authenticated ? 'verified' : 'none');
       const known = ctx.lastKnown();
