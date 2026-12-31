@@ -80,6 +80,31 @@ module.exports = tseslint.config(
   },
 
   {
+    files: ["**/*.ts"],
+    ignores: [
+      "**/*.spec.ts",
+      "src/app/testing/**",
+      "src/app/settings/**",
+      "src/app/services/pending-changes.service.ts",
+    ],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["**/tauri-commands.generated"],
+              importNames: ["getDefaultLlmPair", "setDefaultLlmPair", "getPendingChanges"],
+              message:
+                "A chat tab has its own pair (services/tab-pair.ts); only the settings read the default pair and the pending changes.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+
+  {
     files: ["**/error-handler.ts"],
     rules: { "no-console": "off" },
   },
