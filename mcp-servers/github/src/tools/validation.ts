@@ -92,8 +92,8 @@ export function withOwnerRepoForgiveness(def: ToolDefinition): ToolDefinition {
 }
 
 /**
- * Wraps a tool handler with client lookup and error handling.
- * @param getClient - Reads the token file and returns the current GitHub client
+ * Wraps a GitHub tool handler.
+ * @param getClient - Returns the current GitHub client
  * @param handler - Tool handler function
  */
 export function withValidation<T>(

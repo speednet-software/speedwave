@@ -1,14 +1,9 @@
-/**
- * Shared tool-handler wrappers, SSOT for the two `withValidation` families duplicated across six
- * workers: Family A ({@link withResultValidation}) and Family B ({@link withClientGetter}).
- */
-
 import type { Tool, ToolHandler, ToolsCallResult } from './types.js';
 import { errorResult } from './server.js';
 import { NotConfiguredError, type GetClient } from './client-getter.js';
 import { missingParamResult, teachingErrorResult } from './teaching-errors.js';
 
-/** Standardized result returned by Family-A tool handlers. */
+/** Result of a tool handler. */
 export interface ToolResult {
   /** Whether the tool execution succeeded. */
   success: boolean;
@@ -109,12 +104,10 @@ interface ClientGetterErrorOptions {
 }
 
 /**
- * Wrap a tool handler whose client comes from {@link GetClient}: the getter runs on every call, a
- * {@link NotConfiguredError} becomes the "not configured" {@link errorResult}, any other thrown
- * error goes through `formatError`.
- * @param getClient - Reads the credential files and returns the current client.
- * @param handler - Handler invoked with the client the getter returned.
- * @param opts - Error formatter and optional unexpected-error hook.
+ * Wrap a tool handler that needs a client.
+ * @param getClient - Returns the current client.
+ * @param handler - Tool handler function.
+ * @param opts - Error handling options.
  */
 export function withClientGetter<C, T>(
   getClient: GetClient<C>,

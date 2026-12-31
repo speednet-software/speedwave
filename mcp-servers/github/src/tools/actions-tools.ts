@@ -417,7 +417,7 @@ const downloadArtifactTool: Tool = {
 
 /**
  * Builds the GitHub Actions tool definitions for the GitHub worker.
- * @param getClient - Reads the token file and returns the current GitHub client
+ * @param getClient - Returns the current GitHub client
  */
 export function createActionsTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [

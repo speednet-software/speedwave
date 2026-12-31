@@ -20,9 +20,8 @@ import { createLabelTools } from './label-tools.js';
 import { createReleaseTools } from './release-tools.js';
 
 /**
- * Builds every GitLab tool definition, each guarded by `withDeclaredParams` so an argument the
- * schema does not declare is rejected instead of silently dropped.
- * @param getClient - Reads the credential files and returns the current GitLab client
+ * Builds the full list of GitLab tool definitions.
+ * @param getClient - Returns the current GitLab client
  */
 export function createToolDefinitions(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [

@@ -207,7 +207,7 @@ const moveIssuesToSprintTool: Tool = {
 
 /**
  * Build the Jira Agile tool definitions.
- * @param getClient - Reads the credential files and returns the current Atlassian client.
+ * @param getClient - Returns the current Atlassian client.
  */
 export function createJiraAgileTools(getClient: GetClient<AtlassianClient>): ToolDefinition[] {
   const withAgile = withDomain(getClient, createJiraAgileClient);

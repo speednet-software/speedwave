@@ -636,8 +636,8 @@ const deleteAttachmentTool: Tool = {
 };
 
 /**
- * Build the Jira issue tool definitions; every handler rejects undeclared and missing required arguments.
- * @param getClient - Reads the credential files and returns the current Atlassian client.
+ * Build the Jira issue tool definitions.
+ * @param getClient - Returns the current Atlassian client.
  */
 export function createJiraIssueTools(getClient: GetClient<AtlassianClient>): ToolDefinition[] {
   const tools = [

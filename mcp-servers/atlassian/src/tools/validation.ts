@@ -15,9 +15,8 @@ import type { StorageBodyInput } from '../adf.js';
 
 /**
  * Build the handler wrapper of one domain client.
- * @param getClient - Reads the credential files and returns the current Atlassian client.
- * @param makeDomain - Builds the domain client from the Atlassian client.
- * @returns A function that wraps a handler for a tool definition.
+ * @param getClient - Returns the current Atlassian client.
+ * @param makeDomain - Builds the domain client.
  */
 export function withDomain<D>(
   getClient: GetClient<AtlassianClient>,

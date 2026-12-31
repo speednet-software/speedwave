@@ -127,7 +127,7 @@ const getFileContentsTool: Tool = {
 
 /**
  * Builds the repository-content tool definitions for the GitHub worker.
- * @param getClient - Reads the token file and returns the current GitHub client
+ * @param getClient - Returns the current GitHub client
  */
 export function createRepositoryTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [

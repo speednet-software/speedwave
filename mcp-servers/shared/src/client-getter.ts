@@ -1,7 +1,7 @@
 import { notConfiguredMessage } from './errors.js';
 import { readCredentials, type CredentialFields, type Credentials } from './credentials.js';
 
-/** Returns the client built from the credential files as they are now. */
+/** Returns the current client. */
 export type GetClient<C> = () => Promise<C>;
 
 interface ClientGetterOptions<C> {
@@ -13,8 +13,8 @@ interface ClientGetterOptions<C> {
 /** A required credential file is missing or empty. */
 export class NotConfiguredError extends Error {
   /**
-   * Names the service in the message.
-   * @param displayName - Service name shown in the message
+   * Create the error.
+   * @param displayName - Service name
    */
   constructor(displayName: string) {
     super(notConfiguredMessage(displayName));
@@ -23,9 +23,8 @@ export class NotConfiguredError extends Error {
 }
 
 /**
- * Build a {@link GetClient} that reads the credential files on every call and builds a new
- * client only when their content changed.
- * @param opts - Service name, declared fields and the client factory
+ * Build a {@link GetClient}.
+ * @param opts - Getter options
  */
 export function createClientGetter<C>(opts: ClientGetterOptions<C>): GetClient<C> {
   let cached: { readonly fingerprint: string; readonly client: C } | undefined;
@@ -44,8 +43,8 @@ export function createClientGetter<C>(opts: ClientGetterOptions<C>): GetClient<C
 }
 
 /**
- * The client from `getClient`, or `undefined` when not configured.
- * @param getClient - Reads the credential files and returns the client
+ * The client when configured.
+ * @param getClient - Returns the current client
  */
 export async function clientIfConfigured<C>(getClient: GetClient<C>): Promise<C | undefined> {
   let client: C | undefined;

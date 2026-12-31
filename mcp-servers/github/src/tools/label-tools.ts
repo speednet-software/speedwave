@@ -126,7 +126,7 @@ const createLabelTool: Tool = {
 
 /**
  * Builds the label tool definitions for the GitHub worker.
- * @param getClient - Reads the token file and returns the current GitHub client
+ * @param getClient - Returns the current GitHub client
  */
 export function createLabelTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [

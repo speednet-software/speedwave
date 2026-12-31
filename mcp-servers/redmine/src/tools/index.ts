@@ -86,8 +86,8 @@ function withoutAliasConflicts(tool: Tool, handler: ToolHandler): ToolHandler {
 }
 
 /**
- * Aggregates tool definitions from every Redmine domain module; each handler rejects an undeclared or missing required argument, a name given with its `_id` twin, and a numeric ID that is not a positive integer.
- * @param getClient - Reads the credential files and returns the current Redmine client
+ * Builds the full list of Redmine tool definitions.
+ * @param getClient - Returns the current Redmine client
  */
 export function createToolDefinitions(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [

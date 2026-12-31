@@ -242,7 +242,7 @@ const compareBranchesTool: Tool = {
 
 /**
  * Builds the branch tool definitions.
- * @param getClient - Reads the token file and returns the current GitHub client
+ * @param getClient - Returns the current GitHub client
  */
 export function createBranchTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [

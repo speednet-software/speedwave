@@ -22,8 +22,8 @@ const NUMERIC_ID_PARAMS = [
 const DISCUSSION_ID = /^[0-9A-Za-z]+$/;
 
 /**
- * Wrap a tool handler with client lookup, IID/ID forgiveness, and error handling.
- * @param getClient - Reads the credential files and returns the current GitLab client.
+ * Wrap a GitLab tool handler.
+ * @param getClient - Returns the current GitLab client.
  * @param handler - Tool handler function.
  */
 export function withValidation<T>(

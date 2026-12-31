@@ -178,7 +178,7 @@ const searchCodeTool: Tool = {
 
 /**
  * Builds the repository tool definitions.
- * @param getClient - Reads the token file and returns the current GitHub client
+ * @param getClient - Returns the current GitHub client
  */
 export function createRepoTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [

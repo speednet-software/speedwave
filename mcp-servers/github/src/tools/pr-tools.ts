@@ -363,7 +363,7 @@ const getPrFilesTool: Tool = {
 
 /**
  * Builds the pull request tool definitions.
- * @param getClient - Reads the token file and returns the current GitHub client
+ * @param getClient - Returns the current GitHub client
  */
 export function createPrTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [

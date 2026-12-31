@@ -237,7 +237,7 @@ const listVersionsTool: Tool = {
 
 /**
  * Tool handler function
- * @param getClient - Reads the credential files and returns the current Redmine client
+ * @param getClient - Returns the current Redmine client
  */
 export function createProjectTools(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [

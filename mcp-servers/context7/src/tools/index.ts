@@ -10,7 +10,7 @@ import { createQueryDocsTool } from './query_docs.js';
 
 /**
  * Build the full list of Context7 tool definitions.
- * @param getClient - Reads the api key file and returns the current Context7 client
+ * @param getClient - Returns the current Context7 client
  */
 export function createToolDefinitions(getClient: GetClient<Context7Client>): ToolDefinition[] {
   return [createResolveLibraryIdTool(getClient), createQueryDocsTool(getClient)].map(

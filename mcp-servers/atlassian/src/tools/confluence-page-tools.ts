@@ -231,7 +231,7 @@ const getPageChildrenTool: Tool = {
 
 /**
  * Build the Confluence page tool definitions.
- * @param getClient - Reads the credential files and returns the current Atlassian client.
+ * @param getClient - Returns the current Atlassian client.
  */
 export function createConfluencePageTools(getClient: GetClient<AtlassianClient>): ToolDefinition[] {
   const withPages = withDomain(getClient, createConfluencePagesClient);

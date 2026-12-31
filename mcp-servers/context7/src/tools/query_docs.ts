@@ -82,8 +82,8 @@ export interface QueryDocsParams {
 }
 
 /**
- * Build a `{tool, handler}` definition wired to the supplied client.
- * @param getClient - Reads the api key file and returns the current Context7 client
+ * Build the docs query tool definition.
+ * @param getClient - Returns the current Context7 client
  */
 export function createQueryDocsTool(getClient: GetClient<Context7Client>): ToolDefinition {
   return {

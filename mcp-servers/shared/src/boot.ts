@@ -1,8 +1,3 @@
-/**
- * Declarative worker boot, SSOT for every built-in worker's `main()`.
- * @module shared/boot
- */
-
 import { readFileSync } from 'node:fs';
 import { createMCPServer, type MCPServerOptions } from './server.js';
 import { ts } from './logger.js';
@@ -35,8 +30,8 @@ interface ServerWiring {
 }
 
 /**
- * Boot a worker from declarative options and return the actual listening port.
- * @param opts - Declarative boot configuration
+ * Boot a worker.
+ * @param opts - Boot options
  */
 export async function bootWorker<C>(opts: CredentialsBootOptions<C>): Promise<number>;
 export async function bootWorker(opts: CredentialFreeBootOptions): Promise<number>;

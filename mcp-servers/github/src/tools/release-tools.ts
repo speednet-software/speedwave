@@ -184,7 +184,7 @@ const createReleaseTool: Tool = {
 
 /**
  * Builds the tag/release tool definitions for the GitHub worker.
- * @param getClient - Reads the token file and returns the current GitHub client
+ * @param getClient - Returns the current GitHub client
  */
 export function createReleaseTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [

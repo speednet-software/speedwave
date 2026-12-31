@@ -148,7 +148,7 @@ const addWorklogTool: Tool = {
 
 /**
  * Build the Jira comment/worklog tool definitions.
- * @param getClient - Reads the credential files and returns the current Atlassian client.
+ * @param getClient - Returns the current Atlassian client.
  */
 export function createJiraCommentTools(getClient: GetClient<AtlassianClient>): ToolDefinition[] {
   const withComments = withDomain(getClient, createJiraCommentsClient);

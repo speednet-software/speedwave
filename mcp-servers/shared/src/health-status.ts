@@ -15,7 +15,7 @@ export class ConnectionStatusTracker {
   private _status: ConnectionStatus = 'unknown';
   private _error: string | null = null;
 
-  /** Mark the connection as healthy and clear any error. */
+  /** Mark the connection as healthy. */
   setOk(): void {
     this._status = 'ok';
     this._error = null;

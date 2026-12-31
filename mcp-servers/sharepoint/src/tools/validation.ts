@@ -58,8 +58,8 @@ export function withValidation<T>(
 }
 
 /**
- * Gate: NOT_CONFIGURED when a credential file is missing.
- * @param getClient - Reads the credential files and returns the SharePoint client
+ * Wrap a handler that needs the SharePoint client.
+ * @param getClient - Returns the current SharePoint client
  */
 export function withClient(getClient: GetClient<SharePointClient>) {
   return <T>(handler: (c: SharePointClient, p: T) => Promise<ToolResult>) =>

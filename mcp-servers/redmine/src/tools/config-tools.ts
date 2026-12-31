@@ -93,7 +93,7 @@ const getConfigTool: Tool = {
 
 /**
  * Builds the Redmine config tool definitions.
- * @param getClient - Reads the credential files and returns the current Redmine client
+ * @param getClient - Returns the current Redmine client
  */
 export function createConfigTools(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [

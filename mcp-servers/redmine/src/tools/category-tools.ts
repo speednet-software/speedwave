@@ -182,7 +182,7 @@ const deleteCategoryTool: Tool = {
 
 /**
  * Create the category tools.
- * @param getClient - Reads the credential files and returns the current Redmine client
+ * @param getClient - Returns the current Redmine client
  */
 export function createCategoryTools(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [

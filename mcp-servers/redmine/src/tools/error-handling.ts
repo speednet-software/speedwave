@@ -11,9 +11,9 @@ import { RedmineClient, type ErrorContext } from '../client.js';
 import { TOOL_NAMES } from '../tool-names.js';
 
 /**
- * Wrap a tool handler with client lookup and Redmine error formatting.
+ * Wrap a Redmine tool handler.
  * @param getClient - Returns the current Redmine client.
- * @param handler - Tool handler that receives the client.
+ * @param handler - Tool handler function.
  */
 export function withClient<T>(
   getClient: GetClient<RedmineClient>,

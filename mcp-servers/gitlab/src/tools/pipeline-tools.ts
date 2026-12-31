@@ -341,7 +341,7 @@ await gitlab.triggerPipeline({
 
 /**
  * Tool handler function
- * @param getClient - Reads the credential files and returns the current GitLab client
+ * @param getClient - Returns the current GitLab client
  */
 export function createPipelineTools(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [

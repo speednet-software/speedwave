@@ -1,7 +1,3 @@
-/**
- * Validation helpers re-exporting the shared Family-A wrapper.
- */
-
 import {
   withResultValidation,
   notConfiguredMessage,
@@ -17,8 +13,8 @@ import { InvalidParamError } from '../invalid-param.js';
 export type { ToolResult };
 
 /**
- * Gate: NOT_CONFIGURED when the access token file is missing.
- * @param getClient - Reads the credential files and returns the Slack client container
+ * Wrap a handler that needs the Slack client.
+ * @param getClient - Returns the current Slack client container
  */
 export function withClients(getClient: GetClient<SlackClients>) {
   return <T>(handler: (c: SlackClients, p: T) => Promise<ToolResult>) =>

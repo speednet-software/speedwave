@@ -15,7 +15,7 @@ import { createConfluenceContentTools } from './confluence-content-tools.js';
 
 /**
  * Build the full list of Atlassian tool definitions.
- * @param getClient - Reads the credential files and returns the current Atlassian client.
+ * @param getClient - Returns the current Atlassian client.
  */
 export function createToolDefinitions(getClient: GetClient<AtlassianClient>): ToolDefinition[] {
   return [

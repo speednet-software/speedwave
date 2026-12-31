@@ -173,7 +173,7 @@ const listAttachmentsTool: Tool = {
 
 /**
  * Build the Confluence page-content tool definitions.
- * @param getClient - Reads the credential files and returns the current Atlassian client.
+ * @param getClient - Returns the current Atlassian client.
  */
 export function createConfluenceContentTools(
   getClient: GetClient<AtlassianClient>

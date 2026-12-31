@@ -8,7 +8,7 @@ import {
 import type { Tool } from './types.js';
 import { NotConfiguredError } from './client-getter.js';
 
-describe('withResultValidation (Family A)', () => {
+describe('withResultValidation', () => {
   it('formats a successful result as pretty JSON by default (indent 2)', async () => {
     const wrapped = withResultValidation<{ x: number }>((p) => ({
       success: true,

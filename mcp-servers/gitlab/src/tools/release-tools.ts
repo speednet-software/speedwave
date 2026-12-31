@@ -229,7 +229,7 @@ const createReleaseTool: Tool = {
 
 /**
  * Builds the GitLab release tool definitions.
- * @param getClient - Reads the credential files and returns the current GitLab client
+ * @param getClient - Returns the current GitLab client
  */
 export function createReleaseTools(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [

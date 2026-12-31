@@ -77,8 +77,7 @@ const getSpaceTool: Tool = {
 
 /**
  * Build the Confluence space tool definitions.
- * @param getClient - Reads the credential files and returns the current Atlassian client.
- * @returns Tool definitions for Confluence spaces.
+ * @param getClient - Returns the current Atlassian client.
  */
 export function createConfluenceSpaceTools(
   getClient: GetClient<AtlassianClient>

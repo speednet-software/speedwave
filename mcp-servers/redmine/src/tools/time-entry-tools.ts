@@ -220,7 +220,7 @@ const updateTimeEntryTool: Tool = {
 
 /**
  * Builds the Redmine time-entry tool definitions.
- * @param getClient - Reads the credential files and returns the current Redmine client
+ * @param getClient - Returns the current Redmine client
  */
 export function createTimeEntryTools(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [

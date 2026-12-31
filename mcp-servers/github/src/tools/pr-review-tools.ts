@@ -362,7 +362,7 @@ const createPrReviewCommentTool: Tool = {
 
 /**
  * Builds the pull request review and comment tool definitions.
- * @param getClient - Reads the token file and returns the current GitHub client
+ * @param getClient - Returns the current GitHub client
  */
 export function createPrReviewTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [

@@ -134,7 +134,7 @@ const deleteAttachmentTool: Tool = {
 
 /**
  * Attachment tool definitions.
- * @param getClient - Reads the credential files and returns the current Redmine client
+ * @param getClient - Returns the current Redmine client
  */
 export function createAttachmentTools(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [

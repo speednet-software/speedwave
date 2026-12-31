@@ -93,8 +93,8 @@ export interface ResolveLibraryIdParams {
 }
 
 /**
- * Build a `{tool, handler}` definition wired to the supplied client.
- * @param getClient - Reads the api key file and returns the current Context7 client
+ * Build the library id tool definition.
+ * @param getClient - Returns the current Context7 client
  */
 export function createResolveLibraryIdTool(getClient: GetClient<Context7Client>): ToolDefinition {
   return {

@@ -53,7 +53,7 @@ const getCurrentUserTool: Tool = {
 
 /**
  * Builds the GitLab user tool definitions.
- * @param getClient - Reads the credential files and returns the current GitLab client
+ * @param getClient - Returns the current GitLab client
  */
 export function createUserTools(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [

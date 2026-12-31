@@ -61,7 +61,7 @@ export function createContext7Client(credentials: Credentials): Context7Client {
 
 /**
  * Message of a failed tool call.
- * @param error - Anything thrown while reading the credentials or calling Context7
+ * @param error - The thrown value
  */
 export function formatContext7Error(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
