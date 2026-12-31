@@ -1,5 +1,7 @@
 use super::claude_code_rules;
 
+use super::opencode_rules;
+
 use super::manifest::{parse_harness_manifest, HarnessManifest};
 
 use super::trust;
@@ -7,6 +9,8 @@ use super::trust;
 use std::sync::LazyLock;
 
 const CLAUDE_CODE_MANIFEST: &str = include_str!("../../harnesses/claude-code/plugin.json");
+
+const OPENCODE_MANIFEST: &str = include_str!("../../harnesses/opencode/plugin.json");
 
 /// A harness plugin as Speedwave runs it: the manifest plus the name of the image Speedwave built for it.
 #[derive(Debug)]
@@ -30,6 +34,16 @@ static CLAUDE_CODE: LazyLock<HarnessPlugin> =
             claude_code_rules::rules(),
         ),
         Err(e) => panic!("the bundled Claude Code plugin manifest is invalid: {e:#}"),
+    });
+
+static OPENCODE: LazyLock<HarnessPlugin> =
+    LazyLock::new(|| match parse_harness_manifest(OPENCODE_MANIFEST) {
+        Ok(manifest) => HarnessPlugin::new(
+            manifest,
+            crate::build::IMAGE_OPENCODE,
+            opencode_rules::rules(),
+        ),
+        Err(e) => panic!("the bundled OpenCode plugin manifest is invalid: {e:#}"),
     });
 
 impl HarnessPlugin {
@@ -84,6 +98,11 @@ pub fn claude_code() -> &'static HarnessPlugin {
     &CLAUDE_CODE
 }
 
+/// The OpenCode plugin that ships with Speedwave.
+pub fn opencode() -> &'static HarnessPlugin {
+    &OPENCODE
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
@@ -123,6 +142,45 @@ mod tests {
 
         assert_eq!(impostor.manifest().slug, "claude-code");
         assert!(!impostor.grants_subscription_route());
+    }
+
+    #[test]
+    fn the_bundled_opencode_plugin_passes_validation() {
+        let manifest = parse_harness_manifest(OPENCODE_MANIFEST).unwrap();
+
+        assert_eq!(manifest.slug, "opencode");
+        assert_eq!(manifest.name, "OpenCode");
+        assert_eq!(&manifest, opencode().manifest());
+    }
+
+    #[test]
+    fn the_bundled_opencode_plugin_has_no_subscription_route() {
+        assert!(!opencode().grants_subscription_route());
+        assert!(!opencode()
+            .manifest()
+            .model_access
+            .contains(&super::super::manifest::ModelAccess::ProducerSubscription));
+    }
+
+    #[test]
+    fn the_bundled_opencode_plugin_has_no_login() {
+        assert!(super::super::Interactive::login(opencode()).is_none());
+    }
+
+    #[test]
+    fn the_opencode_config_dir_is_the_one_the_server_environment_names() {
+        assert_eq!(
+            opencode().manifest().config_dir,
+            speedwave_opencode_adapter::GLOBAL_CONFIG_DIR_NAME
+        );
+    }
+
+    #[test]
+    fn the_opencode_adapter_is_the_binary_the_image_installs() {
+        assert_eq!(
+            opencode().manifest().adapter.command,
+            ["/usr/local/bin/speedwave-opencode-adapter"]
+        );
     }
 
     #[test]

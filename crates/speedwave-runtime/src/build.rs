@@ -16,6 +16,7 @@ pub struct ImageDef {
 const MCP_IMAGE_PREFIX: &str = "speedwave-mcp-";
 
 pub(crate) const IMAGE_CLAUDE: &str = "speedwave-claude";
+pub(crate) const IMAGE_OPENCODE: &str = "speedwave-opencode";
 pub(crate) const IMAGE_PROXY: &str = "proxy";
 pub(crate) const IMAGE_MCP_HUB: &str = "speedwave-mcp-hub";
 pub(crate) const IMAGE_MCP_SLACK: &str = "speedwave-mcp-slack";
@@ -1463,9 +1464,30 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
+    fn with_opencode() -> Vec<ImageDef> {
+        let mut images = IMAGES.clone();
+        images.push(harness_image(crate::harness::opencode()));
+        images
+    }
+
+    #[test]
+    fn the_opencode_image_receives_the_version_pin_of_its_manifest() {
+        let image = harness_image(crate::harness::opencode());
+        let manifest = crate::harness::opencode().manifest();
+
+        assert_eq!(image.name, IMAGE_OPENCODE);
+        assert_eq!(
+            image.build_args,
+            [(
+                manifest.image.version_arg.as_str(),
+                manifest.version_pin.as_str()
+            )]
+        );
+    }
+
     #[test]
     fn hash_inputs_exist_in_repo() {
-        for img in IMAGES.iter() {
+        for img in with_opencode().iter() {
             assert!(
                 !img.hash_inputs.is_empty(),
                 "{}: hash_inputs must not be empty",
@@ -1484,7 +1506,7 @@ mod tests {
     fn every_base_image_is_digest_pinned() {
         let root = repo_root();
         let mut violations = Vec::new();
-        for img in IMAGES.iter() {
+        for img in with_opencode().iter() {
             let containerfile = root.join(img.containerfile);
             let content = std::fs::read_to_string(&containerfile)
                 .unwrap_or_else(|e| panic!("read {}: {e}", containerfile.display()));
@@ -1507,7 +1529,7 @@ mod tests {
 
     #[test]
     fn hash_inputs_cover_copy_sources() {
-        for img in IMAGES.iter() {
+        for img in with_opencode().iter() {
             let content = std::fs::read_to_string(repo_root().join(img.containerfile))
                 .unwrap_or_else(|e| panic!("{}: cannot read containerfile: {e}", img.name));
             let mut sources: Vec<String> = vec![img.containerfile.to_string()];
@@ -1597,7 +1619,7 @@ mod tests {
         let _guard = crate::binary::tests::ENV_LOCK.lock().unwrap();
         std::env::remove_var(crate::consts::BUNDLE_RESOURCES_ENV);
         let root = resolve_build_root_with_home(None).unwrap();
-        for img in IMAGES.iter() {
+        for img in with_opencode().iter() {
             let path = root.join(img.containerfile);
             assert!(
                 path.exists(),

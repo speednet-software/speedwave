@@ -4543,4 +4543,39 @@ mod tests {
             assert!(browser_bridge_violations(&doc).is_empty(), "{mount}");
         }
     }
+
+    fn harness_key_violations(env: &[&str]) -> Vec<SecurityViolation> {
+        let doc = service_doc("claude", &[], env);
+        let mut violations = SecurityCheck::check_no_tokens_in_claude(&doc);
+        violations.extend(SecurityCheck::check_no_external_llm_keys_claude(&doc));
+        violations
+    }
+
+    #[test]
+    fn a_provider_key_in_the_environment_of_the_opencode_container_is_a_violation() {
+        for variable in [
+            "ANTHROPIC_API_KEY=sk-ant-x",
+            "OPENAI_API_KEY=sk-x",
+            "OPENROUTER_API_KEY=sk-or-x",
+            "OPENCODE_API_KEY=x",
+        ] {
+            assert!(
+                !harness_key_violations(&[variable]).is_empty(),
+                "{variable} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn the_environment_of_the_opencode_server_holds_no_variable_the_check_refuses() {
+        let env: Vec<String> = speedwave_opencode_adapter::server_environment("/home/speedwave")
+            .into_iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        let refs: Vec<&str> = env.iter().map(String::as_str).collect();
+
+        let violations = harness_key_violations(&refs);
+
+        assert!(violations.is_empty(), "{violations:?}");
+    }
 }

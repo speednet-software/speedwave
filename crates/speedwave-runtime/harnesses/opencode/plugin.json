@@ -1,0 +1,37 @@
+{
+  "kind": "harness",
+  "slug": "opencode",
+  "name": "OpenCode",
+  "version_pin": "2.7.0",
+  "image": {
+    "context_dir": "containers",
+    "containerfile": "containers/Containerfile.opencode",
+    "version_arg": "OPENCODE_VERSION",
+    "hash_inputs": [
+      "containers/Containerfile.opencode",
+      "containers/entrypoint.sh",
+      "containers/osc52-copy.sh",
+      "containers/git-transport.sh",
+      "containers/git-credential-speedwave.sh",
+      "containers/speedwave-secret-env.sh",
+      "containers/speedwave-exec.sh",
+      "containers/opencode-adapter",
+      "crates/opencode-adapter",
+      "crates/speedwave-runtime/harnesses/opencode/container"
+    ]
+  },
+  "adapter": {
+    "command": ["/usr/local/bin/speedwave-opencode-adapter"]
+  },
+  "container": {
+    "prepare": "/usr/local/lib/speedwave-harness/prepare.sh",
+    "setup": "/usr/local/lib/speedwave-harness/setup.sh"
+  },
+  "interactive": {
+    "command": ["/usr/local/bin/opencode"]
+  },
+  "wire_formats": ["anthropic-messages", "openai-responses"],
+  "model_access": ["api_key", "custom_server"],
+  "capabilities": {},
+  "config_dir": ".config/speedwave-opencode"
+}
