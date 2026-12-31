@@ -1,8 +1,9 @@
 use crate::compatibility::EnabledHarnesses;
 use crate::configuration::{Configuration, DefaultPair};
+use serde::Serialize;
 
 /// One way to start a session: a harness, a model and the configuration it runs on.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Pair {
     /// Slug of the harness plugin.
     pub harness: String,

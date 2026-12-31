@@ -6,7 +6,8 @@ const CLAUDE_CODE_HARNESS: &str = "claude-code";
 const CODEX_HARNESS: &str = "codex";
 
 /// Where a kind sits in the "add configuration" menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum KindGroup {
     /// Signs in with a subscription of a model producer.
     Subscription,
@@ -112,6 +113,18 @@ impl Kind {
         }
     }
 
+    /// The start of the id a configuration of the kind gets.
+    pub fn id_stem(self) -> &'static str {
+        match self {
+            Self::AnthropicSubscription => "anthropic",
+            Self::AnthropicApiKey => "anthropic-api-key",
+            Self::LocalServer => "local",
+            Self::OpenRouter => "openrouter",
+            Self::ChatgptSubscription => "chatgpt",
+            Self::OpenAiApiKey => "openai",
+        }
+    }
+
     /// The name a new configuration of the kind starts with.
     pub fn default_name(self) -> &'static str {
         match self {
@@ -179,6 +192,48 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&AccessClass::ApiKey).unwrap(),
             "\"api_key\""
+        );
+    }
+
+    #[test]
+    fn every_kind_has_a_distinct_slug_shaped_id_stem() {
+        let stems: Vec<&str> = Kind::ALL.iter().map(|kind| kind.id_stem()).collect();
+        let mut distinct = stems.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+
+        assert_eq!(distinct.len(), stems.len());
+        for stem in stems {
+            assert!(
+                stem.starts_with(|c: char| c.is_ascii_lowercase())
+                    && stem
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "{stem}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_stems_of_the_kinds_older_releases_stored_are_their_old_ids() {
+        assert_eq!(Kind::AnthropicSubscription.id_stem(), "anthropic");
+        assert_eq!(Kind::OpenRouter.id_stem(), "openrouter");
+        assert_eq!(Kind::LocalServer.id_stem(), "local");
+    }
+
+    #[test]
+    fn groups_serialize_as_the_names_the_menu_uses() {
+        assert_eq!(
+            serde_json::to_string(&KindGroup::Subscription).unwrap(),
+            "\"subscription\""
+        );
+        assert_eq!(
+            serde_json::to_string(&KindGroup::ApiKey).unwrap(),
+            "\"api_key\""
+        );
+        assert_eq!(
+            serde_json::to_string(&KindGroup::OwnServer).unwrap(),
+            "\"own_server\""
         );
     }
 

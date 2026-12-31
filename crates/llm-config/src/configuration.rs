@@ -42,6 +42,17 @@ impl Configuration {
             has_custom_headers: false,
         }
     }
+
+    /// An id for a new configuration of `kind` that none of `existing` has: the stem of the kind, then `-2`, `-3`.
+    pub fn unused_id(kind: Kind, existing: &[Configuration]) -> String {
+        let stem = kind.id_stem();
+        let taken = |id: &str| existing.iter().any(|c| c.id == id);
+        let numbered = (2u32..).map(|n| format!("{stem}-{n}"));
+        std::iter::once(stem.to_string())
+            .chain(numbered)
+            .find(|id| !taken(id))
+            .unwrap_or_else(|| stem.to_string())
+    }
 }
 
 /// The harness, model and configuration new chats and the CLI start with.
@@ -54,4 +65,39 @@ pub struct DefaultPair {
     pub model: Option<String>,
     /// The configuration the harness runs on.
     pub configuration_id: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_first_configuration_of_a_kind_takes_the_stem_of_the_kind() {
+        let id = Configuration::unused_id(Kind::OpenRouter, &[]);
+
+        assert_eq!(id, "openrouter");
+    }
+
+    #[test]
+    fn a_taken_stem_gets_the_next_free_number() {
+        let taken = [
+            Configuration::new("openai", Kind::OpenAiApiKey),
+            Configuration::new("openai-2", Kind::OpenAiApiKey),
+        ];
+
+        assert_eq!(
+            Configuration::unused_id(Kind::OpenAiApiKey, &taken),
+            "openai-3"
+        );
+    }
+
+    #[test]
+    fn an_id_is_unused_across_kinds() {
+        let taken = [Configuration::new("local", Kind::OpenRouter)];
+
+        assert_eq!(
+            Configuration::unused_id(Kind::LocalServer, &taken),
+            "local-2"
+        );
+    }
 }
