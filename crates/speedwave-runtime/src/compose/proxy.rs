@@ -743,6 +743,16 @@ mod tests {
     }
 
     #[test]
+    fn the_responses_routes_are_the_json_the_proxy_parses() {
+        let rendered = render_responses(&openai_configurations(), &[codex_description(true)]);
+
+        assert_eq!(
+            rendered,
+            include_str!("../../../../containers/proxy/tests/fixtures/responses-routes.json")
+        );
+    }
+
+    #[test]
     fn a_harness_reaches_a_responses_route_by_its_path_segment() {
         assert_eq!(
             responses_base_url("chatgpt"),

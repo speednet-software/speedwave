@@ -1,0 +1,1 @@
+{"routes":[{"prefix":"chatgpt","base_url":"https://chatgpt.com/backend-api/codex","auth":"passthrough","provider_kind":"openai_chatgpt","provider_id":"chatgpt","format":"responses"},{"prefix":"openai","base_url":"https://api.openai.com/v1","auth":{"swap_env":"SPW_KEY_OPENAI","scheme":"bearer"},"provider_kind":"openai_api_key","provider_id":"openai","format":"responses"}]}

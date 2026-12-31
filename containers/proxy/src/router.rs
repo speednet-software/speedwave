@@ -447,6 +447,42 @@ mod tests {
     }
 
     #[test]
+    fn load_from_reads_the_responses_routes_the_runtime_renders() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_config(
+            dir.path(),
+            include_str!("../tests/fixtures/responses-routes.json"),
+        );
+        let cfg = Config::load_from(&path).unwrap();
+
+        let chatgpt = resolve_prefix(&cfg, Format::Responses, "chatgpt").unwrap();
+        assert_eq!(chatgpt.auth, Auth::Bare(BareAuth::Passthrough));
+        assert_eq!(chatgpt.provider_kind, "openai_chatgpt");
+        assert_eq!(
+            format!(
+                "{}{}",
+                chatgpt.base_url,
+                Format::Responses.codec().upstream_path()
+            ),
+            "https://chatgpt.com/backend-api/codex/responses"
+        );
+        let openai = resolve_prefix(&cfg, Format::Responses, "openai").unwrap();
+        assert!(
+            matches!(&openai.auth, Auth::Swap { env, scheme } if env == "SPW_KEY_OPENAI" && *scheme == Scheme::Bearer)
+        );
+        assert_eq!(openai.provider_kind, "openai_api_key");
+        assert_eq!(
+            format!(
+                "{}{}",
+                openai.base_url,
+                Format::Responses.codec().upstream_path()
+            ),
+            "https://api.openai.com/v1/responses"
+        );
+        assert!(resolve_prefix(&cfg, Format::Messages, "chatgpt").is_none());
+    }
+
+    #[test]
     fn load_from_without_a_ner_section_has_no_detector() {
         let dir = tempfile::tempdir().unwrap();
         let path = write_config(dir.path(), r#"{"routes":[]}"#);
