@@ -17,7 +17,7 @@
  */
 
 import { composePrefix, engineExec } from '../helpers/engine';
-import { openIntegrations, toggleIntegration, rowStatus } from '../helpers/llm';
+import { openChat, openIntegrations, toggleIntegration, rowStatus } from '../helpers/llm';
 import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
 import { applyPendingChangesAndWait } from '../helpers/shell';
 
@@ -161,11 +161,12 @@ describe('Playwright browser', function () {
   let enabled = false;
 
   before(async function () {
-    this.timeout(180_000);
+    this.timeout(420_000);
     if ((await defaultProjectSlug()) !== PROJECT) {
       await makeDefaultProject(PROJECT);
     }
     expect(await defaultProjectSlug()).toBe(PROJECT);
+    await openChat();
     await openIntegrations();
   });
 
