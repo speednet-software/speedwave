@@ -432,9 +432,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         migrated_project(dir.path());
 
-        let selection =
-            launch_selection_in(dir.path(), "acme", "claude-code", Some("vendor/x"), "openrouter")
-                .unwrap();
+        let selection = launch_selection_in(
+            dir.path(),
+            "acme",
+            "claude-code",
+            Some("vendor/x"),
+            "openrouter",
+        )
+        .unwrap();
 
         assert_eq!(selection.harness, "claude-code");
         assert_eq!(selection.model.as_deref(), Some("vendor/x"));
@@ -446,12 +451,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         migrated_project(dir.path());
 
-        let wrong_configuration =
-            launch_selection_in(dir.path(), "acme", "claude-code", Some("vendor/x"), "anthropic");
+        let wrong_configuration = launch_selection_in(
+            dir.path(),
+            "acme",
+            "claude-code",
+            Some("vendor/x"),
+            "anthropic",
+        );
         let other_harness =
             launch_selection_in(dir.path(), "acme", "codex", Some("vendor/x"), "openrouter");
 
-        assert!(matches!(wrong_configuration, Err(SelectionError::NotAvailable)));
+        assert!(matches!(
+            wrong_configuration,
+            Err(SelectionError::NotAvailable)
+        ));
         assert!(matches!(other_harness, Err(SelectionError::NotAvailable)));
     }
 

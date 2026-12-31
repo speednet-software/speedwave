@@ -574,7 +574,11 @@ mod tests {
             .add(Configuration::new("chatgpt", Kind::ChatgptSubscription))
             .unwrap();
 
-        let ids: Vec<&str> = settings.configurations().iter().map(|c| c.id.as_str()).collect();
+        let ids: Vec<&str> = settings
+            .configurations()
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
         assert_eq!(ids, ["anthropic", "chatgpt"]);
     }
 
@@ -613,7 +617,11 @@ mod tests {
 
         settings.replace(changed).unwrap();
 
-        let names: Vec<&str> = settings.configurations().iter().map(|c| c.name.as_str()).collect();
+        let names: Vec<&str> = settings
+            .configurations()
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
         assert_eq!(names, ["Claude subscription", "Workstation"]);
         assert_eq!(settings.default_pair().unwrap().configuration_id, "local");
     }
@@ -656,7 +664,10 @@ mod tests {
 
         settings.remove("openrouter");
 
-        assert_eq!(settings.default_pair().unwrap().configuration_id, "anthropic");
+        assert_eq!(
+            settings.default_pair().unwrap().configuration_id,
+            "anthropic"
+        );
     }
 
     #[test]

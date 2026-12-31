@@ -595,7 +595,12 @@ mod tests {
         let models: Vec<(String, &str)> = claude_code
             .models
             .iter()
-            .map(|m| (m.model.clone().unwrap_or_default(), m.configuration_name.as_str()))
+            .map(|m| {
+                (
+                    m.model.clone().unwrap_or_default(),
+                    m.configuration_name.as_str(),
+                )
+            })
             .collect();
         assert_eq!(claude_code.name, "Claude Code");
         assert!(claude_code.unavailable.is_none());
@@ -617,7 +622,10 @@ mod tests {
         let listed = choices(true, &only_anthropic);
 
         let codex = choice(&listed, "codex");
-        let unavailable = codex.unavailable.as_ref().expect("codex has nothing to run on");
+        let unavailable = codex
+            .unavailable
+            .as_ref()
+            .expect("codex has nothing to run on");
         assert!(codex.models.is_empty());
         assert_eq!(
             unavailable.accepts,
