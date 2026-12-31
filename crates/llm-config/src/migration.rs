@@ -25,6 +25,8 @@ pub struct LegacyProvider {
 pub struct LegacyActive {
     /// Slug of the selected provider.
     pub provider_id: String,
+    /// The model the selection points at.
+    pub model: Option<String>,
 }
 
 /// The configurations and the default pair a provider list becomes.
@@ -36,7 +38,7 @@ pub struct Migrated {
     pub default: Option<DefaultPair>,
 }
 
-/// Turns the provider list and the selection of schema v3 into configurations and a default pair run by `harness`.
+/// Turns the provider list and the selection of schema v3 into configurations and a default pair run by `harness`. The pair takes the model of the selection, else the model of the provider.
 pub fn migrate_providers(
     providers: &[LegacyProvider],
     active: Option<&LegacyActive>,
@@ -47,9 +49,9 @@ pub fn migrate_providers(
         .and_then(|active| providers.iter().find(|p| p.id == active.provider_id))
         .map(|provider| DefaultPair {
             harness: harness.to_string(),
-            model: provider
-                .model
-                .as_deref()
+            model: active
+                .and_then(|a| a.model.as_deref())
+                .or(provider.model.as_deref())
                 .map(str::trim)
                 .filter(|model| !model.is_empty())
                 .map(str::to_string),
@@ -93,6 +95,7 @@ mod tests {
     fn selected(id: &str) -> LegacyActive {
         LegacyActive {
             provider_id: id.to_string(),
+            model: None,
         }
     }
 
@@ -173,6 +176,20 @@ mod tests {
                 configuration_id: "openrouter".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn the_model_of_the_selection_wins_over_the_model_of_the_provider() {
+        let mut local = provider("local", Kind::LocalServer);
+        local.model = Some("llama3.3".to_string());
+        let active = LegacyActive {
+            provider_id: "local".to_string(),
+            model: Some("qwen3".to_string()),
+        };
+
+        let migrated = migrate_providers(&[local], Some(&active), "claude-code");
+
+        assert_eq!(migrated.default.unwrap().model.as_deref(), Some("qwen3"));
     }
 
     #[test]
