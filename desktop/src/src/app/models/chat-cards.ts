@@ -1,7 +1,7 @@
 import type { StreamChunk } from './chat';
 import type { ClaudeSessionInfoState } from './claude-control';
 
-/** One saved chat card; mirrors `OpenCard` in `speedwave-runtime`. */
+/** One saved chat card. */
 export interface OpenCard {
   card_id: string;
   project: string;
@@ -9,19 +9,17 @@ export interface OpenCard {
   turn_in_progress: boolean;
 }
 
-/** The saved chat cards in strip order; mirrors `OpenCards` in `speedwave-runtime`. */
 interface OpenCards {
   cards: OpenCard[];
   active_card_id: string | null;
 }
 
-/** The fragments of a tab's running turn; mirrors `TurnBuffer` in `speedwave-runtime`. */
 interface TurnBuffer {
   chunks: StreamChunk[];
   truncated: boolean;
 }
 
-/** What the module knows about one tab; mirrors `TabSnapshot` in `speedwave-runtime`. */
+/** The chat module's view of one tab. */
 export interface TabSnapshot {
   tab_id: string;
   project: string;
@@ -32,7 +30,7 @@ export interface TabSnapshot {
   turn: TurnBuffer;
 }
 
-/** What `attach_chat` returns; mirrors `ChatSnapshot` in `speedwave-runtime`. */
+/** The result of `attach_chat`. */
 export interface ChatSnapshot {
   cards: OpenCards;
   tabs: TabSnapshot[];

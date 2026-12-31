@@ -712,6 +712,27 @@ export class ChatStateService {
   }
 
   private async restoreSavedCards(snapshot: ChatSnapshot): Promise<void> {
+    const held = this.holdRunning(this._tabs().values(), snapshot.tabs);
+    try {
+      await this.restoreSavedCardsHeld(snapshot, held);
+    } finally {
+      for (const store of held) store.releaseAttachHold();
+    }
+  }
+
+  private holdRunning(
+    stores: Iterable<ChatSessionStore>,
+    tabs: readonly TabSnapshot[]
+  ): ChatSessionStore[] {
+    const held = Array.from(stores).filter((store) => runningTab(tabs, store.tabId) !== undefined);
+    for (const store of held) store.holdForAttach();
+    return held;
+  }
+
+  private async restoreSavedCardsHeld(
+    snapshot: ChatSnapshot,
+    held: ChatSessionStore[]
+  ): Promise<void> {
     await this.ensureListeners();
     await this.projectState.whenLoaded();
     const placeholder = this.takePlaceholder();
@@ -733,6 +754,7 @@ export class ChatStateService {
       store.setResumeDecider(this._resumeDecider);
       return store;
     });
+    held.push(...this.holdRunning(stores, snapshot.tabs));
     this._tabs.set(new Map([...stores, ...kept].map((store) => [store.tabId, store])));
     if (stores.length > 0) {
       await this.restoreStores(stores, cards, snapshot);

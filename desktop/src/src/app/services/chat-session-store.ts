@@ -187,6 +187,12 @@ export const SESSION_KEPT_MARKER = 'the running chat session was kept';
 
 const TURN_CUT_OFF_MESSAGE = 'The response was interrupted when Speedwave stopped.';
 
+function replayedOrigin(chunks: readonly StreamChunk[]): MessageBlock[] | null {
+  const started = chunks.find((chunk) => chunk.chunk_type === 'TurnStarted');
+  const origin = started?.chunk_type === 'TurnStarted' ? started.data.origin : 'user';
+  return origin === 'user' ? null : [{ type: 'turn_origin', origin }];
+}
+
 function withoutSessionKeptMarker(message: string): string {
   return message.replace(`${SESSION_KEPT_MARKER}: `, '');
 }
@@ -2151,10 +2157,14 @@ export class ChatSessionStore {
   /** Clears all chat state to start a fresh conversation. */
   resetForNewConversation(): void {
     this.deps.log.debug('[chat-state] resetForNewConversation');
-    this._sessionGeneration += 1;
-    this.startingSession = false;
     this.dropPendingPicks();
     this.deps.slash.clearSession(this.tabId);
+    this.clearConversationView();
+  }
+
+  private clearConversationView(): void {
+    this._sessionGeneration += 1;
+    this.startingSession = false;
     this._sessionEnded.set(false);
     this.restoreConversationView(emptyConversationView());
   }
@@ -2527,21 +2537,37 @@ export class ChatSessionStore {
     }
   }
 
+  /** Buffers incoming chunks until the attach replays them. */
+  holdForAttach(): void {
+    this._attachBuffer ??= [];
+  }
+
+  /** Ends the buffering and applies the held chunks. */
+  releaseAttachHold(): void {
+    const held = this._attachBuffer ?? [];
+    this._attachBuffer = null;
+    if (this._disposed) return;
+    for (const chunk of held) this.receiveChunk(chunk);
+  }
+
   /**
    * Shows a session that kept running in the backend.
    * @param tab - The chat module's view of the tab.
    */
   async attachRunningTab(tab: TabSnapshot): Promise<void> {
     if (this._disposed) return;
-    this.resetForNewConversation();
+    this.holdForAttach();
+    this.clearConversationView();
     this.initialized = true;
-    this._attachBuffer = [];
     this.beginTranscriptLoad();
     const gen = this._sessionGeneration;
-    const transcript = await this.loadAttachedHistory(tab);
-    if (gen === this._sessionGeneration && !this._disposed) this.showAttached(tab, transcript);
-    this._attachBuffer = null;
-    this.endTranscriptLoad();
+    try {
+      const transcript = await this.loadAttachedHistory(tab);
+      if (gen === this._sessionGeneration && !this._disposed) this.showAttached(tab, transcript);
+    } finally {
+      this.releaseAttachHold();
+      this.endTranscriptLoad();
+    }
   }
 
   private async loadAttachedHistory(tab: TabSnapshot): Promise<ConversationTranscript | null> {
@@ -2571,7 +2597,9 @@ export class ChatSessionStore {
   private replayTurn(tab: TabSnapshot): void {
     const buffered = this._attachBuffer ?? [];
     this._attachBuffer = null;
-    if (tab.history_until !== null || tab.turn.chunks.length > 0) this.openTurn(null);
+    if (tab.history_until !== null || tab.turn.chunks.length > 0) {
+      this.openTurn(replayedOrigin(tab.turn.chunks));
+    }
     for (const chunk of [...tab.turn.chunks, ...buffered]) this.receiveChunk(chunk);
     this.notifyChange();
   }

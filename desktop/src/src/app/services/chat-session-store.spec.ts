@@ -28,6 +28,7 @@ import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
 import { LoggerService } from './logger.service';
 import { SlashService } from '../chat/slash/slash.service';
+import type { TabSnapshot } from '../models/chat-cards';
 import { makeStagedImage } from '../testing/attachments';
 import { PlanUsageService } from './plan-usage.service';
 import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-tauri.service';
@@ -452,6 +453,90 @@ describe('ChatSessionStore', () => {
         matchCase: true,
         current: 2,
       });
+    });
+  });
+
+  describe('attachRunningTab', () => {
+    function runningTab(chunks: StreamChunk[], session: string | null = null): TabSnapshot {
+      return {
+        tab_id: 'test-tab-id',
+        project: 'test',
+        session_id: session,
+        running: true,
+        history_until: null,
+        session_info: { state: 'pending' },
+        turn: { chunks, truncated: false },
+      };
+    }
+
+    const started: StreamChunk = { chunk_type: 'TurnStarted', data: { origin: 'user' } };
+    const text = (content: string): StreamChunk => ({ chunk_type: 'Text', data: { content } });
+
+    it('applies the chunks held before the attach after the replayed ones', async () => {
+      store.holdForAttach();
+      store.receiveChunk(text(' more'));
+
+      await store.attachRunningTab(runningTab([started, text('Check')]));
+
+      expect(JSON.stringify(store.currentBlocksFromState())).toContain('Check more');
+    });
+
+    it('releases the hold when the history cannot be loaded', async () => {
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_conversation') throw new Error('unreadable');
+        return undefined;
+      };
+
+      await store.attachRunningTab(runningTab([started, text('Check')], 'sess-1'));
+      store.receiveChunk(text('ing'));
+
+      expect(JSON.stringify(store.currentBlocksFromState())).toContain('Checking');
+    });
+
+    it('applies the held chunks as live ones when the hold is released without an attach', () => {
+      store.isStreaming = true;
+      store.holdForAttach();
+      store.receiveChunk(text('live'));
+      expect(store.currentBlocksFromState()).toEqual([]);
+
+      store.releaseAttachHold();
+
+      expect(JSON.stringify(store.currentBlocksFromState())).toContain('live');
+    });
+
+    it('keeps the model pick deferred to the turn end and the session slash commands', async () => {
+      const slash = TestBed.inject(SlashService);
+      const commands = [{ name: 'compact', description: 'Compact', source: 'init' }];
+      slash.setActiveSession('test-tab-id');
+      slash.setSessionCommands('test-tab-id', commands as never);
+      store.isStreaming = true;
+      await store.applyModelSelection({
+        catalogId: 'claude-haiku-4-5',
+        wireId: 'claude-haiku-4-5',
+        providerId: 'anthropic',
+        kind: 'anthropic_oauth',
+        isDefault: false,
+        contextTokens: null,
+      });
+
+      await store.attachRunningTab(runningTab([started, text('Check')]));
+
+      expect(store.pendingModelOverride()).toBe('claude-haiku-4-5');
+      expect(slash.commands()).toEqual(commands);
+    });
+
+    it('keeps the origin of a turn the session started itself', async () => {
+      await store.attachRunningTab(
+        runningTab([{ chunk_type: 'TurnStarted', data: { origin: 'scheduled' } }, text('Check')])
+      );
+
+      expect(store.messagesFromState()).toEqual([
+        expect.objectContaining({
+          role: 'user',
+          blocks: [{ type: 'turn_origin', origin: 'scheduled' }],
+        }),
+      ]);
+      expect(store.isStreamingFromState()).toBe(true);
     });
   });
 

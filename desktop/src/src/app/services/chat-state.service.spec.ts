@@ -1105,6 +1105,70 @@ describe('ChatStateService', () => {
         await vi.waitFor(() => expect(shownText(CARD_A)).toContain('Checking now'));
       });
 
+      function holdHistoryOf(session: string): { release: () => void; requested: () => boolean } {
+        const history = createDeferred<void>();
+        const answer = mockTauri.invokeHandler;
+        let requested = false;
+        mockTauri.invokeHandler = async (cmd, args) => {
+          if (cmd === 'get_conversation' && args?.['sessionId'] === session) {
+            requested = true;
+            await history.promise;
+          }
+          return answer(cmd, args);
+        };
+        return { release: () => history.resolve(), requested: () => requested };
+      }
+
+      function ended(id: string, session: string): void {
+        mockTauri.dispatchEvent('chat_stream', {
+          tab_id: id,
+          chunk_type: 'Result',
+          data: { session_id: session },
+        });
+      }
+
+      function assistantText(id: string): string {
+        return JSON.stringify(service.tabs().get(id)!.messagesFromState());
+      }
+
+      it('keeps the end of a second running turn that arrives while the first card loads', async () => {
+        answerWith([card(CARD_A, SESSION_A, true), card(CARD_B, SESSION_B, true)], CARD_A, [
+          liveTab(CARD_A, SESSION_A),
+          liveTab(CARD_B, SESSION_B),
+        ]);
+        const slow = holdHistoryOf(SESSION_A);
+        void startApp();
+        await vi.waitFor(() => expect(slow.requested()).toBe(true));
+
+        streamed(CARD_B, ' on');
+        ended(CARD_B, SESSION_B);
+        slow.release();
+        await vi.waitFor(() => expect(shownText(CARD_A)).toContain('Checking'));
+        await vi.waitFor(() => expect(service.tabs().get(CARD_B)!.isStreaming).toBe(false));
+
+        expect(assistantText(CARD_B)).toContain('Checking on');
+        expect(service.tabs().get(CARD_A)!.isStreaming).toBe(true);
+      });
+
+      it('applies a chunk of a kept running card that arrives between the snapshot and its replay', async () => {
+        answerWith([card(CARD_A, SESSION_A, true), card(CARD_B, SESSION_B, true)], CARD_A, [
+          liveTab(CARD_A, SESSION_A),
+          liveTab(CARD_B, SESSION_B),
+        ]);
+        await startApp();
+        const slow = holdHistoryOf(SESSION_A);
+
+        mockTauri.dispatchEvent('chat_resync_required', null);
+        await vi.waitFor(() => expect(slow.requested()).toBe(true));
+        streamed(CARD_B, ' on');
+        ended(CARD_B, SESSION_B);
+        slow.release();
+        await vi.waitFor(() => expect(invoked('get_conversation')).toHaveLength(4));
+        await vi.waitFor(() => expect(service.tabs().get(CARD_B)!.isStreaming).toBe(false));
+
+        expect(assistantText(CARD_B)).toContain('Checking on');
+      });
+
       it('restores the cards as before when no tab runs', async () => {
         answerWith([card(CARD_A, SESSION_A), card(CARD_B, null)], CARD_A, [
           liveTab(CARD_A, SESSION_A, { running: false, history_until: null }),
