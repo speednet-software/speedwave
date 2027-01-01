@@ -1472,6 +1472,16 @@ describe('ChatStateService', () => {
         );
       });
 
+      it('saves a reorder of restored cards with every restored id', async () => {
+        answerWith([card(CARD_A, SESSION_A), card(CARD_B, null), card(CARD_C, SESSION_B)], CARD_A);
+        await startApp();
+
+        service.moveTab(CARD_C, 0);
+        await settle();
+
+        expect(invoked('reorder_chat_cards')).toEqual([{ tabIds: [CARD_C, CARD_A, CARD_B] }]);
+      });
+
       it('makes a card active when the active card changes', async () => {
         await startFresh();
         const first = service.activeTabId();
