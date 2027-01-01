@@ -1056,6 +1056,33 @@ describe('ChatStateService', () => {
         });
       });
 
+      it('keeps a session info pushed for a later card while an earlier card loads its history', async () => {
+        const otherState = { state: 'ready', info: { models: [], account: {} } };
+        answerWith(
+          [card(CARD_A, SESSION_A, true), card(CARD_B, SESSION_B, true, 'other')],
+          CARD_A,
+          [
+            liveTab(CARD_A, SESSION_A),
+            liveTab(CARD_B, SESSION_B, { project: 'other', session_info: { state: 'pending' } }),
+          ]
+        );
+        const held = holdHistoryOf(SESSION_A);
+        void startApp();
+        await vi.waitFor(() => expect(held.requested()).toBe(true));
+
+        mockTauri.dispatchEvent('chat_session_info', {
+          project: 'other',
+          tab_id: CARD_B,
+          status: otherState,
+          seq: 1,
+        });
+        held.release();
+        await vi.waitFor(() => expect(service.tabs().size).toBe(2));
+        await new Promise((r) => setTimeout(r, 20));
+
+        expect(TestBed.inject(ClaudeControlService).sessionInfoState('other')).toEqual(otherState);
+      });
+
       it('attaches a running card that has no session id yet, without any start', async () => {
         answerWith([card(CARD_A, null)], CARD_A, [liveTab(CARD_A, null, { history_until: null })]);
 

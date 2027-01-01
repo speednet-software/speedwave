@@ -733,11 +733,20 @@ export class ChatStateService {
 
   private async restoreSavedCards(snapshot: ChatSnapshot): Promise<void> {
     const held = this.holdRunning(this._tabs().values(), snapshot.tabs);
+    const marks = this.infoMarks(snapshot.tabs);
     try {
-      await this.restoreSavedCardsHeld(snapshot, held);
+      await this.restoreSavedCardsHeld(snapshot, held, marks);
     } finally {
       for (const store of held) store.releaseAttachHold();
     }
+  }
+
+  private infoMarks(tabs: readonly TabSnapshot[]): ReadonlyMap<string, number> {
+    return new Map(
+      tabs
+        .filter((tab) => tab.running)
+        .map((tab) => [tab.project, this.control.sessionInfoMark(tab.project)])
+    );
   }
 
   private holdRunning(
@@ -751,7 +760,8 @@ export class ChatStateService {
 
   private async restoreSavedCardsHeld(
     snapshot: ChatSnapshot,
-    held: ChatSessionStore[]
+    held: ChatSessionStore[],
+    marks: ReadonlyMap<string, number>
   ): Promise<void> {
     await this.ensureListeners();
     await this.projectState.whenLoaded();
@@ -780,23 +790,24 @@ export class ChatStateService {
     held.push(...this.holdRunning(stores, snapshot.tabs));
     this._tabs.set(new Map([...stores, ...kept].map((store) => [store.tabId, store])));
     if (stores.length > 0) {
-      await this.restoreStores(stores, cards, snapshot);
+      await this.restoreStores(stores, cards, snapshot, marks);
     } else if (missing.length > 0) {
       this.openInitialTabIfNone();
       await this.activeStore().init();
     }
-    await this.reattachRunning(kept, snapshot.tabs);
+    await this.reattachRunning(kept, snapshot.tabs, marks);
     if (placeholder !== null && placeholder !== replaced) await placeholder.init();
   }
 
   private async reattachRunning(
     stores: readonly ChatSessionStore[],
-    tabs: readonly TabSnapshot[]
+    tabs: readonly TabSnapshot[],
+    marks: ReadonlyMap<string, number>
   ): Promise<void> {
     for (const store of stores) {
       const tab = runningTab(tabs, store.tabId);
       if (tab !== undefined && !store.sessionStartInFlightFromState()) {
-        await store.attachRunningTab(tab);
+        await store.attachRunningTab(tab, marks.get(tab.project) ?? 0);
       }
     }
   }
@@ -816,7 +827,8 @@ export class ChatStateService {
   private async restoreStores(
     stores: readonly ChatSessionStore[],
     cards: readonly OpenCard[],
-    snapshot: ChatSnapshot
+    snapshot: ChatSnapshot,
+    marks: ReadonlyMap<string, number>
   ): Promise<void> {
     const active =
       stores.find((store) => store.tabId === snapshot.cards.active_card_id) ?? stores[0];
@@ -825,17 +837,18 @@ export class ChatStateService {
     const resumeOrder = [active, ...stores.filter((store) => store !== active)];
     for (const store of resumeOrder) {
       const card = cards[stores.indexOf(store)];
-      await this.restoreCard(store, card, runningTab(snapshot.tabs, card.card_id));
+      await this.restoreCard(store, card, runningTab(snapshot.tabs, card.card_id), marks);
     }
   }
 
   private async restoreCard(
     store: ChatSessionStore,
     card: OpenCard,
-    running: TabSnapshot | undefined
+    running: TabSnapshot | undefined,
+    marks: ReadonlyMap<string, number>
   ): Promise<void> {
     if (running !== undefined) {
-      await store.attachRunningTab(running);
+      await store.attachRunningTab(running, marks.get(running.project) ?? 0);
     } else if (card.session_id === null) {
       await store.init();
     } else {

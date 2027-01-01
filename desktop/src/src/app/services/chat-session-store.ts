@@ -2566,8 +2566,9 @@ export class ChatSessionStore {
   /**
    * Shows a session that kept running in the backend.
    * @param tab - The chat module's view of the tab.
+   * @param infoMark - `sessionInfoMark` read when the snapshot was loaded.
    */
-  async attachRunningTab(tab: TabSnapshot): Promise<void> {
+  async attachRunningTab(tab: TabSnapshot, infoMark: number): Promise<void> {
     if (this._disposed) return;
     this.deps.cursor.seed(this.tabId, tab.last_seq);
     this.holdForAttach();
@@ -2575,7 +2576,6 @@ export class ChatSessionStore {
     this.initialized = true;
     this.beginTranscriptLoad();
     const gen = this._sessionGeneration;
-    const infoMark = this.deps.control.sessionInfoMark(this.project);
     try {
       const transcript = await this.loadAttachedHistory(tab);
       if (gen === this._sessionGeneration && !this._disposed) {

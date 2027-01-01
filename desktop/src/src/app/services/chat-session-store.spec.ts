@@ -482,12 +482,13 @@ describe('ChatSessionStore', () => {
 
     const started: StreamChunk = { chunk_type: 'TurnStarted', data: { origin: 'user' } };
     const text = (content: string): StreamChunk => ({ chunk_type: 'Text', data: { content } });
+    const markNow = (): number => TestBed.inject(ClaudeControlService).sessionInfoMark('test');
 
     it('applies the chunks held before the attach after the replayed ones', async () => {
       store.holdForAttach();
       store.receiveChunk(text(' more'));
 
-      await store.attachRunningTab(runningTab([started, text('Check')]));
+      await store.attachRunningTab(runningTab([started, text('Check')]), markNow());
 
       expect(JSON.stringify(store.currentBlocksFromState())).toContain('Check more');
     });
@@ -503,7 +504,7 @@ describe('ChatSessionStore', () => {
         for (let i = 0; i < 20 && !mockTauri.listenHandlers[CLAUDE_SESSION_INFO_EVENT]; i++) {
           await Promise.resolve();
         }
-        const attach = store.attachRunningTab(runningTab([started], 'sess-1', null, 5));
+        const attach = store.attachRunningTab(runningTab([started], 'sess-1', null, 5), markNow());
         if (pushDuringLoad) {
           mockTauri.dispatchEvent(CLAUDE_SESSION_INFO_EVENT, {
             project: 'test',
@@ -532,7 +533,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('seeds the cursor of its tab with the number of the snapshot', async () => {
-      await store.attachRunningTab(runningTab([started], null, null, 6));
+      await store.attachRunningTab(runningTab([started], null, null, 6), markNow());
 
       expect(cursor.isStale('test-tab-id', 6)).toBe(true);
       expect(cursor.isStale('test-tab-id', 7)).toBe(false);
@@ -543,7 +544,7 @@ describe('ChatSessionStore', () => {
       store.receiveChunk({ ...text('dup'), seq: 3 });
       store.receiveChunk({ ...text(' more'), seq: 4 });
 
-      await store.attachRunningTab(runningTab([started, text('Check')], null, null, 3));
+      await store.attachRunningTab(runningTab([started, text('Check')], null, null, 3), markNow());
 
       const shown = JSON.stringify(store.currentBlocksFromState());
       expect(shown).toContain('Check more');
@@ -551,7 +552,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('drops a live chunk numbered at or below the snapshot after the attach', async () => {
-      await store.attachRunningTab(runningTab([started, text('Check')], null, null, 5));
+      await store.attachRunningTab(runningTab([started, text('Check')], null, null, 5), markNow());
 
       store.receiveChunk({ ...text('old'), seq: 5 });
       store.receiveChunk({ ...text('ing'), seq: 6 });
@@ -562,7 +563,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('keeps a chunk that carries no number', async () => {
-      await store.attachRunningTab(runningTab([started, text('Check')], null, null, 5));
+      await store.attachRunningTab(runningTab([started, text('Check')], null, null, 5), markNow());
 
       store.receiveChunk(text('ing'));
 
@@ -575,7 +576,7 @@ describe('ChatSessionStore', () => {
         return undefined;
       };
 
-      await store.attachRunningTab(runningTab([started, text('Check')], 'sess-1'));
+      await store.attachRunningTab(runningTab([started, text('Check')], 'sess-1'), markNow());
       store.receiveChunk(text('ing'));
 
       expect(JSON.stringify(store.currentBlocksFromState())).toContain('Checking');
@@ -607,14 +608,14 @@ describe('ChatSessionStore', () => {
         contextTokens: null,
       });
 
-      await store.attachRunningTab(runningTab([started, text('Check')]));
+      await store.attachRunningTab(runningTab([started, text('Check')]), markNow());
 
       expect(store.pendingModelOverride()).toBe('claude-haiku-4-5');
       expect(slash.commands()).toEqual(commands);
     });
 
     it('shows the prompt of a turn that has no chunk yet', async () => {
-      await store.attachRunningTab(runningTab([], null, 'fix the build'));
+      await store.attachRunningTab(runningTab([], null, 'fix the build'), markNow());
 
       expect(store.messagesFromState()).toEqual([
         expect.objectContaining({
@@ -628,7 +629,10 @@ describe('ChatSessionStore', () => {
     it('shows the prompt once when system init and the turn start follow it', async () => {
       const init: StreamChunk = { chunk_type: 'SystemInit', data: { model: 'm' } };
 
-      await store.attachRunningTab(runningTab([init, started, text('Check')], null, 'fix it'));
+      await store.attachRunningTab(
+        runningTab([init, started, text('Check')], null, 'fix it'),
+        markNow()
+      );
 
       const users = store.messagesFromState().filter((m) => m.role === 'user');
       expect(users).toHaveLength(1);
@@ -643,7 +647,7 @@ describe('ChatSessionStore', () => {
       };
       const tab = { ...runningTab([], 'sess-1', 'fix it'), history_until: 321 };
 
-      await store.attachRunningTab(tab);
+      await store.attachRunningTab(tab, markNow());
 
       expect(calls).toHaveLength(1);
       expect(calls[0]).toMatchObject({ untilOffset: 321 });
@@ -655,7 +659,7 @@ describe('ChatSessionStore', () => {
         { type: 'file', filename: 'notes.md', size_bytes: 2048 },
       ];
 
-      await store.attachRunningTab(runningTab([], null, 'what is this?', 0, shown));
+      await store.attachRunningTab(runningTab([], null, 'what is this?', 0, shown), markNow());
 
       expect(store.messagesFromState()).toEqual([
         expect.objectContaining({
@@ -668,7 +672,7 @@ describe('ChatSessionStore', () => {
     it('shows a message of attachments only without a text block', async () => {
       const shown: AttachmentBlock[] = [{ type: 'file', filename: 'report.pdf', size_bytes: 9 }];
 
-      await store.attachRunningTab(runningTab([], null, '', 0, shown));
+      await store.attachRunningTab(runningTab([], null, '', 0, shown), markNow());
 
       expect(store.messagesFromState()).toEqual([
         expect.objectContaining({ role: 'user', blocks: shown }),
@@ -677,7 +681,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('opens a turn without a user entry when the prompt is empty', async () => {
-      await store.attachRunningTab(runningTab([], null, ''));
+      await store.attachRunningTab(runningTab([], null, ''), markNow());
 
       expect(store.messagesFromState()).toEqual([]);
       expect(store.isStreamingFromState()).toBe(true);
@@ -685,7 +689,8 @@ describe('ChatSessionStore', () => {
 
     it('keeps the origin of a turn the session started itself', async () => {
       await store.attachRunningTab(
-        runningTab([{ chunk_type: 'TurnStarted', data: { origin: 'scheduled' } }, text('Check')])
+        runningTab([{ chunk_type: 'TurnStarted', data: { origin: 'scheduled' } }, text('Check')]),
+        markNow()
       );
 
       expect(store.messagesFromState()).toEqual([
@@ -708,16 +713,19 @@ describe('ChatSessionStore', () => {
     });
 
     it('forgets the cursor of its tab', async () => {
-      await store.attachRunningTab({
-        tab_id: 'test-tab-id',
-        project: 'test',
-        session_id: null,
-        running: true,
-        history_until: null,
-        session_info: { state: 'pending' },
-        turn: { chunks: [], truncated: false, prompt: null, attachments: [] },
-        last_seq: 7,
-      });
+      await store.attachRunningTab(
+        {
+          tab_id: 'test-tab-id',
+          project: 'test',
+          session_id: null,
+          running: true,
+          history_until: null,
+          session_info: { state: 'pending' },
+          turn: { chunks: [], truncated: false, prompt: null, attachments: [] },
+          last_seq: 7,
+        },
+        0
+      );
       expect(cursor.isStale('test-tab-id', 7)).toBe(true);
 
       store.dispose();
