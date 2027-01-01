@@ -1144,12 +1144,14 @@ describe('ChatStateService', () => {
           });
         }
 
-        it('drops a model switch failure at or below the snapshot number', async () => {
+        it('shows a model switch failure at or below the snapshot number', async () => {
           await attachedAt(8);
 
           switchFailed(CARD_A, 8);
 
-          expect(service.tabs().get(CARD_A)?.modelSelectionError()).toBe('');
+          expect(service.tabs().get(CARD_A)?.modelSelectionError()).toBe(
+            modelSwitchRefused('model not found')
+          );
         });
 
         it('shows a model switch failure after the snapshot number', async () => {
@@ -1172,14 +1174,14 @@ describe('ChatStateService', () => {
           );
         });
 
-        it('drops a title change at or below the snapshot number', async () => {
+        it('applies a title change at or below the snapshot number', async () => {
           await attachedAt(8);
 
           titled(CARD_A, 'Old title', 7);
           TestBed.tick();
 
-          expect(service.tabs().get(CARD_A)?.title()).toBeNull();
-          expect(service.lastTitleChange()).toBeNull();
+          expect(service.tabs().get(CARD_A)?.title()).toBe('Old title');
+          expect(service.lastTitleChange()?.title).toBe('Old title');
         });
 
         it('applies a title change after the snapshot number', async () => {

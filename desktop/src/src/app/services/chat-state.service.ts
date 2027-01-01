@@ -1189,11 +1189,10 @@ export class ChatStateService {
 
   private async setupModelSwitchListener(): Promise<void> {
     try {
-      await this.tauri.listen<ClaudeModelSwitchFailedEvent & EventNumber>(
+      await this.tauri.listen<ClaudeModelSwitchFailedEvent>(
         CLAUDE_MODEL_SWITCH_FAILED_EVENT,
         (event) => {
-          const { tab_id, model, reason, seq } = event.payload;
-          if (this.cursor.isStale(tab_id, seq)) return;
+          const { tab_id, model, reason } = event.payload;
           this._tabs().get(tab_id)?.reportModelSwitchFailed(model, reason);
         }
       );
@@ -1216,11 +1215,10 @@ export class ChatStateService {
 
   private async setupTitleChangedListener(): Promise<void> {
     try {
-      await this.tauri.listen<ChatTitleChangedEvent & EventNumber>(
+      await this.tauri.listen<ChatTitleChangedEvent>(
         CHAT_TITLE_CHANGED_EVENT,
         (event) => {
           const change = event.payload;
-          if (this.cursor.isStale(change.tab_id, change.seq)) return;
           this._tabs().get(change.tab_id)?.applyTitle(change.session_id, change.title);
           this._lastTitleChange.set(change);
         }
