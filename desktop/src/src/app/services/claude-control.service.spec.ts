@@ -104,6 +104,43 @@ describe('ClaudeControlService', () => {
     expect(service.sessionInfoState('p')).toEqual({ state: 'ready', info: INFO });
   });
 
+  it('seeds a snapshot state when no event arrived since the mark', async () => {
+    const service = createService();
+    await awaitListener();
+
+    service.seedSessionInfo('p', { state: 'pending' }, service.sessionInfoMark('p'));
+
+    expect(service.sessionInfoState('p')).toEqual({ state: 'pending' });
+  });
+
+  it('drops a snapshot state when an event arrived since the mark', async () => {
+    const service = createService();
+    await awaitListener();
+
+    const mark = service.sessionInfoMark('p');
+    emit('p', { state: 'ready', info: INFO });
+    service.seedSessionInfo('p', { state: 'pending' }, mark);
+
+    expect(service.sessionInfoState('p')).toEqual({ state: 'ready', info: INFO });
+  });
+
+  it('drops a pull that was in flight when a snapshot state was seeded', async () => {
+    let answer: (status: ClaudeSessionInfoState) => void = () => undefined;
+    mockTauri.invokeHandler = (cmd: string) =>
+      cmd === 'get_chat_session_info'
+        ? new Promise((resolve) => (answer = resolve))
+        : Promise.resolve(undefined);
+    const service = createService();
+    await awaitListener();
+
+    const pulling = service.refreshSessionInfo('p');
+    service.seedSessionInfo('p', { state: 'pending' }, service.sessionInfoMark('p'));
+    answer({ state: 'ready', info: INFO });
+    await pulling;
+
+    expect(service.sessionInfoState('p')).toEqual({ state: 'pending' });
+  });
+
   it('applies a pull when only another project reported meanwhile', async () => {
     let answer: (status: ClaudeSessionInfoState) => void = () => undefined;
     mockTauri.invokeHandler = (cmd: string) =>

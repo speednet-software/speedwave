@@ -47,7 +47,7 @@ import type {
   WorkflowAgent,
   ToolUseBlock,
 } from '../models/chat';
-import type { ModelSwitchOutcome } from '../models/claude-control';
+import { CLAUDE_SESSION_INFO_EVENT, type ModelSwitchOutcome } from '../models/claude-control';
 import { DEFAULT_CONTEXT_TOKENS } from '../models/llm';
 import { SETTLED_PENDING_CHANGES } from '../testing/pending-changes';
 
@@ -490,6 +490,45 @@ describe('ChatSessionStore', () => {
       await store.attachRunningTab(runningTab([started, text('Check')]));
 
       expect(JSON.stringify(store.currentBlocksFromState())).toContain('Check more');
+    });
+
+    describe('session info seed', () => {
+      const snapshotState = { state: 'pending' } as const;
+      const pushedState = { state: 'ready', info: { models: [], account: {} } } as never;
+
+      async function attachWithHeldHistory(pushDuringLoad: boolean): Promise<void> {
+        const history = createDeferred<ConversationTranscript | null>();
+        mockTauri.invokeHandler = async (cmd: string) =>
+          cmd === 'get_conversation' ? history.promise : undefined;
+        for (let i = 0; i < 20 && !mockTauri.listenHandlers[CLAUDE_SESSION_INFO_EVENT]; i++) {
+          await Promise.resolve();
+        }
+        const attach = store.attachRunningTab(runningTab([started], 'sess-1', null, 5));
+        if (pushDuringLoad) {
+          mockTauri.dispatchEvent(CLAUDE_SESSION_INFO_EVENT, {
+            project: 'test',
+            tab_id: 'test-tab-id',
+            status: pushedState,
+            seq: 8,
+          });
+        }
+        history.resolve(null);
+        await attach;
+      }
+
+      it('keeps a session info pushed while the history loads over the older snapshot state', async () => {
+        await attachWithHeldHistory(true);
+
+        expect(TestBed.inject(ClaudeControlService).sessionInfoState('test')).toEqual(pushedState);
+      });
+
+      it('seeds the snapshot state when nothing was pushed while the history loads', async () => {
+        await attachWithHeldHistory(false);
+
+        expect(TestBed.inject(ClaudeControlService).sessionInfoState('test')).toEqual(
+          snapshotState
+        );
+      });
     });
 
     it('seeds the cursor of its tab with the number of the snapshot', async () => {

@@ -57,12 +57,22 @@ export class ClaudeControlService {
   }
 
   /**
-   * Takes the session-info state from a snapshot.
+   * Count of the session-info states applied for a project so far; pass it to `seedSessionInfo`.
+   * @param project - Project the chat session belongs to.
+   */
+  sessionInfoMark(project: string): number {
+    return this.pushCount(project);
+  }
+
+  /**
+   * Takes the session-info state from a snapshot, unless a newer one arrived since `mark`.
    * @param project - Project the chat session belongs to.
    * @param status - State of the session info.
+   * @param mark - `sessionInfoMark` read before the snapshot was loaded.
    */
-  seedSessionInfo(project: string, status: ClaudeSessionInfoState): void {
-    this.pushes.set(project, this.pushCount(project) + 1);
+  seedSessionInfo(project: string, status: ClaudeSessionInfoState, mark: number): void {
+    if (this.pushCount(project) !== mark) return;
+    this.pushes.set(project, mark + 1);
     this.apply(project, status);
   }
 

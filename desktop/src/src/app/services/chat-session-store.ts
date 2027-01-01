@@ -2575,9 +2575,12 @@ export class ChatSessionStore {
     this.initialized = true;
     this.beginTranscriptLoad();
     const gen = this._sessionGeneration;
+    const infoMark = this.deps.control.sessionInfoMark(this.project);
     try {
       const transcript = await this.loadAttachedHistory(tab);
-      if (gen === this._sessionGeneration && !this._disposed) this.showAttached(tab, transcript);
+      if (gen === this._sessionGeneration && !this._disposed) {
+        this.showAttached(tab, transcript, infoMark);
+      }
     } finally {
       this.releaseAttachHold();
       this.endTranscriptLoad();
@@ -2598,13 +2601,17 @@ export class ChatSessionStore {
         });
   }
 
-  private showAttached(tab: TabSnapshot, transcript: ConversationTranscript | null): void {
+  private showAttached(
+    tab: TabSnapshot,
+    transcript: ConversationTranscript | null,
+    infoMark: number
+  ): void {
     if (tab.session_id !== null) {
       this.showTranscript(transcript);
       this.seedSessionId(tab.session_id);
       this.seedContextFromTranscript();
     }
-    this.deps.control.seedSessionInfo(this.project, tab.session_info);
+    this.deps.control.seedSessionInfo(this.project, tab.session_info, infoMark);
     this.replayTurn(tab);
   }
 
