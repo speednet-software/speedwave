@@ -1215,14 +1215,11 @@ export class ChatStateService {
 
   private async setupTitleChangedListener(): Promise<void> {
     try {
-      await this.tauri.listen<ChatTitleChangedEvent>(
-        CHAT_TITLE_CHANGED_EVENT,
-        (event) => {
-          const change = event.payload;
-          this._tabs().get(change.tab_id)?.applyTitle(change.session_id, change.title);
-          this._lastTitleChange.set(change);
-        }
-      );
+      await this.tauri.listen<ChatTitleChangedEvent>(CHAT_TITLE_CHANGED_EVENT, (event) => {
+        const change = event.payload;
+        this._tabs().get(change.tab_id)?.applyTitle(change.session_id, change.title);
+        this._lastTitleChange.set(change);
+      });
     } catch (err) {
       this.log.warn(`[chat-state] Failed to listen for session title changes: ${String(err)}`);
     }
