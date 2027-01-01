@@ -1496,6 +1496,44 @@ describe('ChatStateService', () => {
         );
       });
 
+      it('leaves a card the module refused out of a saved order', async () => {
+        await startFresh();
+        const first = service.activeTabId();
+        const answer = mockTauri.invokeHandler;
+        let refused = '';
+        mockTauri.invokeHandler = async (cmd, args) => {
+          if (cmd === 'open_chat_card' && refused === '') {
+            refused = (args as { tabId: string }).tabId;
+            throw new Error('tab limit');
+          }
+          return answer(cmd, args);
+        };
+        const second = await service.openTab('test');
+        await settle();
+        const third = await service.openTab('test');
+        await settle();
+        expect(refused).toBe(second);
+
+        service.moveTab(third, 0);
+        await settle();
+
+        expect(invoked('reorder_chat_cards')).toEqual([{ tabIds: [third, first] }]);
+      });
+
+      it('leaves a closed card out of a saved order', async () => {
+        await startFresh();
+        const first = service.activeTabId();
+        const second = await service.openTab('test');
+        const third = await service.openTab('test');
+        await settle();
+
+        await service.requestCloseTab(second);
+        service.moveTab(third, 0);
+        await settle();
+
+        expect(invoked('reorder_chat_cards')).toEqual([{ tabIds: [third, first] }]);
+      });
+
       it('saves the last order once when a tab moves twice', async () => {
         await startFresh();
         const first = service.activeTabId();

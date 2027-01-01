@@ -134,6 +134,7 @@ export class ChatStateService {
   private _activeCardSent = '';
   private _reorderPending = false;
   private readonly _cardsKnown = new Set<string>();
+  private readonly _cardsAccepted = new Set<string>();
   private _restorePending = false;
   private _placeholder: ChatSessionStore | null = null;
   private readonly _heldCards = new Map<string, string>();
@@ -247,11 +248,11 @@ export class ChatStateService {
     const added = Array.from(tabs.values()).filter((store) => !this._cardsKnown.has(store.tabId));
     for (const store of added) {
       this._cardsKnown.add(store.tabId);
-      this.enqueueCardCall('open_chat_card', () =>
-        this._tabs().has(store.tabId)
-          ? openChatCard<void>(this.tauri, { tabId: store.tabId, project: store.project })
-          : Promise.resolve()
-      );
+      this.enqueueCardCall('open_chat_card', async () => {
+        if (!this._tabs().has(store.tabId)) return;
+        await openChatCard<void>(this.tauri, { tabId: store.tabId, project: store.project });
+        if (this._cardsKnown.has(store.tabId)) this._cardsAccepted.add(store.tabId);
+      });
     }
   }
 
@@ -269,7 +270,9 @@ export class ChatStateService {
     if (!this._reorderPending) return;
     this._reorderPending = false;
     this.enqueueCardCall('reorder_chat_cards', () =>
-      reorderChatCards<void>(this.tauri, { tabIds: Array.from(this._tabs().keys()) })
+      reorderChatCards<void>(this.tauri, {
+        tabIds: Array.from(this._tabs().keys()).filter((id) => this._cardsAccepted.has(id)),
+      })
     );
   }
 
@@ -317,6 +320,7 @@ export class ChatStateService {
     if (this._closeRequest() === tabId) this._closeRequest.set(null);
     this._heldCards.delete(tabId);
     this._cardsKnown.delete(tabId);
+    this._cardsAccepted.delete(tabId);
     const ids = Array.from(this._tabs().keys());
     const remaining = new Map(this._tabs());
     remaining.delete(tabId);
@@ -764,7 +768,10 @@ export class ChatStateService {
       );
       for (const card of missing.slice(cards.length)) this.dropSavedCard(card.card_id);
     }
-    for (const card of cards) this._cardsKnown.add(card.card_id);
+    for (const card of cards) {
+      this._cardsKnown.add(card.card_id);
+      this._cardsAccepted.add(card.card_id);
+    }
     const stores = cards.map((card) => {
       const store = new ChatSessionStore(card.card_id, card.project, this.deps);
       store.setResumeDecider(this._resumeDecider);
