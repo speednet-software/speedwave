@@ -8,10 +8,6 @@ use std::time::Duration;
 pub(crate) const MSG_TYPE_CONTROL_REQUEST: &str = "control_request";
 pub(crate) const MSG_TYPE_CONTROL_RESPONSE: &str = "control_response";
 
-pub(crate) const SESSION_INFO_EVENT: &str = "chat_session_info";
-
-pub(crate) const MODEL_SWITCH_FAILED_EVENT: &str = "chat_model_switch_failed";
-
 const SUBTYPE_INITIALIZE: &str = "initialize";
 const SUBTYPE_GET_USAGE: &str = "get_usage";
 const SUBTYPE_GET_CONTEXT_USAGE: &str = "get_context_usage";
@@ -385,53 +381,78 @@ pub(crate) fn generated_title(answer: &serde_json::Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// A model Claude Code lists.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ModelRow {
-    pub(crate) value: String,
+pub struct ModelRow {
+    /// Value.
+    pub value: String,
+    /// Resolved model.
     #[serde(default, rename(deserialize = "resolvedModel"))]
-    pub(crate) resolved_model: Option<String>,
+    pub resolved_model: Option<String>,
+    /// Display name.
     #[serde(default, rename(deserialize = "displayName"))]
-    pub(crate) display_name: String,
+    pub display_name: String,
+    /// Description.
     #[serde(default)]
-    pub(crate) description: String,
+    pub description: String,
+    /// Supports effort.
     #[serde(default, rename(deserialize = "supportsEffort"))]
-    pub(crate) supports_effort: bool,
+    pub supports_effort: bool,
+    /// Supported effort levels.
     #[serde(default, rename(deserialize = "supportedEffortLevels"))]
-    pub(crate) supported_effort_levels: Vec<String>,
+    pub supported_effort_levels: Vec<String>,
 }
 
+/// The account Claude Code runs under.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct AccountInfo {
+pub struct AccountInfo {
+    /// Subscription type.
     #[serde(default, rename(deserialize = "subscriptionType"))]
-    pub(crate) subscription_type: Option<String>,
+    pub subscription_type: Option<String>,
+    /// Api provider.
     #[serde(default, rename(deserialize = "apiProvider"))]
-    pub(crate) api_provider: Option<String>,
+    pub api_provider: Option<String>,
 }
 
+/// What Claude Code reports about a session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct SessionInfo {
-    pub(crate) models: Vec<ModelRow>,
+pub struct SessionInfo {
+    /// Models.
+    pub models: Vec<ModelRow>,
+    /// Account.
     #[serde(default)]
-    pub(crate) account: AccountInfo,
+    pub account: AccountInfo,
 }
 
+/// Whether the session info is available.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub(crate) enum SessionInfoState {
+pub enum SessionInfoState {
+    /// Unavailable.
     #[default]
     Unavailable,
+    /// Pending.
     Pending,
+    /// Ready.
     Ready {
+        /// Info.
         info: SessionInfo,
     },
 }
 
+/// How Claude Code answered a model switch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
-pub(crate) enum ModelSwitchOutcome {
+pub enum ModelSwitchOutcome {
+    /// Confirmed.
     Confirmed,
+    /// Unconfirmed.
     Unconfirmed,
-    Refused { reason: String },
+    /// Refused.
+    Refused {
+        /// Reason.
+        reason: String,
+    },
 }
 
 impl ModelSwitchOutcome {
@@ -447,12 +468,17 @@ impl ModelSwitchOutcome {
     }
 }
 
+/// A model switch Claude Code did not take.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct ModelSwitchFailedEvent {
-    pub(crate) project: String,
-    pub(crate) tab_id: String,
-    pub(crate) model: String,
-    pub(crate) reason: String,
+pub struct ModelSwitchFailedEvent {
+    /// Project.
+    pub project: String,
+    /// Tab id.
+    pub tab_id: String,
+    /// Model.
+    pub model: String,
+    /// Reason.
+    pub reason: String,
 }
 
 impl ModelSwitchOutcome {
@@ -469,11 +495,15 @@ impl ModelSwitchOutcome {
     }
 }
 
+/// A change of the session info of a project.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) struct SessionInfoEvent {
-    pub(crate) project: String,
-    pub(crate) tab_id: String,
-    pub(crate) status: SessionInfoState,
+pub struct SessionInfoEvent {
+    /// Project.
+    pub project: String,
+    /// Tab id.
+    pub tab_id: String,
+    /// Status.
+    pub status: SessionInfoState,
 }
 
 pub(crate) fn session_info_state_from(
@@ -488,80 +518,115 @@ pub(crate) fn session_info_state_from(
     }
 }
 
+/// A rate limit window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct RateWindow {
+pub struct RateWindow {
+    /// Utilization.
     #[serde(default)]
-    pub(crate) utilization: Option<f64>,
+    pub utilization: Option<f64>,
+    /// Resets at.
     #[serde(default)]
-    pub(crate) resets_at: Option<String>,
+    pub resets_at: Option<String>,
 }
 
+/// A rate limit window of one model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ModelScopedWindow {
-    pub(crate) display_name: String,
+pub struct ModelScopedWindow {
+    /// Display name.
+    pub display_name: String,
+    /// Utilization.
     #[serde(default)]
-    pub(crate) utilization: Option<f64>,
+    pub utilization: Option<f64>,
+    /// Resets at.
     #[serde(default)]
-    pub(crate) resets_at: Option<String>,
+    pub resets_at: Option<String>,
 }
 
+/// Usage beyond the plan.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ExtraUsage {
-    pub(crate) is_enabled: bool,
+pub struct ExtraUsage {
+    /// Is enabled.
+    pub is_enabled: bool,
+    /// Monthly limit.
     #[serde(default)]
-    pub(crate) monthly_limit: Option<f64>,
+    pub monthly_limit: Option<f64>,
+    /// Used credits.
     #[serde(default)]
-    pub(crate) used_credits: Option<f64>,
+    pub used_credits: Option<f64>,
+    /// Utilization.
     #[serde(default)]
-    pub(crate) utilization: Option<f64>,
+    pub utilization: Option<f64>,
+    /// Currency.
     #[serde(default)]
-    pub(crate) currency: Option<String>,
+    pub currency: Option<String>,
 }
 
+/// The rate limits of a plan.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct RateLimits {
+pub struct RateLimits {
+    /// Five hour.
     #[serde(default)]
-    pub(crate) five_hour: Option<RateWindow>,
+    pub five_hour: Option<RateWindow>,
+    /// Seven day.
     #[serde(default)]
-    pub(crate) seven_day: Option<RateWindow>,
+    pub seven_day: Option<RateWindow>,
+    /// Seven day opus.
     #[serde(default)]
-    pub(crate) seven_day_opus: Option<RateWindow>,
+    pub seven_day_opus: Option<RateWindow>,
+    /// Seven day sonnet.
     #[serde(default)]
-    pub(crate) seven_day_sonnet: Option<RateWindow>,
+    pub seven_day_sonnet: Option<RateWindow>,
+    /// Model scoped.
     #[serde(default)]
-    pub(crate) model_scoped: Vec<ModelScopedWindow>,
+    pub model_scoped: Vec<ModelScopedWindow>,
+    /// Extra usage.
     #[serde(default)]
-    pub(crate) extra_usage: Option<ExtraUsage>,
+    pub extra_usage: Option<ExtraUsage>,
 }
 
+/// The plan usage of an account.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct PlanUsage {
+pub struct PlanUsage {
+    /// Subscription type.
     #[serde(default)]
-    pub(crate) subscription_type: Option<String>,
-    pub(crate) rate_limits_available: bool,
+    pub subscription_type: Option<String>,
+    /// Rate limits available.
+    pub rate_limits_available: bool,
+    /// Rate limits.
     #[serde(default)]
-    pub(crate) rate_limits: Option<RateLimits>,
+    pub rate_limits: Option<RateLimits>,
 }
 
+/// What a context category holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum ContextKind {
+pub enum ContextKind {
+    /// Used.
     Used,
+    /// Free.
     Free,
+    /// Buffer.
     Buffer,
+    /// Deferred.
     Deferred,
+    /// Unknown.
     #[serde(other)]
     Unknown,
 }
 
+/// A part of the context window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ContextCategory {
-    pub(crate) name: String,
-    pub(crate) tokens: u64,
+pub struct ContextCategory {
+    /// Name.
+    pub name: String,
+    /// Tokens.
+    pub tokens: u64,
+    /// Is deferred.
     #[serde(default, rename(deserialize = "isDeferred"), skip_serializing)]
-    pub(crate) is_deferred: bool,
+    pub is_deferred: bool,
+    /// Kind.
     #[serde(default, skip_serializing)]
-    pub(crate) kind: Option<ContextKind>,
+    pub kind: Option<ContextKind>,
 }
 
 impl ContextCategory {
@@ -574,16 +639,22 @@ impl ContextCategory {
     }
 }
 
+/// The context window usage of a session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ContextUsage {
-    pub(crate) model: String,
+pub struct ContextUsage {
+    /// Model.
+    pub model: String,
+    /// Total tokens.
     #[serde(rename(deserialize = "totalTokens"))]
-    pub(crate) total_tokens: u64,
+    pub total_tokens: u64,
+    /// Max tokens.
     #[serde(rename(deserialize = "maxTokens"))]
-    pub(crate) max_tokens: u64,
-    pub(crate) percentage: f64,
+    pub max_tokens: u64,
+    /// Percentage.
+    pub percentage: f64,
+    /// Categories.
     #[serde(default)]
-    pub(crate) categories: Vec<ContextCategory>,
+    pub categories: Vec<ContextCategory>,
 }
 
 const FREE_SPACE_CATEGORY: &str = "Free space";
@@ -625,10 +696,10 @@ pub(crate) mod test_support {
     }
 
     pub(crate) const FIXTURE: &str =
-        include_str!("../tests/fixtures/cc-control-responses.sanitized.json");
+        include_str!("../../tests/fixtures/cc-control-responses.sanitized.json");
 
     pub(crate) const SESSION_TITLE_FIXTURE: &str =
-        include_str!("../tests/fixtures/cc-session-title.sanitized.json");
+        include_str!("../../tests/fixtures/cc-session-title.sanitized.json");
 }
 
 #[cfg(test)]
@@ -1560,66 +1631,6 @@ mod tests {
     }
 
     #[test]
-    fn control_payloads_match_ts_mirrors() {
-        use crate::ts_mirror::{rust_fields, ts_interface_fields};
-        let ts = include_str!("../../src/src/app/models/claude-control.ts");
-        let info = parse_session_info(&fixture()["run_A"]["initialize"]).unwrap();
-        let usage = parse_plan_usage(&usage_payload()).unwrap();
-        let limits = usage.rate_limits.clone().unwrap();
-        let context =
-            parse_context_usage(&fixture()["run_A"]["get_context_usage/claude-opus-5"]).unwrap();
-
-        assert_eq!(
-            rust_fields(&info.models[0]),
-            ts_interface_fields(ts, "ClaudeModelRow")
-        );
-        assert_eq!(
-            rust_fields(&info.account),
-            ts_interface_fields(ts, "ClaudeAccountInfo")
-        );
-        assert_eq!(
-            rust_fields(&info),
-            ts_interface_fields(ts, "ClaudeSessionInfo")
-        );
-        assert_eq!(
-            rust_fields(&usage),
-            ts_interface_fields(ts, "ClaudePlanUsage")
-        );
-        assert_eq!(
-            rust_fields(&limits),
-            ts_interface_fields(ts, "ClaudeRateLimits")
-        );
-        assert_eq!(
-            rust_fields(limits.five_hour.as_ref().unwrap()),
-            ts_interface_fields(ts, "ClaudeRateWindow")
-        );
-        assert_eq!(
-            rust_fields(&limits.model_scoped[0]),
-            ts_interface_fields(ts, "ClaudeModelScopedWindow")
-        );
-        assert_eq!(
-            rust_fields(limits.extra_usage.as_ref().unwrap()),
-            ts_interface_fields(ts, "ClaudeExtraUsage")
-        );
-        assert_eq!(
-            rust_fields(&context),
-            ts_interface_fields(ts, "ClaudeContextUsage")
-        );
-        assert_eq!(
-            rust_fields(&context.categories[0]),
-            ts_interface_fields(ts, "ClaudeContextCategory")
-        );
-        assert_eq!(
-            rust_fields(&SessionInfoEvent {
-                project: "p".to_string(),
-                tab_id: "t".to_string(),
-                status: SessionInfoState::Pending,
-            }),
-            ts_interface_fields(ts, "ClaudeSessionInfoEvent")
-        );
-    }
-
-    #[test]
     fn a_set_model_answer_maps_to_the_outcome_of_the_pick() {
         assert_eq!(
             ModelSwitchOutcome::of(Ok(serde_json::json!({}))),
@@ -1673,78 +1684,6 @@ mod tests {
         assert_eq!(
             ModelSwitchOutcome::failure(Err(ControlError::SessionEnded), timeout),
             Some(ControlError::SessionEnded.to_string())
-        );
-    }
-
-    #[test]
-    fn model_switch_failed_event_matches_ts_mirror() {
-        use crate::ts_mirror::{rust_fields, ts_interface_fields};
-        let ts = include_str!("../../src/src/app/models/claude-control.ts");
-        let event = ModelSwitchFailedEvent {
-            project: "p".to_string(),
-            tab_id: "t".to_string(),
-            model: "m".to_string(),
-            reason: "r".to_string(),
-        };
-        assert_eq!(
-            rust_fields(&event),
-            ts_interface_fields(ts, "ClaudeModelSwitchFailedEvent")
-        );
-        assert!(
-            ts.contains(&format!("'{MODEL_SWITCH_FAILED_EVENT}'")),
-            "claude-control.ts must name the {MODEL_SWITCH_FAILED_EVENT} event"
-        );
-    }
-
-    #[test]
-    fn model_switch_outcome_tags_match_ts_union() {
-        let ts = include_str!("../../src/src/app/models/claude-control.ts");
-        for outcome in [
-            ModelSwitchOutcome::Confirmed,
-            ModelSwitchOutcome::Unconfirmed,
-            ModelSwitchOutcome::Refused {
-                reason: String::new(),
-            },
-        ] {
-            let json = serde_json::to_value(&outcome).unwrap();
-            let tag = json["outcome"].as_str().unwrap();
-            assert!(
-                ts.contains(&format!("outcome: '{tag}'")),
-                "ModelSwitchOutcome must carry the '{tag}' outcome"
-            );
-        }
-        assert_eq!(
-            ts.matches("outcome: '").count(),
-            3,
-            "ModelSwitchOutcome has an outcome the Rust enum lacks"
-        );
-        assert!(ts.contains("outcome: 'refused'; reason: string"));
-    }
-
-    #[test]
-    fn session_info_state_tags_match_ts_union() {
-        let ts = include_str!("../../src/src/app/models/claude-control.ts");
-        let info = parse_session_info(&fixture()["run_A"]["initialize"]).unwrap();
-        for state in [
-            SessionInfoState::Unavailable,
-            SessionInfoState::Pending,
-            SessionInfoState::Ready { info },
-        ] {
-            let json = serde_json::to_value(&state).unwrap();
-            let tag = json["state"].as_str().unwrap();
-            assert!(
-                ts.contains(&format!("state: '{tag}'")),
-                "ClaudeSessionInfoState must carry the '{tag}' state"
-            );
-        }
-        assert_eq!(
-            ts.matches("state: '").count(),
-            3,
-            "ClaudeSessionInfoState has a state the Rust enum lacks"
-        );
-        assert!(
-            ts.contains(&format!("'{SESSION_INFO_EVENT}'")),
-            "claude-control.ts must name the {SESSION_INFO_EVENT} event"
         );
     }
 

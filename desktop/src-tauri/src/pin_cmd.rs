@@ -1,9 +1,10 @@
 use std::path::Path;
+use std::sync::Arc;
 
-use crate::chat_registry::SharedChatSessions;
 use crate::types::check_project;
+use speedwave_runtime::api::chat::{ensure_effort_pin_migrated, ChatService};
 use speedwave_runtime::api::claude_settings;
-use speedwave_runtime::api::settings::{self, ProjectSettings};
+use speedwave_runtime::api::settings;
 
 fn resolve_project_name(project_id: &str) -> Result<String, String> {
     check_project(project_id)?;
@@ -13,37 +14,6 @@ fn resolve_project_name(project_id: &str) -> Result<String, String> {
         .require_project(project_id)
         .map_err(|e| e.to_string())?;
     Ok(project.name.clone())
-}
-
-pub(crate) fn ensure_effort_pin_migrated(project_name: &str) -> Result<(), String> {
-    let data_dir = speedwave_runtime::api::consts::data_dir();
-    crate::settings_edit::edit_project(project_name, |stored| {
-        migrate_legacy_effort_pin(stored, data_dir, project_name);
-        Ok(())
-    })
-}
-
-fn migrate_legacy_effort_pin(
-    stored: &mut ProjectSettings,
-    data_dir: &std::path::Path,
-    project_name: &str,
-) {
-    match claude_settings::take_legacy_effort_pin(data_dir, project_name) {
-        Err(e) => {
-            log::warn!("legacy effort pin migration skipped for {project_name}: {e}");
-        }
-        Ok(legacy) => match (&stored.effort_pin, legacy) {
-            (Some(pin), Some(stale)) => log::info!(
-                "dropped the stale settings.json effortLevel {stale} for {project_name}; the effort pin {pin} stays authoritative"
-            ),
-            (None, Some(level))
-                if speedwave_runtime::api::defaults::EFFORT_LEVELS.contains(&level.as_str()) =>
-            {
-                stored.effort_pin = Some(level);
-            }
-            _ => {}
-        },
-    }
 }
 
 pub(crate) fn validate_effort_level(level: &str) -> Result<(), String> {
@@ -90,17 +60,19 @@ fn get_model_hint_in(data_dir: &Path, project: &str) -> Option<String> {
         .map(|pin| speedwave_runtime::api::defaults::resolve_model_alias(&pin))
         .filter(|model| model.starts_with("claude-"));
     pin.or_else(|| {
-        crate::history::last_session_model_impl(data_dir, project, |m| m.starts_with("claude-"))
+        speedwave_runtime::api::chat::last_session_model_impl(data_dir, project, |m| {
+            m.starts_with("claude-")
+        })
     })
 }
 
-fn picker_wire_ids(registry: &SharedChatSessions, project_name: &str) -> Vec<String> {
+fn picker_wire_ids(chat: &ChatService, project_name: &str) -> Vec<String> {
     settings::load(project_name)
         .map_err(|e| e.to_string())
         .and_then(|loaded| {
             let mut project_settings = loaded.settings;
             crate::llm_cmd::restrict_to_llm_policy(&mut project_settings)?;
-            crate::model_picker::picker_for(&project_settings, registry, project_name)
+            crate::model_picker::picker_for(&project_settings, chat, project_name)
         })
         .ok()
         .flatten()
@@ -108,17 +80,13 @@ fn picker_wire_ids(registry: &SharedChatSessions, project_name: &str) -> Vec<Str
         .unwrap_or_default()
 }
 
-fn set_model_pin_inner(
-    project_id: &str,
-    model: &str,
-    registry: &SharedChatSessions,
-) -> Result<(), String> {
+fn set_model_pin_inner(project_id: &str, model: &str, chat: &ChatService) -> Result<(), String> {
     let project_name = resolve_project_name(project_id)?;
     claude_settings::set_model_pin(
         speedwave_runtime::api::consts::data_dir(),
         &project_name,
         model,
-        &picker_wire_ids(registry, &project_name),
+        &picker_wire_ids(chat, &project_name),
     )
 }
 
@@ -126,7 +94,7 @@ fn set_model_pin_inner(
 pub(crate) fn set_model_pin(
     project_id: String,
     model: String,
-    state: tauri::State<'_, SharedChatSessions>,
+    state: tauri::State<'_, Arc<ChatService>>,
 ) -> Result<(), String> {
     set_model_pin_inner(&project_id, &model, state.inner())
 }
@@ -173,30 +141,16 @@ mod tests {
     }
 
     fn write_transcript_session(data_dir: &Path, project: &str, model: &str) {
-        let dir = crate::history::sessions_dir_impl(data_dir, project);
+        let dir = speedwave_runtime::api::claude_home::claude_home_dir(data_dir, project)
+            .join(".claude")
+            .join("projects")
+            .join("-workspace");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("s1.jsonl"),
             format!(r#"{{"type":"system","subtype":"init","model":"{model}"}}"#),
         )
         .unwrap();
-    }
-
-    fn pinned(pin: Option<&str>) -> ProjectSettings {
-        ProjectSettings {
-            effort_pin: pin.map(str::to_string),
-            ..Default::default()
-        }
-    }
-
-    fn migrated(data_dir: &Path, pin: Option<&str>) -> ProjectSettings {
-        let mut stored = pinned(pin);
-        migrate_legacy_effort_pin(&mut stored, data_dir, "proj");
-        stored
-    }
-
-    fn settings_value(path: &Path) -> serde_json::Value {
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
     #[test]
@@ -242,8 +196,8 @@ mod tests {
         assert_eq!(get_err, resolve_project_name("").unwrap_err());
     }
 
-    fn no_session() -> SharedChatSessions {
-        crate::chat_registry::test_support::registry_with("proj").0
+    fn no_session() -> Arc<ChatService> {
+        crate::chat_host::test_service()
     }
 
     #[test]
@@ -320,119 +274,6 @@ mod tests {
     }
 
     #[test]
-    fn migration_takes_over_the_legacy_effort_level_and_removes_the_key() {
-        let tmp = tempfile::tempdir().unwrap();
-        let settings_path = write_settings(tmp.path(), "proj", r#"{"effortLevel":"xhigh"}"#);
-
-        let stored = migrated(tmp.path(), None);
-
-        assert_eq!(stored.effort_pin.as_deref(), Some("xhigh"));
-        assert!(settings_value(&settings_path).get("effortLevel").is_none());
-    }
-
-    #[test]
-    fn migration_removes_the_legacy_key_and_keeps_an_existing_pin() {
-        let tmp = tempfile::tempdir().unwrap();
-        let settings_path = write_settings(
-            tmp.path(),
-            "proj",
-            r#"{"effortLevel":"high","model":"claude-sonnet-5","hooks":{"PreToolUse":[]}}"#,
-        );
-
-        let stored = migrated(tmp.path(), Some("low"));
-
-        assert_eq!(
-            stored.effort_pin.as_deref(),
-            Some("low"),
-            "an existing pin outranks the legacy file"
-        );
-        assert_eq!(
-            settings_value(&settings_path),
-            serde_json::json!({"model":"claude-sonnet-5","hooks":{"PreToolUse":[]}}),
-            "the legacy key is removed and every other key survives"
-        );
-    }
-
-    #[test]
-    fn migration_with_a_pin_removes_every_legacy_value_shape() {
-        for legacy in [r#""xhigh""#, r#""max""#, r#""bogus""#, r#""""#, "5", "null"] {
-            let tmp = tempfile::tempdir().unwrap();
-            let settings_path = write_settings(
-                tmp.path(),
-                "proj",
-                &format!(r#"{{"effortLevel":{legacy}}}"#),
-            );
-
-            let stored = migrated(tmp.path(), Some("low"));
-
-            assert_eq!(stored.effort_pin.as_deref(), Some("low"), "legacy {legacy}");
-            assert!(
-                settings_value(&settings_path).get("effortLevel").is_none(),
-                "legacy value {legacy}"
-            );
-        }
-    }
-
-    #[test]
-    fn migration_drops_an_unknown_legacy_level_without_pinning_it() {
-        let tmp = tempfile::tempdir().unwrap();
-        let settings_path = write_settings(tmp.path(), "proj", r#"{"effortLevel":"bogus"}"#);
-
-        let stored = migrated(tmp.path(), None);
-
-        assert_eq!(stored.effort_pin, None);
-        assert!(settings_value(&settings_path).get("effortLevel").is_none());
-    }
-
-    #[test]
-    fn migration_with_a_pin_leaves_a_file_without_the_key_untouched() {
-        let tmp = tempfile::tempdir().unwrap();
-        let settings_path = write_settings(tmp.path(), "proj", r#"{"model":"claude-sonnet-5"}"#);
-
-        migrated(tmp.path(), Some("low"));
-
-        assert_eq!(
-            std::fs::read_to_string(&settings_path).unwrap(),
-            r#"{"model":"claude-sonnet-5"}"#
-        );
-    }
-
-    #[test]
-    fn migration_skips_a_malformed_settings_file_without_failing() {
-        for pin in [Some("low"), None] {
-            let tmp = tempfile::tempdir().unwrap();
-            let settings_path = write_settings(tmp.path(), "proj", "not json");
-
-            let stored = migrated(tmp.path(), pin);
-
-            assert_eq!(stored.effort_pin.as_deref(), pin);
-            assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), "not json");
-        }
-    }
-
-    #[test]
-    fn migration_is_idempotent() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_settings(tmp.path(), "proj", r#"{"effortLevel":"low"}"#);
-
-        let mut stored = pinned(None);
-        migrate_legacy_effort_pin(&mut stored, tmp.path(), "proj");
-        migrate_legacy_effort_pin(&mut stored, tmp.path(), "proj");
-
-        assert_eq!(stored.effort_pin.as_deref(), Some("low"));
-    }
-
-    #[test]
-    fn migration_without_a_legacy_key_is_a_noop() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(migrated(tmp.path(), None).effort_pin, None);
-        assert_eq!(
-            migrated(tmp.path(), Some("high")).effort_pin.as_deref(),
-            Some("high")
-        );
-    }
-
-    #[test]
     fn get_model_hint_in_shows_an_unrecognized_claude_pin_verbatim_never_default() {
         let tmp = tempfile::tempdir().unwrap();
         write_model_pin(tmp.path(), "proj", "claude-mystery-9");
@@ -458,15 +299,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_model_pin(tmp.path(), "proj", "llama3.3");
         assert_eq!(get_model_hint_in(tmp.path(), "proj"), None);
-    }
-
-    fn write_settings(data_dir: &Path, project: &str, contents: &str) -> std::path::PathBuf {
-        let path = speedwave_runtime::api::claude_home::claude_home_dir(data_dir, project)
-            .join(".claude")
-            .join("settings.json");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, contents).unwrap();
-        path
     }
 
     #[test]

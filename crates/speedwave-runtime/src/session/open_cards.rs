@@ -31,7 +31,7 @@ pub struct OpenCards {
 }
 
 /// Reads the saved open cards; a missing, unreadable or malformed file gives no cards.
-pub fn read_open_cards(data_dir: &Path) -> OpenCards {
+pub(crate) fn read_open_cards(data_dir: &Path) -> OpenCards {
     let read = speedwave_fs::read_regular_file_no_follow(&open_cards_path(data_dir));
     let saved = read.unwrap_or_else(|e| {
         log::warn!("open cards file not read: {e}");
@@ -47,7 +47,7 @@ pub fn read_open_cards(data_dir: &Path) -> OpenCards {
 }
 
 /// Replaces the saved open cards atomically; the file is readable by its owner only.
-pub fn write_open_cards(data_dir: &Path, cards: &OpenCards) -> anyhow::Result<()> {
+pub(crate) fn write_open_cards(data_dir: &Path, cards: &OpenCards) -> anyhow::Result<()> {
     let text = serde_json::to_string(cards)?;
     speedwave_fs::write_restricted_file_atomic(&open_cards_path(data_dir), &text)
 }

@@ -3,69 +3,116 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
+use crate::consts;
 use serde::{Deserialize, Serialize};
-use speedwave_runtime::api::consts;
 
+/// A conversation in the history list.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ConversationSummary {
+    /// Session id.
     pub session_id: String,
+    /// Timestamp.
     pub timestamp: Option<String>,
+    /// Title.
     pub title: Option<String>,
+    /// Preview.
     pub preview: String,
+    /// Message count.
     pub message_count: usize,
 }
 
+/// A block of a history message.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "type")]
 pub enum MessageBlock {
+    /// Text.
     #[serde(rename = "text")]
-    Text { content: String },
+    Text {
+        /// Content.
+        content: String,
+    },
+    /// Thinking.
     #[serde(rename = "thinking")]
-    Thinking { content: String },
+    Thinking {
+        /// Content.
+        content: String,
+    },
+    /// Tool use.
     #[serde(rename = "tool_use")]
     ToolUse {
+        /// Tool id.
         tool_id: String,
+        /// Tool name.
         tool_name: String,
+        /// Input.
         input: String,
+        /// Result.
         result: Option<String>,
+        /// Is error.
         is_error: bool,
+        /// Activities.
         #[serde(default)]
-        activities: Vec<crate::chat::SubagentCall>,
+        activities: Vec<crate::chat::session::SubagentCall>,
     },
+    /// Error.
     #[serde(rename = "error")]
-    Error { content: String },
+    Error {
+        /// Content.
+        content: String,
+    },
+    /// Control chip.
     #[serde(rename = "control_chip")]
-    ControlChip { command: String, argument: String },
+    ControlChip {
+        /// Command.
+        command: String,
+        /// Argument.
+        argument: String,
+    },
+    /// Turn origin.
     #[serde(rename = "turn_origin")]
-    TurnOrigin { origin: crate::chat::TurnOrigin },
+    TurnOrigin {
+        /// Origin.
+        origin: crate::chat::session::TurnOrigin,
+    },
 }
 
+/// A message of a conversation.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ConversationMessage {
+    /// Role.
     pub role: String,
+    /// Content.
     pub content: String,
+    /// Blocks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocks: Option<Vec<MessageBlock>>,
+    /// Timestamp.
     pub timestamp: Option<String>,
+    /// Uuid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uuid: Option<String>,
+    /// Model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Usage.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub usage: Option<crate::chat::TurnUsage>,
+    pub usage: Option<crate::chat::session::TurnUsage>,
+    /// Response ids.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_ids: Option<Vec<String>>,
 }
 
+/// The messages of a conversation.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ConversationTranscript {
+    /// Session id.
     pub session_id: String,
+    /// Messages.
     pub messages: Vec<ConversationMessage>,
 }
 
 pub(crate) fn sessions_dir_impl(data_dir: &Path, project: &str) -> PathBuf {
-    let projects_dir =
-        speedwave_runtime::api::claude_home::claude_config_dir(data_dir, project).join("projects");
+    let projects_dir = crate::claude_home::claude_config_dir(data_dir, project).join("projects");
     resolve_workspace_dir(&projects_dir)
 }
 
@@ -107,8 +154,9 @@ fn resolve_workspace_dir(projects_dir: &Path) -> PathBuf {
     default
 }
 
+/// Checks that an id has the shape of a session id.
 pub fn validate_session_id(id: &str) -> anyhow::Result<()> {
-    if !speedwave_runtime::api::session::is_session_id(id) {
+    if !crate::session::is_session_id(id) {
         anyhow::bail!("invalid session id: expected UUID format");
     }
     Ok(())
@@ -137,7 +185,7 @@ impl TranscriptDedupe {
         msg: &ConversationMessage,
         position: usize,
     ) -> bool {
-        let tool_ids: Vec<(usize, &str)> = if crate::chat::is_sidechain_event(parsed) {
+        let tool_ids: Vec<(usize, &str)> = if crate::chat::session::is_sidechain_event(parsed) {
             Vec::new()
         } else {
             msg.blocks
@@ -218,18 +266,18 @@ impl HeadTally {
 }
 
 fn counted_candidate(line: &str) -> Option<(serde_json::Value, ConversationMessage)> {
-    let parsed = parse_jsonl_line(line).filter(|p| !crate::chat::is_sidechain_event(p));
+    let parsed = parse_jsonl_line(line).filter(|p| !crate::chat::session::is_sidechain_event(p));
     let msg = parsed.as_ref().and_then(parse_jsonl_entry);
     parsed.zip(msg)
 }
 
 fn is_control_chip_user(msg: &ConversationMessage) -> bool {
-    msg.role == "user"
-        && speedwave_runtime::api::slash::parse_control_command(&msg.content).is_some()
+    msg.role == "user" && crate::slash::parse_control_command(&msg.content).is_some()
 }
 
 fn is_synthetic_chip_reply(msg: &ConversationMessage) -> bool {
-    msg.role == "assistant" && msg.model.as_deref() == Some(crate::session_model::SYNTHETIC_MODEL)
+    msg.role == "assistant"
+        && msg.model.as_deref() == Some(crate::chat::session_model::SYNTHETIC_MODEL)
 }
 
 fn parse_jsonl_entry(parsed: &serde_json::Value) -> Option<ConversationMessage> {
@@ -347,20 +395,22 @@ fn scan_tail(path: &Path) -> std::io::Result<TailScan> {
     Ok(TailScan { timestamp, titles })
 }
 
-fn self_started_turn_origin(parsed: &serde_json::Value) -> Option<crate::chat::TurnOrigin> {
+fn self_started_turn_origin(
+    parsed: &serde_json::Value,
+) -> Option<crate::chat::session::TurnOrigin> {
     if parsed["promptSource"].as_str() != Some("system") {
         return None;
     }
     match parsed["turnOrigin"].as_str()? {
-        "scheduled" => Some(crate::chat::TurnOrigin::Scheduled),
-        "task_notification" => Some(crate::chat::TurnOrigin::TaskNotification),
+        "scheduled" => Some(crate::chat::session::TurnOrigin::Scheduled),
+        "task_notification" => Some(crate::chat::session::TurnOrigin::TaskNotification),
         _ => None,
     }
 }
 
 fn turn_origin_message(
     parsed: &serde_json::Value,
-    origin: crate::chat::TurnOrigin,
+    origin: crate::chat::session::TurnOrigin,
 ) -> ConversationMessage {
     ConversationMessage {
         role: "user".to_string(),
@@ -424,7 +474,7 @@ fn command_line_from_synthetic_entry(parsed: &serde_json::Value, is_meta: bool) 
     } else {
         format!("{name} {args}")
     };
-    let is_control = speedwave_runtime::api::slash::parse_control_command(&line).is_some();
+    let is_control = crate::slash::parse_control_command(&line).is_some();
     (is_control || !is_meta).then_some(line)
 }
 
@@ -560,7 +610,7 @@ fn parse_assistant_message(parsed: &serde_json::Value) -> Option<ConversationMes
     }
 
     let model = message["model"].as_str().map(String::from);
-    let main_thread = !crate::chat::is_sidechain_event(parsed);
+    let main_thread = !crate::chat::session::is_sidechain_event(parsed);
     let response_id = message["id"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -571,7 +621,7 @@ fn parse_assistant_message(parsed: &serde_json::Value) -> Option<ConversationMes
             Some(response_id.into_iter().collect::<Vec<_>>()),
             message
                 .get("usage")
-                .and_then(crate::chat::turn_usage_from_jsonl),
+                .and_then(crate::chat::session::turn_usage_from_jsonl),
         )
     } else {
         (line_uuid, None, None)
@@ -653,7 +703,7 @@ fn attach_tool_results(
     let Some(blocks) = parsed["message"]["content"].as_array() else {
         return;
     };
-    let main_thread = !crate::chat::is_sidechain_event(parsed);
+    let main_thread = !crate::chat::session::is_sidechain_event(parsed);
     for block in blocks
         .iter()
         .filter(|b| b["type"].as_str() == Some("tool_result"))
@@ -670,7 +720,7 @@ fn attach_tool_results(
             Some(MessageBlock::ToolUse {
                 result, is_error, ..
             }) => {
-                *result = Some(crate::chat::tool_result_text(block));
+                *result = Some(crate::chat::session::tool_result_text(block));
                 *is_error = block["is_error"].as_bool().unwrap_or(false);
             }
             _ => log::debug!(
@@ -682,8 +732,10 @@ fn attach_tool_results(
 
 const MAX_TRANSCRIPT_LINES: usize = 10_000;
 
-fn read_subagent_calls(session_dir: &Path) -> HashMap<String, Vec<crate::chat::SubagentCall>> {
-    let mut by_parent: HashMap<String, Vec<crate::chat::SubagentCall>> = HashMap::new();
+fn read_subagent_calls(
+    session_dir: &Path,
+) -> HashMap<String, Vec<crate::chat::session::SubagentCall>> {
+    let mut by_parent: HashMap<String, Vec<crate::chat::session::SubagentCall>> = HashMap::new();
     let Ok(entries) = fs::read_dir(session_dir.join("subagents")) else {
         return by_parent;
     };
@@ -726,7 +778,7 @@ fn read_subagent_calls(session_dir: &Path) -> HashMap<String, Vec<crate::chat::S
             .map_while(Result::ok)
             .filter_map(|line| parse_jsonl_line(&line))
             .filter(|parsed| parsed["type"].as_str() == Some("assistant"))
-            .flat_map(|parsed| crate::chat::subagent_calls(&parsed));
+            .flat_map(|parsed| crate::chat::session::subagent_calls(&parsed));
         by_parent.entry(parent).or_default().extend(calls);
     }
     by_parent
@@ -734,7 +786,7 @@ fn read_subagent_calls(session_dir: &Path) -> HashMap<String, Vec<crate::chat::S
 
 fn attach_subagent_calls(
     messages: &mut [ConversationMessage],
-    mut by_parent: HashMap<String, Vec<crate::chat::SubagentCall>>,
+    mut by_parent: HashMap<String, Vec<crate::chat::session::SubagentCall>>,
 ) {
     for message in messages {
         for block in message.blocks.iter_mut().flatten() {
@@ -766,7 +818,7 @@ fn fold_history_control_chips(messages: &mut Vec<ConversationMessage>) {
     while i < messages.len() {
         let chip = match messages[i].blocks.as_deref() {
             Some([MessageBlock::Text { content }]) if is_control_chip_user(&messages[i]) => {
-                speedwave_runtime::api::slash::parse_control_command(content)
+                crate::slash::parse_control_command(content)
                     .map(|(command, argument)| (command.to_string(), argument.to_string()))
             }
             _ => None,
@@ -785,7 +837,7 @@ fn fold_history_control_chips(messages: &mut Vec<ConversationMessage>) {
     }
 }
 
-pub fn list_conversations(project: &str) -> anyhow::Result<Vec<ConversationSummary>> {
+pub(crate) fn list_conversations(project: &str) -> anyhow::Result<Vec<ConversationSummary>> {
     list_conversations_impl(consts::data_dir(), project)
 }
 
@@ -852,10 +904,7 @@ fn list_conversations_impl(
             continue;
         }
 
-        if head_saw_whole_file
-            && user_message_count == 1
-            && speedwave_runtime::api::slash::is_bare_slash(&preview)
-        {
+        if head_saw_whole_file && user_message_count == 1 && crate::slash::is_bare_slash(&preview) {
             continue;
         }
 
@@ -1025,14 +1074,53 @@ fn is_turn_origin_message(msg: &ConversationMessage) -> bool {
     )
 }
 
-pub fn get_conversation(project: &str, session_id: &str) -> anyhow::Result<ConversationTranscript> {
-    get_conversation_impl(consts::data_dir(), project, session_id)
+pub(crate) fn get_conversation(
+    project: &str,
+    session_id: &str,
+    until_offset: Option<u64>,
+) -> anyhow::Result<ConversationTranscript> {
+    get_conversation_impl(consts::data_dir(), project, session_id, until_offset)
+}
+
+pub(crate) fn transcript_len_impl(data_dir: &Path, project: &str, session_id: &str) -> Option<u64> {
+    let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
+    match fs::metadata(path) {
+        Ok(meta) => Some(meta.len()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+        Err(_) => None,
+    }
+}
+
+struct LinesBefore<R> {
+    lines: std::io::Split<R>,
+    offset: u64,
+    until: Option<u64>,
+}
+
+impl<R: BufRead> Iterator for LinesBefore<R> {
+    type Item = std::io::Result<String>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let past = self.until.is_some_and(|limit| self.offset >= limit);
+        let raw = if past { None } else { self.lines.next() };
+        raw.map(|raw| {
+            raw.and_then(|mut bytes| {
+                self.offset += bytes.len() as u64 + 1;
+                if bytes.last() == Some(&b'\r') {
+                    bytes.pop();
+                }
+                String::from_utf8(bytes)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            })
+        })
+    }
 }
 
 fn get_conversation_impl(
     data_dir: &Path,
     project: &str,
     session_id: &str,
+    until_offset: Option<u64>,
 ) -> anyhow::Result<ConversationTranscript> {
     validate_session_id(session_id)?;
 
@@ -1040,16 +1128,20 @@ fn get_conversation_impl(
     let file = fs::File::open(&path)
         .map_err(|e| anyhow::anyhow!("cannot read session {session_id}: {e}"))?;
 
-    let reader = BufReader::new(file);
+    let lines = LinesBefore {
+        lines: BufReader::new(file).split(b'\n'),
+        offset: 0,
+        until: until_offset,
+    };
     let mut messages: Vec<ConversationMessage> = Vec::new();
     let mut dedupe = TranscriptDedupe::default();
-    for line in reader.lines().take(MAX_TRANSCRIPT_LINES) {
+    for line in lines.take(MAX_TRANSCRIPT_LINES) {
         let line = line.map_err(|e| anyhow::anyhow!("io error reading session: {e}"))?;
         let Some(parsed) = parse_jsonl_line(&line) else {
             continue;
         };
         attach_tool_results(&parsed, &mut messages, &dedupe.calls);
-        if crate::chat::is_sidechain_event(&parsed) {
+        if crate::chat::session::is_sidechain_event(&parsed) {
             continue;
         }
         if let Some(msg) = parse_jsonl_entry(&parsed) {
@@ -1119,7 +1211,7 @@ fn absorb_response(turn: &mut ConversationMessage, next: ConversationMessage) {
     turn.model = next.model.or(turn.model.take());
 }
 
-pub fn get_project_memory(project: &str) -> anyhow::Result<String> {
+pub(crate) fn get_project_memory(project: &str) -> anyhow::Result<String> {
     get_project_memory_impl(consts::data_dir(), project)
 }
 
@@ -1134,7 +1226,7 @@ fn get_project_memory_impl(data_dir: &Path, project: &str) -> anyhow::Result<Str
     }
 }
 
-pub fn delete_conversation(project: &str, session_id: &str) -> anyhow::Result<()> {
+pub(crate) fn delete_conversation(project: &str, session_id: &str) -> anyhow::Result<()> {
     delete_conversation_impl(consts::data_dir(), project, session_id)
 }
 
@@ -1153,19 +1245,19 @@ fn delete_conversation_impl(
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct ResumeSnapshot {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cache_write_tokens: u64,
-    pub total_cost: Option<f64>,
-    pub model: Option<String>,
-    pub context_usage: Option<crate::chat::TurnUsage>,
+pub(crate) struct ResumeSnapshot {
+    pub(crate) input_tokens: u64,
+    pub(crate) output_tokens: u64,
+    pub(crate) cache_read_tokens: u64,
+    pub(crate) cache_write_tokens: u64,
+    pub(crate) total_cost: Option<f64>,
+    pub(crate) model: Option<String>,
+    pub(crate) context_usage: Option<crate::chat::session::TurnUsage>,
 }
 
 impl ResumeSnapshot {
-    pub(crate) fn usage(&self) -> crate::chat::TurnUsage {
-        crate::chat::TurnUsage {
+    pub(crate) fn usage(&self) -> crate::chat::session::TurnUsage {
+        crate::chat::session::TurnUsage {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             cache_read_tokens: self.cache_read_tokens,
@@ -1173,7 +1265,7 @@ impl ResumeSnapshot {
         }
     }
 
-    fn with_usage(usage: crate::chat::TurnUsage) -> Self {
+    fn with_usage(usage: crate::chat::session::TurnUsage) -> Self {
         Self {
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
@@ -1184,13 +1276,17 @@ impl ResumeSnapshot {
     }
 }
 
-pub fn compute_resume_snapshot(project: &str, session_id: &str) -> anyhow::Result<ResumeSnapshot> {
+pub(crate) fn compute_resume_snapshot(
+    project: &str,
+    session_id: &str,
+) -> anyhow::Result<ResumeSnapshot> {
     compute_resume_snapshot_impl(consts::data_dir(), project, session_id)
 }
 
 const LAST_SESSION_MODEL_SCAN_CAP: usize = 20;
 
-pub(crate) fn last_session_model_impl(
+/// Returns the model of the newest session that `accept` takes.
+pub fn last_session_model_impl(
     data_dir: &Path,
     project: &str,
     accept: impl Fn(&str) -> bool,
@@ -1232,7 +1328,7 @@ fn session_start_model(path: &Path) -> Option<String> {
             _ => None,
         };
         match model {
-            Some(m) if !m.is_empty() && m != crate::session_model::SYNTHETIC_MODEL => {
+            Some(m) if !m.is_empty() && m != crate::chat::session_model::SYNTHETIC_MODEL => {
                 return Some(m.to_string());
             }
             _ => {}
@@ -1369,11 +1465,11 @@ impl CostState {
                 .all(|(model, usage)| is_model_usage_key(model) && usage.is_valid())
     }
 
-    fn usage(&self) -> crate::chat::TurnUsage {
+    fn usage(&self) -> crate::chat::session::TurnUsage {
         let total = |count: fn(&CostStateModelUsage) -> f64| -> u64 {
             self.model_usage.values().map(count).sum::<f64>().round() as u64
         };
-        crate::chat::TurnUsage {
+        crate::chat::session::TurnUsage {
             input_tokens: total(|u| u.input_tokens),
             output_tokens: total(|u| u.output_tokens),
             cache_read_tokens: total(|u| u.cache_read_input_tokens),
@@ -1466,8 +1562,8 @@ fn resume_snapshot_from_end(
 
     let mut cost_state: Option<CostState> = None;
     let mut cost_state_model: Option<String> = None;
-    let mut context_usage: Option<crate::chat::TurnUsage> = None;
-    let mut tracker = crate::session_model::SessionModelTracker::default();
+    let mut context_usage: Option<crate::chat::session::TurnUsage> = None;
+    let mut tracker = crate::chat::session_model::SessionModelTracker::default();
 
     for_each_line_from_end(file, chunk_bytes, |raw_line| {
         let decoded = String::from_utf8_lossy(raw_line);
@@ -1495,15 +1591,16 @@ fn resume_snapshot_from_end(
                     }
                 }
             }
-            "assistant" if !crate::chat::is_sidechain_event(&parsed) => {
+            "assistant" if !crate::chat::session::is_sidechain_event(&parsed) => {
                 if tracker.resolve().is_none() {
                     if let Some(model) = parsed["message"]["model"].as_str() {
                         tracker.observe_assistant(model);
                     }
                 }
                 if context_usage.is_none() {
-                    context_usage = crate::chat::turn_usage_from_jsonl(&parsed["message"]["usage"])
-                        .filter(|u| *u != crate::chat::TurnUsage::default());
+                    context_usage =
+                        crate::chat::session::turn_usage_from_jsonl(&parsed["message"]["usage"])
+                            .filter(|u| *u != crate::chat::session::TurnUsage::default());
                 }
             }
             _ => {}
@@ -1603,7 +1700,7 @@ mod tests {
         let mut messages = vec![
             user_msg("u1", "/model claude-sonnet-5"),
             assistant_msg(
-                Some(crate::session_model::SYNTHETIC_MODEL),
+                Some(crate::chat::session_model::SYNTHETIC_MODEL),
                 "Set model to claude-sonnet-5",
             ),
             assistant_msg(Some("claude-sonnet-5"), "Hello!"),
@@ -1626,7 +1723,7 @@ mod tests {
         let mut messages = vec![
             user_msg("u1", "hello"),
             assistant_msg(
-                Some(crate::session_model::SYNTHETIC_MODEL),
+                Some(crate::chat::session_model::SYNTHETIC_MODEL),
                 "unrelated synthetic reply",
             ),
         ];
@@ -1691,7 +1788,7 @@ mod tests {
             ("user", None, "/model claude-sonnet-5"),
             (
                 "assistant",
-                Some(crate::session_model::SYNTHETIC_MODEL),
+                Some(crate::chat::session_model::SYNTHETIC_MODEL),
                 "Set model to claude-sonnet-5",
             ),
             ("user", None, "what is 2+2?"),
@@ -1720,8 +1817,7 @@ mod tests {
             if *role != "user" {
                 continue;
             }
-            let live_path_is_chip =
-                speedwave_runtime::api::slash::parse_control_command(text).is_some();
+            let live_path_is_chip = crate::slash::parse_control_command(text).is_some();
             let history_side_msg = history_side
                 .iter()
                 .find(|m| m.role == "user" && m.content == *text);
@@ -1743,7 +1839,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let workspace = tmp
             .path()
-            .join(speedwave_runtime::api::consts::CLAUDE_HOME_SUBDIR)
+            .join(crate::consts::CLAUDE_HOME_SUBDIR)
             .join("acme")
             .join(".claude")
             .join("projects")
@@ -1854,7 +1950,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let custom_ws = tmp
             .path()
-            .join(speedwave_runtime::api::consts::CLAUDE_HOME_SUBDIR)
+            .join(crate::consts::CLAUDE_HOME_SUBDIR)
             .join("proj")
             .join(".claude")
             .join("projects")
@@ -1872,7 +1968,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let custom_ws = tmp
             .path()
-            .join(speedwave_runtime::api::consts::CLAUDE_HOME_SUBDIR)
+            .join(crate::consts::CLAUDE_HOME_SUBDIR)
             .join("proj")
             .join(".claude")
             .join("projects")
@@ -2329,7 +2425,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(transcript.messages.len(), 2);
         assert_eq!(transcript.messages[0].role, "user");
         assert_eq!(transcript.messages[0].content, "real question");
@@ -2353,7 +2449,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(
             transcript.messages.len(),
             3,
@@ -2388,7 +2484,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(transcript.messages.len(), 1);
         match &transcript.messages[0].blocks.as_ref().unwrap()[0] {
             MessageBlock::ControlChip { command, argument } => {
@@ -2419,7 +2515,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(transcript.messages.len(), 3);
         match &transcript.messages[0].blocks.as_ref().unwrap()[0] {
             MessageBlock::ControlChip { command, argument } => {
@@ -2458,7 +2554,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         let shapes: Vec<String> = transcript
             .messages
             .iter()
@@ -2496,7 +2592,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(transcript.messages.len(), 1);
         match &transcript.messages[0].blocks.as_ref().unwrap()[0] {
             MessageBlock::ControlChip { command, argument } => {
@@ -2529,7 +2625,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         let contents: Vec<&str> = transcript
             .messages
             .iter()
@@ -2574,7 +2670,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         let contents: Vec<&str> = transcript
             .messages
             .iter()
@@ -2643,7 +2739,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(transcript.messages.len(), 1);
         assert_eq!(
             transcript.messages[0].content,
@@ -3325,7 +3421,7 @@ mod tests {
             ],
         );
 
-        let result = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let result = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(result.session_id, id);
         assert_eq!(result.messages.len(), 2);
         assert_eq!(result.messages[0].role, "user");
@@ -3342,9 +3438,8 @@ mod tests {
         let dir = setup_sessions_dir(tmp.path(), "proj");
         let id = "abcdef01-2345-6789-abcd-ef0123456789";
 
-        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
-        let key_bytes =
-            speedwave_runtime::api::pii_key::read_project_key_in(tmp.path(), "proj").unwrap();
+        crate::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
+        let key_bytes = crate::pii_key::read_project_key_in(tmp.path(), "proj").unwrap();
         let key = EngineKey::from_bytes(key_bytes);
         let policy = compile_policy_v3(&default_policy_json()).unwrap();
         let tokenized = scan_text(&policy, &key, "contact jan@example.com")
@@ -3359,15 +3454,15 @@ mod tests {
             format!(r#"{{"type":"user","message":{{"role":"user","content":"{tokenized}"}}}}"#);
         write_session(&dir, id, &[&line]);
 
-        let mut transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let mut transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert!(
             transcript.messages[0].content.contains("TOKEN_"),
             "history.rs must read the tokenized source as-is"
         );
 
-        crate::pii_display::detokenize_transcript(
+        crate::chat::pii_display::detokenize_transcript(
             &mut transcript,
-            &crate::pii_display::DisplayPolicy::new(Some(key), Vec::new()),
+            &crate::chat::pii_display::DisplayPolicy::new(Some(key), Vec::new()),
         );
         assert_eq!(transcript.messages[0].content, "contact jan@example.com");
 
@@ -3383,7 +3478,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         setup_sessions_dir(tmp.path(), "proj");
 
-        let result = get_conversation_impl(tmp.path(), "proj", "../escape");
+        let result = get_conversation_impl(tmp.path(), "proj", "../escape", None);
         assert!(result.is_err());
     }
 
@@ -3392,9 +3487,103 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         setup_sessions_dir(tmp.path(), "proj");
 
-        let result =
-            get_conversation_impl(tmp.path(), "proj", "abcdef01-2345-6789-abcd-ef0123456789");
+        let result = get_conversation_impl(
+            tmp.path(),
+            "proj",
+            "abcdef01-2345-6789-abcd-ef0123456789",
+            None,
+        );
         assert!(result.is_err());
+    }
+
+    const QUESTION_LINE: &str = r#"{"type":"user","message":{"role":"user","content":"first question"},"timestamp":"2025-01-01T00:00:01Z"}"#;
+    const REPLY_LINE: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"reply"}]},"timestamp":"2025-01-01T00:00:02Z"}"#;
+    const SECOND_QUESTION_LINE: &str = r#"{"type":"user","message":{"role":"user","content":"second question"},"timestamp":"2025-01-01T00:00:03Z"}"#;
+
+    fn contents_until(until_offset: Option<u64>) -> Vec<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_sessions_dir(tmp.path(), "proj");
+        let id = "abcdef01-2345-6789-abcd-ef0123456789";
+        write_session(&dir, id, &[QUESTION_LINE, REPLY_LINE, SECOND_QUESTION_LINE]);
+        get_conversation_impl(tmp.path(), "proj", id, until_offset)
+            .unwrap()
+            .messages
+            .into_iter()
+            .map(|m| m.content)
+            .collect()
+    }
+
+    #[test]
+    fn get_conversation_without_an_offset_reads_every_line() {
+        assert_eq!(
+            contents_until(None),
+            ["first question", "reply", "second question"]
+        );
+    }
+
+    #[test]
+    fn get_conversation_reads_only_the_lines_that_start_before_the_offset() {
+        let after_first = QUESTION_LINE.len() as u64 + 1;
+        let after_second = after_first + REPLY_LINE.len() as u64 + 1;
+
+        assert!(contents_until(Some(0)).is_empty());
+        assert_eq!(contents_until(Some(after_first)), ["first question"]);
+        assert_eq!(
+            contents_until(Some(after_first + 1)),
+            ["first question", "reply"]
+        );
+        assert_eq!(
+            contents_until(Some(after_second)),
+            ["first question", "reply"]
+        );
+        assert_eq!(
+            contents_until(Some(u64::MAX)),
+            ["first question", "reply", "second question"]
+        );
+    }
+
+    #[test]
+    fn a_line_written_after_the_length_was_taken_is_left_out_of_the_bounded_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_sessions_dir(tmp.path(), "proj");
+        let id = "abcdef01-2345-6789-abcd-ef0123456789";
+        let path = dir.join(format!("{id}.jsonl"));
+        fs::write(&path, format!("{QUESTION_LINE}\n{REPLY_LINE}\n")).unwrap();
+        let history_until = transcript_len_impl(tmp.path(), "proj", id);
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut file, format!("{SECOND_QUESTION_LINE}\n").as_bytes())
+            .unwrap();
+
+        let bounded = get_conversation_impl(tmp.path(), "proj", id, history_until).unwrap();
+        let whole = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
+
+        let contents = |transcript: &ConversationTranscript| -> Vec<String> {
+            transcript
+                .messages
+                .iter()
+                .map(|m| m.content.clone())
+                .collect()
+        };
+        assert_eq!(contents(&bounded), ["first question", "reply"]);
+        assert_eq!(
+            contents(&whole),
+            ["first question", "reply", "second question"]
+        );
+    }
+
+    #[test]
+    fn the_transcript_length_is_the_file_size_and_zero_before_the_file_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_sessions_dir(tmp.path(), "proj");
+        let id = "abcdef01-2345-6789-abcd-ef0123456789";
+        assert_eq!(transcript_len_impl(tmp.path(), "proj", id), Some(0));
+
+        write_session(&dir, id, &[QUESTION_LINE]);
+
+        assert_eq!(
+            transcript_len_impl(tmp.path(), "proj", id),
+            Some(QUESTION_LINE.len() as u64)
+        );
     }
 
     #[test]
@@ -3413,7 +3602,7 @@ mod tests {
             ],
         );
 
-        let result = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let result = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(result.messages.len(), 1);
         assert_eq!(result.messages[0].content, "real msg");
     }
@@ -3565,7 +3754,7 @@ mod tests {
             ],
         );
 
-        let result = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let result = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(result.messages.len(), 2);
         assert_eq!(result.messages[0].role, "user");
         assert_eq!(result.messages[1].role, "assistant");
@@ -3587,7 +3776,7 @@ mod tests {
             ],
         );
 
-        let result = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let result = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(result.messages.len(), 2);
         assert_eq!(result.messages[0].role, "user");
         assert_eq!(result.messages[0].content, "/cost");
@@ -3611,7 +3800,7 @@ mod tests {
             ],
         );
 
-        let result = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let result = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
         assert_eq!(result.messages.len(), 2);
         assert_eq!(result.messages[0].role, "user");
         assert_eq!(result.messages[1].role, "assistant");
@@ -3655,7 +3844,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(
             tool_uses(&transcript),
@@ -3719,7 +3908,7 @@ mod tests {
         let id = "abcdef01-2345-6789-abcd-ef0123456789";
         write_session(&dir, id, &TURN_OF_THREE_RESPONSES);
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         let roles: Vec<&str> = transcript
             .messages
@@ -3750,11 +3939,11 @@ mod tests {
         let id = "abcdef01-2345-6789-abcd-ef0123456789";
         write_session(&dir, id, &TURN_OF_THREE_RESPONSES);
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(
             transcript.messages[1].usage,
-            Some(crate::chat::TurnUsage {
+            Some(crate::chat::session::TurnUsage {
                 input_tokens: 37,
                 output_tokens: 18,
                 cache_read_tokens: 330,
@@ -3771,7 +3960,7 @@ mod tests {
         let id = "abcdef01-2345-6789-abcd-ef0123456789";
         write_session(&dir, id, &TURN_OF_THREE_RESPONSES);
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         let turn = &transcript.messages[1];
         assert_eq!(turn.uuid.as_deref(), Some("msg_3"));
@@ -3807,7 +3996,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         let rows: Vec<(&str, Option<&str>)> = transcript
             .messages
@@ -3836,7 +4025,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(transcript.messages.len(), 3);
         assert_eq!(block_kinds(&transcript.messages[2]), ["error"]);
@@ -3857,13 +4046,13 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(transcript.messages.len(), 2);
         let turn = &transcript.messages[1];
         assert_eq!(
             turn.usage,
-            Some(crate::chat::TurnUsage {
+            Some(crate::chat::session::TurnUsage {
                 input_tokens: 10,
                 output_tokens: 5,
                 cache_read_tokens: 0,
@@ -3882,7 +4071,7 @@ mod tests {
         write_session(&dir, id, &TURN_OF_THREE_RESPONSES);
 
         let summaries = list_conversations_impl(tmp.path(), "proj").unwrap();
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(transcript.messages.len(), 4);
         assert_eq!(summaries[0].message_count, transcript.messages.len());
@@ -3913,26 +4102,6 @@ mod tests {
     }
 
     #[test]
-    fn conversation_message_fields_match_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/chat.ts");
-        let message = ConversationMessage {
-            role: "assistant".to_string(),
-            content: String::new(),
-            blocks: Some(Vec::new()),
-            timestamp: None,
-            uuid: Some("msg_1".to_string()),
-            model: Some("claude-a".to_string()),
-            usage: Some(crate::chat::TurnUsage::default()),
-            response_ids: Some(vec!["msg_1".to_string()]),
-        };
-        let ts_fields: Vec<&str> = crate::ts_mirror::ts_interface_fields(ts, "ConversationMessage")
-            .into_iter()
-            .map(|f| f.trim_end_matches('?'))
-            .collect();
-        assert_eq!(crate::ts_mirror::rust_fields(&message), ts_fields);
-    }
-
-    #[test]
     fn get_conversation_keeps_a_repeated_tool_call_after_its_result() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = setup_sessions_dir(tmp.path(), "proj");
@@ -3949,7 +4118,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(
             tool_uses(&transcript),
@@ -3977,7 +4146,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(transcript.messages.len(), 1);
         assert_eq!(
@@ -4002,7 +4171,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(
             tool_uses(&transcript),
@@ -4031,7 +4200,7 @@ mod tests {
         );
 
         let summaries = list_conversations_impl(tmp.path(), "proj").unwrap();
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(transcript.messages.len(), 2);
         assert_eq!(summaries[0].message_count, transcript.messages.len());
@@ -4055,7 +4224,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(
             tool_uses(&transcript),
@@ -4095,7 +4264,9 @@ mod tests {
 
     const SUBAGENT_META: &str = r#"{"agentType":"general-purpose","description":"d","toolUseId":"toolu_agent","spawnDepth":1,"requestShape":"foreground"}"#;
 
-    fn agent_activities(transcript: &ConversationTranscript) -> Vec<crate::chat::SubagentCall> {
+    fn agent_activities(
+        transcript: &ConversationTranscript,
+    ) -> Vec<crate::chat::session::SubagentCall> {
         transcript
             .messages
             .iter()
@@ -4119,7 +4290,7 @@ mod tests {
         write_session(&dir, id, &MAIN_TRANSCRIPT);
         write_subagent(&dir, id, "a1", SUBAGENT_META, &SUBAGENT_FILE);
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         let roles: Vec<&str> = transcript
             .messages
@@ -4134,7 +4305,7 @@ mod tests {
         );
         assert_eq!(
             agent_activities(&transcript),
-            vec![crate::chat::SubagentCall {
+            vec![crate::chat::session::SubagentCall {
                 tool_id: "toolu_sub".to_string(),
                 tool_name: "Bash".to_string(),
                 input_json: r#"{"command":"ls"}"#.to_string(),
@@ -4166,7 +4337,7 @@ mod tests {
         let orphan = dir.join(id).join("subagents").join("agent-a4.meta.json");
         fs::write(orphan, SUBAGENT_META).unwrap();
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert!(agent_activities(&transcript).is_empty());
         assert_eq!(tool_uses(&transcript).len(), 1);
@@ -4179,7 +4350,7 @@ mod tests {
         let id = "abcdef01-2345-6789-abcd-ef0123456789";
         write_session(&dir, id, &MAIN_TRANSCRIPT);
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert!(agent_activities(&transcript).is_empty());
     }
@@ -4195,26 +4366,12 @@ mod tests {
         write_session(&dir, id, &lines);
 
         let summaries = list_conversations_impl(tmp.path(), "proj").unwrap();
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(transcript.messages.len(), 2);
         assert_eq!(block_kinds(&transcript.messages[1]), ["tool_use", "text"]);
         assert_eq!(summaries[0].message_count, transcript.messages.len());
         assert_eq!(summaries[0].preview, "delegate");
-    }
-
-    #[test]
-    fn subagent_call_fields_match_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/chat.ts");
-        let call = crate::chat::SubagentCall {
-            tool_id: String::new(),
-            tool_name: String::new(),
-            input_json: String::new(),
-        };
-        assert_eq!(
-            crate::ts_mirror::rust_fields(&call),
-            crate::ts_mirror::ts_interface_fields(ts, "SubagentCall")
-        );
     }
 
     #[test]
@@ -4232,7 +4389,7 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
 
         assert_eq!(
             tool_uses(&transcript),
@@ -4254,15 +4411,13 @@ mod tests {
             activities: Vec::new(),
         })
         .unwrap();
-        let live = serde_json::to_value(
-            speedwave_runtime::api::stream::state_tree::MessageBlock::ToolUse {
-                tool_id: "toolu_1".to_string(),
-                tool_name: "Read".to_string(),
-                input: "{}".to_string(),
-                result: None,
-                is_error: false,
-            },
-        )
+        let live = serde_json::to_value(crate::stream::state_tree::MessageBlock::ToolUse {
+            tool_id: "toolu_1".to_string(),
+            tool_name: "Read".to_string(),
+            input: "{}".to_string(),
+            result: None,
+            is_error: false,
+        })
         .unwrap();
         let fields = |value: &serde_json::Value| -> Vec<String> {
             let mut keys: Vec<String> = value
@@ -4278,89 +4433,12 @@ mod tests {
         assert_eq!(fields(&history), fields(&live));
     }
 
-    #[test]
-    fn history_tool_use_fields_match_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/state-tree.ts");
-        let block = MessageBlock::ToolUse {
-            tool_id: "toolu_1".to_string(),
-            tool_name: "Read".to_string(),
-            input: "{}".to_string(),
-            result: None,
-            is_error: false,
-            activities: Vec::new(),
-        };
-        let mut expected: Vec<&str> = crate::ts_mirror::ts_interface_fields(ts, "ToolUseState");
-        expected.push("type");
-        expected.push("activities");
-        expected.sort_unstable();
-        assert_eq!(crate::ts_mirror::rust_fields(&block), expected);
-        assert!(
-            include_str!("../../src/src/app/models/chat.ts")
-                .contains("  activities: readonly SubagentCall[];"),
-            "HistoryToolUse must declare the activities of a subagent call"
-        );
-    }
-
-    #[test]
-    fn history_message_block_variants_match_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/chat.ts");
-        let samples = [
-            MessageBlock::Text {
-                content: String::new(),
-            },
-            MessageBlock::Thinking {
-                content: String::new(),
-            },
-            MessageBlock::Error {
-                content: String::new(),
-            },
-            MessageBlock::ControlChip {
-                command: String::new(),
-                argument: String::new(),
-            },
-            MessageBlock::TurnOrigin {
-                origin: crate::chat::TurnOrigin::Scheduled,
-            },
-            MessageBlock::ToolUse {
-                tool_id: String::new(),
-                tool_name: String::new(),
-                input: String::new(),
-                result: None,
-                is_error: false,
-                activities: Vec::new(),
-            },
-        ];
-        let union = crate::ts_mirror::ts_tagged_union(ts, "HistoryMessageBlock");
-        assert_eq!(union.named, ["HistoryToolUse"]);
-        let mut rust_tags = Vec::new();
-        for sample in &samples {
-            let json = serde_json::to_value(sample).unwrap();
-            let tag = json["type"].as_str().unwrap().to_string();
-            if tag == "tool_use" {
-                assert!(ts.contains(
-                    "export interface HistoryToolUse extends ToolUseState {\n  type: 'tool_use';"
-                ));
-            } else {
-                assert_eq!(
-                    union.inline.get(&tag),
-                    Some(&crate::ts_mirror::rust_fields(sample)),
-                    "HistoryMessageBlock member `{tag}` must carry the fields of the Rust variant"
-                );
-            }
-            rust_tags.push(tag);
-        }
-        let mut ts_tags: Vec<String> = union.inline.keys().cloned().collect();
-        ts_tags.push("tool_use".to_string());
-        ts_tags.sort_unstable();
-        rust_tags.sort_unstable();
-        assert_eq!(rust_tags, ts_tags);
-    }
-
     const RESUME_TRANSCRIPT: &str =
-        include_str!("../tests/fixtures/cc-resume-transcript.sanitized.jsonl");
+        include_str!("../../tests/fixtures/cc-resume-transcript.sanitized.jsonl");
     const RESUME_TRANSCRIPT_AFTER: &str =
-        include_str!("../tests/fixtures/cc-resume-transcript-after.sanitized.jsonl");
-    const RESUME_STDOUT: &str = include_str!("../tests/fixtures/cc-resume-stdout.sanitized.ndjson");
+        include_str!("../../tests/fixtures/cc-resume-transcript-after.sanitized.jsonl");
+    const RESUME_STDOUT: &str =
+        include_str!("../../tests/fixtures/cc-resume-stdout.sanitized.ndjson");
     const RESUMED_SESSION: &str = "9508f013-fcd6-404e-873c-1695662ee20a";
     const SNAPSHOT_SESSION: &str = "abcdef01-2345-6789-abcd-ef0123456789";
 
@@ -4447,20 +4525,20 @@ mod tests {
     }
 
     fn resumed_results(
-        parser: &mut crate::chat::StreamParser,
+        parser: &mut crate::chat::session::StreamParser,
         stdout: &[serde_json::Value],
-    ) -> Vec<crate::chat::StreamChunk> {
+    ) -> Vec<crate::chat::session::StreamChunk> {
         stdout
             .iter()
             .flat_map(|l| parser.parse_line(l).0)
-            .filter(|c| matches!(c, crate::chat::StreamChunk::Result { .. }))
+            .filter(|c| matches!(c, crate::chat::session::StreamChunk::Result { .. }))
             .collect()
     }
 
-    fn model_usage_sum(line: &serde_json::Value) -> crate::chat::TurnUsage {
+    fn model_usage_sum(line: &serde_json::Value) -> crate::chat::session::TurnUsage {
         let models = line["modelUsage"].as_object().unwrap();
         let total = |key: &str| models.values().map(|m| m[key].as_u64().unwrap()).sum();
-        crate::chat::TurnUsage {
+        crate::chat::session::TurnUsage {
             input_tokens: total("inputTokens"),
             output_tokens: total("outputTokens"),
             cache_read_tokens: total("cacheReadInputTokens"),
@@ -4469,10 +4547,10 @@ mod tests {
     }
 
     fn usage_between(
-        after: crate::chat::TurnUsage,
-        before: crate::chat::TurnUsage,
-    ) -> crate::chat::TurnUsage {
-        crate::chat::TurnUsage {
+        after: crate::chat::session::TurnUsage,
+        before: crate::chat::session::TurnUsage,
+    ) -> crate::chat::session::TurnUsage {
+        crate::chat::session::TurnUsage {
             input_tokens: after.input_tokens - before.input_tokens,
             output_tokens: after.output_tokens - before.output_tokens,
             cache_read_tokens: after.cache_read_tokens - before.cache_read_tokens,
@@ -4489,7 +4567,7 @@ mod tests {
         let expected_turn_usage =
             usage_between(model_usage_sum(&result), model_usage_sum(&exit_state));
         assert!(expected_turn_cost > 0.0);
-        let mut parser = crate::chat::StreamParser::new();
+        let mut parser = crate::chat::session::StreamParser::new();
         parser.restore_resume_snapshot(snapshot_of_capture(RESUME_TRANSCRIPT));
         assert_eq!(
             parser.previous_session_usage(),
@@ -4502,7 +4580,7 @@ mod tests {
             .collect();
         let results = resumed_results(&mut parser, &stdout);
 
-        let [crate::chat::StreamChunk::Result {
+        let [crate::chat::session::StreamChunk::Result {
             total_cost,
             turn_cost,
             turn_usage,
@@ -4523,7 +4601,7 @@ mod tests {
     fn a_resumed_first_turn_takes_its_tokens_from_the_restored_model_usage() {
         let exit_state = last_cost_state(RESUME_TRANSCRIPT);
         let result = resumed_result();
-        let mut parser = crate::chat::StreamParser::new();
+        let mut parser = crate::chat::session::StreamParser::new();
         parser.restore_resume_snapshot(snapshot_of_capture(RESUME_TRANSCRIPT));
 
         let stdout: Vec<serde_json::Value> = RESUME_STDOUT
@@ -4538,7 +4616,8 @@ mod tests {
             .collect();
         let results = resumed_results(&mut parser, &stdout);
 
-        let [crate::chat::StreamChunk::Result { turn_usage, .. }] = results.as_slice() else {
+        let [crate::chat::session::StreamChunk::Result { turn_usage, .. }] = results.as_slice()
+        else {
             panic!("the resumed turn must end in one result: {results:?}");
         };
         assert_eq!(
@@ -4987,7 +5066,7 @@ mod tests {
 
         assert_eq!(
             snapshot.usage(),
-            crate::chat::TurnUsage {
+            crate::chat::session::TurnUsage {
                 input_tokens: 7,
                 output_tokens: 20,
                 cache_read_tokens: 5,
@@ -5129,7 +5208,7 @@ mod tests {
         ]);
 
         assert_eq!(snapshot.total_cost, Some(0.5));
-        assert_eq!(snapshot.usage(), crate::chat::TurnUsage::default());
+        assert_eq!(snapshot.usage(), crate::chat::session::TurnUsage::default());
     }
 
     #[test]
@@ -5168,7 +5247,7 @@ mod tests {
         assert_eq!(snapshot.total_cost, Some(0.09));
         assert_eq!(
             snapshot.usage(),
-            crate::chat::TurnUsage {
+            crate::chat::session::TurnUsage {
                 input_tokens: 12,
                 output_tokens: 6,
                 cache_read_tokens: 3,
@@ -5617,7 +5696,7 @@ mod tests {
     const SCHEDULED_TURN_LINE: &str = r#"{"type":"user","isMeta":true,"promptSource":"system","turnOrigin":"scheduled","uuid":"u-cron","message":{"role":"user","content":"reply with the word CRONFIRED only."},"timestamp":"2026-11-06T17:28:00Z"}"#;
     const TASK_NOTIFICATION_TURN_LINE: &str = r#"{"type":"user","promptSource":"system","turnOrigin":"task_notification","origin":{"kind":"task-notification"},"uuid":"u-task","message":{"role":"user","content":"<task-notification>\n<task-id>b2s3bnh3p</task-id>\n<status>completed</status>\n</task-notification>"},"timestamp":"2026-11-06T17:25:57Z"}"#;
 
-    fn turn_origin_of(msg: &ConversationMessage) -> Option<crate::chat::TurnOrigin> {
+    fn turn_origin_of(msg: &ConversationMessage) -> Option<crate::chat::session::TurnOrigin> {
         match msg.blocks.as_deref() {
             Some([MessageBlock::TurnOrigin { origin }]) => Some(*origin),
             _ => None,
@@ -5630,7 +5709,7 @@ mod tests {
         assert_eq!(msg.role, "user");
         assert_eq!(
             turn_origin_of(&msg),
-            Some(crate::chat::TurnOrigin::Scheduled)
+            Some(crate::chat::session::TurnOrigin::Scheduled)
         );
         assert_eq!(msg.uuid.as_deref(), Some("u-cron"));
         assert_eq!(msg.timestamp.as_deref(), Some("2026-11-06T17:28:00Z"));
@@ -5643,7 +5722,7 @@ mod tests {
             .expect("task notification turn must be kept");
         assert_eq!(
             turn_origin_of(&msg),
-            Some(crate::chat::TurnOrigin::TaskNotification)
+            Some(crate::chat::session::TurnOrigin::TaskNotification)
         );
         assert!(
             msg.content.is_empty(),
@@ -5683,8 +5762,8 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
-        let rows: Vec<(String, Option<crate::chat::TurnOrigin>, String)> = transcript
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
+        let rows: Vec<(String, Option<crate::chat::session::TurnOrigin>, String)> = transcript
             .messages
             .iter()
             .map(|m| (m.role.clone(), turn_origin_of(m), m.content.clone()))
@@ -5696,13 +5775,13 @@ mod tests {
                 ("assistant".into(), None, "STARTED".into()),
                 (
                     "user".into(),
-                    Some(crate::chat::TurnOrigin::TaskNotification),
+                    Some(crate::chat::session::TurnOrigin::TaskNotification),
                     String::new()
                 ),
                 ("assistant".into(), None, "FINISHED".into()),
                 (
                     "user".into(),
-                    Some(crate::chat::TurnOrigin::Scheduled),
+                    Some(crate::chat::session::TurnOrigin::Scheduled),
                     String::new()
                 ),
                 ("assistant".into(), None, "CRONFIRED".into()),
@@ -5749,8 +5828,8 @@ mod tests {
             ],
         );
 
-        let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
-        let rows: Vec<(String, Option<crate::chat::TurnOrigin>, String)> = transcript
+        let transcript = get_conversation_impl(tmp.path(), "proj", id, None).unwrap();
+        let rows: Vec<(String, Option<crate::chat::session::TurnOrigin>, String)> = transcript
             .messages
             .iter()
             .map(|m| (m.role.clone(), turn_origin_of(m), m.content.clone()))
@@ -5762,7 +5841,7 @@ mod tests {
                 ("assistant".into(), None, "REVIEWED".into()),
                 (
                     "user".into(),
-                    Some(crate::chat::TurnOrigin::Scheduled),
+                    Some(crate::chat::session::TurnOrigin::Scheduled),
                     String::new()
                 ),
                 ("assistant".into(), None, "CRONFIRED".into()),
@@ -5775,45 +5854,6 @@ mod tests {
         assert_eq!(
             list[0].message_count, 3,
             "the command line counts, the turn-origin row does not"
-        );
-    }
-
-    #[test]
-    fn control_chip_tag_matches_ts() {
-        let json = serde_json::to_string(&MessageBlock::ControlChip {
-            command: "model".to_string(),
-            argument: "claude-sonnet-5".to_string(),
-        })
-        .unwrap();
-        assert!(
-            json.contains(r#""type":"control_chip""#),
-            "Rust MessageBlock::ControlChip must serialize with tag control_chip, got: {json}"
-        );
-
-        let ts = include_str!("../../src/src/app/services/chat-session-store.ts");
-        assert!(
-            ts.contains("'control_chip'"),
-            "TS normalizeHistoryBlocks must match the 'control_chip' history tag"
-        );
-        assert!(
-            ts.contains("type: 'chip'"),
-            "TS normalizeHistoryBlocks must map control_chip to the chip view-model (type: 'chip')"
-        );
-    }
-
-    #[test]
-    fn conversation_summary_fields_match_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/chat.ts");
-        let summary = ConversationSummary {
-            session_id: "s1".to_string(),
-            timestamp: None,
-            title: None,
-            preview: String::new(),
-            message_count: 0,
-        };
-        assert_eq!(
-            crate::ts_mirror::rust_fields(&summary),
-            crate::ts_mirror::ts_interface_fields(ts, "ConversationSummary")
         );
     }
 
@@ -5954,7 +5994,8 @@ mod tests {
     }
 
     fn session_title_capture() -> serde_json::Value {
-        serde_json::from_str(crate::control_channel::test_support::SESSION_TITLE_FIXTURE).unwrap()
+        serde_json::from_str(crate::chat::control_channel::test_support::SESSION_TITLE_FIXTURE)
+            .unwrap()
     }
 
     fn capture_lines(value: &serde_json::Value) -> Vec<String> {
@@ -6125,7 +6166,7 @@ mod tests {
             Some("Auth fix"),
             "the custom title written by /rename wins over the AI title"
         );
-        let transcript = get_conversation_impl(tmp.path(), "proj", session_id).unwrap();
+        let transcript = get_conversation_impl(tmp.path(), "proj", session_id, None).unwrap();
         let chips: Vec<(String, String)> = transcript
             .messages
             .iter()

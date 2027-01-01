@@ -27,7 +27,9 @@ import { TauriService } from './tauri.service';
 import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
 import { LoggerService } from './logger.service';
+import { ChatEventCursor } from './chat-event-cursor.service';
 import { SlashService } from '../chat/slash/slash.service';
+import type { AttachmentBlock, TabSnapshot } from '../models/chat-cards';
 import { makeStagedImage } from '../testing/attachments';
 import { PlanUsageService } from './plan-usage.service';
 import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-tauri.service';
@@ -45,7 +47,7 @@ import type {
   WorkflowAgent,
   ToolUseBlock,
 } from '../models/chat';
-import type { ModelSwitchOutcome } from '../models/claude-control';
+import { CLAUDE_SESSION_INFO_EVENT, type ModelSwitchOutcome } from '../models/claude-control';
 import { DEFAULT_CONTEXT_TOKENS } from '../models/llm';
 import { SETTLED_PENDING_CHANGES } from '../testing/pending-changes';
 
@@ -53,6 +55,7 @@ const APPLIED = { status: 'applied', applied: ['claude'], note: null };
 
 describe('ChatSessionStore', () => {
   let store: ChatSessionStore;
+  let cursor: ChatEventCursor;
   let mockTauri: MockTauriService;
   let mockLogger: ReturnType<typeof makeMockLogger>;
 
@@ -107,6 +110,7 @@ describe('ChatSessionStore', () => {
       ],
     });
 
+    cursor = TestBed.inject(ChatEventCursor);
     const deps: ChatStoreDeps = {
       tauri: mockTauri,
       projectState: TestBed.inject(ProjectStateService),
@@ -116,6 +120,7 @@ describe('ChatSessionStore', () => {
       clipboard: TestBed.inject(Clipboard),
       log: mockLogger,
       slash: TestBed.inject(SlashService),
+      cursor,
       ensureListeners: () => Promise.resolve(),
     };
     store = new ChatSessionStore('test-tab-id', 'test', deps);
@@ -455,6 +460,249 @@ describe('ChatSessionStore', () => {
     });
   });
 
+  describe('attachRunningTab', () => {
+    function runningTab(
+      chunks: StreamChunk[],
+      session: string | null = null,
+      prompt: string | null = null,
+      lastSeq = 0,
+      attachments: AttachmentBlock[] = []
+    ): TabSnapshot {
+      return {
+        tab_id: 'test-tab-id',
+        project: 'test',
+        session_id: session,
+        running: true,
+        history_until: null,
+        session_info: { state: 'pending' },
+        turn: { chunks, truncated: false, prompt, attachments },
+        last_seq: lastSeq,
+      };
+    }
+
+    const started: StreamChunk = { chunk_type: 'TurnStarted', data: { origin: 'user' } };
+    const text = (content: string): StreamChunk => ({ chunk_type: 'Text', data: { content } });
+    const markNow = (): number => TestBed.inject(ClaudeControlService).sessionInfoMark('test');
+
+    it('applies the chunks held before the attach after the replayed ones', async () => {
+      store.holdForAttach();
+      store.receiveChunk(text(' more'));
+
+      await store.attachRunningTab(runningTab([started, text('Check')]), markNow());
+
+      expect(JSON.stringify(store.currentBlocksFromState())).toContain('Check more');
+    });
+
+    describe('session info seed', () => {
+      const snapshotState = { state: 'pending' } as const;
+      const pushedState = { state: 'ready', info: { models: [], account: {} } } as never;
+
+      async function attachWithHeldHistory(pushDuringLoad: boolean): Promise<void> {
+        const history = createDeferred<ConversationTranscript | null>();
+        mockTauri.invokeHandler = async (cmd: string) =>
+          cmd === 'get_conversation' ? history.promise : undefined;
+        for (let i = 0; i < 20 && !mockTauri.listenHandlers[CLAUDE_SESSION_INFO_EVENT]; i++) {
+          await Promise.resolve();
+        }
+        const attach = store.attachRunningTab(runningTab([started], 'sess-1', null, 5), markNow());
+        if (pushDuringLoad) {
+          mockTauri.dispatchEvent(CLAUDE_SESSION_INFO_EVENT, {
+            project: 'test',
+            tab_id: 'test-tab-id',
+            status: pushedState,
+            seq: 8,
+          });
+        }
+        history.resolve(null);
+        await attach;
+      }
+
+      it('keeps a session info pushed while the history loads over the older snapshot state', async () => {
+        await attachWithHeldHistory(true);
+
+        expect(TestBed.inject(ClaudeControlService).sessionInfoState('test')).toEqual(pushedState);
+      });
+
+      it('seeds the snapshot state when nothing was pushed while the history loads', async () => {
+        await attachWithHeldHistory(false);
+
+        expect(TestBed.inject(ClaudeControlService).sessionInfoState('test')).toEqual(
+          snapshotState
+        );
+      });
+    });
+
+    it('seeds the cursor of its tab with the number of the snapshot', async () => {
+      await store.attachRunningTab(runningTab([started], null, null, 6), markNow());
+
+      expect(cursor.isStale('test-tab-id', 6)).toBe(true);
+      expect(cursor.isStale('test-tab-id', 7)).toBe(false);
+    });
+
+    it('drops a held chunk the snapshot already holds and keeps the later ones', async () => {
+      store.holdForAttach();
+      store.receiveChunk({ ...text('dup'), seq: 3 });
+      store.receiveChunk({ ...text(' more'), seq: 4 });
+
+      await store.attachRunningTab(runningTab([started, text('Check')], null, null, 3), markNow());
+
+      const shown = JSON.stringify(store.currentBlocksFromState());
+      expect(shown).toContain('Check more');
+      expect(shown).not.toContain('dup');
+    });
+
+    it('drops a live chunk numbered at or below the snapshot after the attach', async () => {
+      await store.attachRunningTab(runningTab([started, text('Check')], null, null, 5), markNow());
+
+      store.receiveChunk({ ...text('old'), seq: 5 });
+      store.receiveChunk({ ...text('ing'), seq: 6 });
+
+      const shown = JSON.stringify(store.currentBlocksFromState());
+      expect(shown).toContain('Checking');
+      expect(shown).not.toContain('old');
+    });
+
+    it('keeps a chunk that carries no number', async () => {
+      await store.attachRunningTab(runningTab([started, text('Check')], null, null, 5), markNow());
+
+      store.receiveChunk(text('ing'));
+
+      expect(JSON.stringify(store.currentBlocksFromState())).toContain('Checking');
+    });
+
+    it('releases the hold when the history cannot be loaded', async () => {
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_conversation') throw new Error('unreadable');
+        return undefined;
+      };
+
+      await store.attachRunningTab(runningTab([started, text('Check')], 'sess-1'), markNow());
+      store.receiveChunk(text('ing'));
+
+      expect(JSON.stringify(store.currentBlocksFromState())).toContain('Checking');
+    });
+
+    it('applies the held chunks as live ones when the hold is released without an attach', () => {
+      store.isStreaming = true;
+      store.holdForAttach();
+      store.receiveChunk(text('live'));
+      expect(store.currentBlocksFromState()).toEqual([]);
+
+      store.releaseAttachHold();
+
+      expect(JSON.stringify(store.currentBlocksFromState())).toContain('live');
+    });
+
+    it('keeps the model pick deferred to the turn end and the session slash commands', async () => {
+      const slash = TestBed.inject(SlashService);
+      const commands = [{ name: 'compact', description: 'Compact', source: 'init' }];
+      slash.setActiveSession('test-tab-id');
+      slash.setSessionCommands('test-tab-id', commands as never);
+      store.isStreaming = true;
+      await store.applyModelSelection({
+        catalogId: 'claude-haiku-4-5',
+        wireId: 'claude-haiku-4-5',
+        providerId: 'anthropic',
+        kind: 'anthropic_oauth',
+        isDefault: false,
+        contextTokens: null,
+      });
+
+      await store.attachRunningTab(runningTab([started, text('Check')]), markNow());
+
+      expect(store.pendingModelOverride()).toBe('claude-haiku-4-5');
+      expect(slash.commands()).toEqual(commands);
+    });
+
+    it('shows the prompt of a turn that has no chunk yet', async () => {
+      await store.attachRunningTab(runningTab([], null, 'fix the build'), markNow());
+
+      expect(store.messagesFromState()).toEqual([
+        expect.objectContaining({
+          role: 'user',
+          blocks: [{ type: 'text', content: 'fix the build' }],
+        }),
+      ]);
+      expect(store.isStreamingFromState()).toBe(true);
+    });
+
+    it('shows the prompt once when system init and the turn start follow it', async () => {
+      const init: StreamChunk = { chunk_type: 'SystemInit', data: { model: 'm' } };
+
+      await store.attachRunningTab(
+        runningTab([init, started, text('Check')], null, 'fix it'),
+        markNow()
+      );
+
+      const users = store.messagesFromState().filter((m) => m.role === 'user');
+      expect(users).toHaveLength(1);
+      expect(users[0].blocks).toEqual([{ type: 'text', content: 'fix it' }]);
+    });
+
+    it('asks for the history only up to the mark that precedes the prompt', async () => {
+      const calls: Record<string, unknown>[] = [];
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'get_conversation') calls.push(args ?? {});
+        return undefined;
+      };
+      const tab = { ...runningTab([], 'sess-1', 'fix it'), history_until: 321 };
+
+      await store.attachRunningTab(tab, markNow());
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ untilOffset: 321 });
+    });
+
+    it('shows the image and the file of the message beside its text', async () => {
+      const shown: AttachmentBlock[] = [
+        { type: 'image', media_type: 'image/png', alt: 'shot.png' },
+        { type: 'file', filename: 'notes.md', size_bytes: 2048 },
+      ];
+
+      await store.attachRunningTab(runningTab([], null, 'what is this?', 0, shown), markNow());
+
+      expect(store.messagesFromState()).toEqual([
+        expect.objectContaining({
+          role: 'user',
+          blocks: [{ type: 'text', content: 'what is this?' }, ...shown],
+        }),
+      ]);
+    });
+
+    it('shows a message of attachments only without a text block', async () => {
+      const shown: AttachmentBlock[] = [{ type: 'file', filename: 'report.pdf', size_bytes: 9 }];
+
+      await store.attachRunningTab(runningTab([], null, '', 0, shown), markNow());
+
+      expect(store.messagesFromState()).toEqual([
+        expect.objectContaining({ role: 'user', blocks: shown }),
+      ]);
+      expect(store.isStreamingFromState()).toBe(true);
+    });
+
+    it('opens a turn without a user entry when the prompt is empty', async () => {
+      await store.attachRunningTab(runningTab([], null, ''), markNow());
+
+      expect(store.messagesFromState()).toEqual([]);
+      expect(store.isStreamingFromState()).toBe(true);
+    });
+
+    it('keeps the origin of a turn the session started itself', async () => {
+      await store.attachRunningTab(
+        runningTab([{ chunk_type: 'TurnStarted', data: { origin: 'scheduled' } }, text('Check')]),
+        markNow()
+      );
+
+      expect(store.messagesFromState()).toEqual([
+        expect.objectContaining({
+          role: 'user',
+          blocks: [{ type: 'turn_origin', origin: 'scheduled' }],
+        }),
+      ]);
+      expect(store.isStreamingFromState()).toBe(true);
+    });
+  });
+
   describe('dispose', () => {
     it('clears the resume decider', () => {
       store.setResumeDecider(() => Promise.resolve('resume'));
@@ -462,6 +710,27 @@ describe('ChatSessionStore', () => {
       store.dispose();
 
       expect((store as unknown as { _resumeDecider: unknown })._resumeDecider).toBeNull();
+    });
+
+    it('forgets the cursor of its tab', async () => {
+      await store.attachRunningTab(
+        {
+          tab_id: 'test-tab-id',
+          project: 'test',
+          session_id: null,
+          running: true,
+          history_until: null,
+          session_info: { state: 'pending' },
+          turn: { chunks: [], truncated: false, prompt: null, attachments: [] },
+          last_seq: 7,
+        },
+        0
+      );
+      expect(cursor.isStale('test-tab-id', 7)).toBe(true);
+
+      store.dispose();
+
+      expect(cursor.isStale('test-tab-id', 7)).toBe(false);
     });
 
     it('revokes a staged attachment preview URL and discards its unsent file', async () => {
@@ -703,6 +972,7 @@ describe('ChatSessionStore', () => {
         ],
         displayText: 'Summarize this',
         tabId: store.tabId,
+        attachments: [{ type: 'file', filename: 'raport końcowy.xlsx', size_bytes: 734_003_200 }],
       });
       expect(store.messages[0].blocks).toEqual([
         { type: 'text', content: 'Summarize this' },
@@ -735,6 +1005,7 @@ describe('ChatSessionStore', () => {
         ],
         displayText: 'Co tu widać?',
         tabId: store.tabId,
+        attachments: [{ type: 'image', media_type: 'image/png', alt: 'paste-1.png' }],
       });
       expect(store.messages[0].blocks).toEqual([
         { type: 'text', content: 'Co tu widać?' },
@@ -762,6 +1033,7 @@ describe('ChatSessionStore', () => {
         blocks: [{ type: 'text', text: '@/workspace/.speedwave/pastes/paste-2.jpg' }],
         displayText: '',
         tabId: store.tabId,
+        attachments: [{ type: 'image', media_type: 'image/jpeg', alt: 'paste-2.jpg' }],
       });
     });
 
@@ -7934,6 +8206,7 @@ describe('ChatSessionStore', () => {
         clipboard: TestBed.inject(Clipboard),
         log: mockLogger,
         slash: TestBed.inject(SlashService),
+        cursor,
         ensureListeners: () => Promise.resolve(),
       });
 

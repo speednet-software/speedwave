@@ -7,11 +7,10 @@ use serde::Serialize;
     reason = "test support: an unreadable interface is a broken TS source"
 )]
 pub(crate) fn ts_interface_fields(src: &'static str, name: &str) -> Vec<&'static str> {
-    let marker = format!("export interface {name} {{");
-    let idx = src
-        .find(&marker)
-        .unwrap_or_else(|| panic!("the TS source must declare `{marker}`"));
-    let body = src[idx + marker.len()..]
+    let start = interface_body_start(src, name).unwrap_or_else(|| {
+        panic!("the TS source must declare `export interface {name} {{` or `interface {name} {{`")
+    });
+    let body = src[start..]
         .split("\n}")
         .next()
         .expect("interface must be closed");
@@ -23,6 +22,17 @@ pub(crate) fn ts_interface_fields(src: &'static str, name: &str) -> Vec<&'static
         .collect();
     fields.sort_unstable();
     fields
+}
+
+fn interface_body_start(src: &str, name: &str) -> Option<usize> {
+    ["export interface", "interface"]
+        .iter()
+        .find_map(|keyword| {
+            let marker = format!("{keyword} {name} {{");
+            src.match_indices(&marker)
+                .find(|(at, _)| *at == 0 || src.as_bytes()[*at - 1] == b'\n')
+                .map(|(at, _)| at + marker.len())
+        })
 }
 
 #[expect(
@@ -121,4 +131,44 @@ pub(crate) fn ts_tagged_union(src: &'static str, name: &str) -> TsTaggedUnion {
         union.inline.insert(tag, fields);
     }
     union
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ts_interface_fields;
+
+    const SRC: &str = "export interface Shown {\n  b: string;\n  a: number;\n}\n\ninterface Hidden {\n  y: string;\n  x?: number;\n}\n";
+
+    #[test]
+    fn an_exported_interface_is_found() {
+        assert_eq!(ts_interface_fields(SRC, "Shown"), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn a_non_exported_interface_is_found() {
+        assert_eq!(ts_interface_fields(SRC, "Hidden"), vec!["x?", "y"]);
+    }
+
+    #[test]
+    fn a_mention_inside_a_line_is_skipped_for_the_declaration() {
+        assert_eq!(
+            ts_interface_fields(
+                "// see interface Foo {\ninterface Foo {\n  a: string;\n}\n",
+                "Foo"
+            ),
+            vec!["a"]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the TS source must declare")]
+    fn a_missing_interface_panics() {
+        ts_interface_fields(SRC, "Absent");
+    }
+
+    #[test]
+    #[should_panic(expected = "the TS source must declare")]
+    fn an_indented_interface_is_not_a_declaration() {
+        ts_interface_fields("  interface Nested {\n  a: string;\n}\n", "Nested");
+    }
 }

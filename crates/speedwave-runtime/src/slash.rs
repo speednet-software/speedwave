@@ -275,6 +275,23 @@ pub fn invalidate_cache(project_name: &str) {
     }
 }
 
+/// Builds the slash handle of a registered project from the machine settings.
+pub fn project_handle(project_id: &str) -> Result<ProjectHandle, String> {
+    let machine = crate::settings::load_machine().map_err(|e| e.to_string())?;
+    let project_entry = machine
+        .settings
+        .require_project(project_id)
+        .map_err(|e| e.to_string())?;
+    let project_dir = PathBuf::from(&project_entry.dir);
+    let enabled_plugins = crate::config::resolve_integrations(&project_entry.name)
+        .map_err(|e| e.to_string())?
+        .enabled_plugin_service_ids()
+        .into_iter()
+        .map(String::from)
+        .collect();
+    Ok(ProjectHandle::new(&project_entry.name, project_dir).with_enabled_plugins(enabled_plugins))
+}
+
 /// True when trimmed `text` is exactly `/` — the slash-menu trigger. SSOT for
 /// the "lone slash" rule (mirrored in TS `isBareSlash`, slash.service.ts;
 /// consumed by composer `canSubmit` and `chat-session-store.ts`).

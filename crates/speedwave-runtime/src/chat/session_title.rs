@@ -1,23 +1,27 @@
 use serde::Serialize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
 
-use crate::control_channel::{
+use crate::chat::control_channel::{
     self, ControlChannel, ControlError, ControlHandle, PendingControl, GENERATE_TITLE_TIMEOUT,
 };
+use crate::chat::events::{ChatContext, ChatEvent};
 
-const TITLE_CHANGED_EVENT: &str = "chat_title_changed";
 const DESCRIPTION_MAX_CHARS: usize = 1000;
 const PERSIST_POLLS: usize = 20;
 const PERSIST_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
+/// A new title of a conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct TitleChangedEvent {
-    project: String,
-    tab_id: String,
-    session_id: String,
-    title: Option<String>,
+pub struct TitleChangedEvent {
+    /// Project.
+    pub project: String,
+    /// Tab id.
+    pub tab_id: String,
+    /// Session id.
+    pub session_id: String,
+    /// Title.
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -38,7 +42,7 @@ pub(crate) struct TitleState {
     transcript: Arc<Mutex<Option<String>>>,
     known: Mutex<KnownTitle>,
     request: Mutex<RequestSlot>,
-    app: Mutex<Option<AppHandle>>,
+    ctx: Mutex<Option<ChatContext>>,
 }
 
 impl TitleState {
@@ -53,19 +57,19 @@ impl TitleState {
             transcript,
             known: Mutex::new(KnownTitle::default()),
             request: Mutex::new(RequestSlot::default()),
-            app: Mutex::new(None),
+            ctx: Mutex::new(None),
         })
     }
 
-    pub(crate) fn restart(&self, app: AppHandle) {
+    pub(crate) fn restart(&self, ctx: ChatContext) {
         self.reset();
-        *self.app.lock().unwrap_or_else(PoisonError::into_inner) = Some(app);
+        *self.ctx.lock().unwrap_or_else(PoisonError::into_inner) = Some(ctx);
     }
 
     pub(crate) fn refresh(&self, session_id: &str) -> bool {
         self.refresh_with(
             session_id,
-            |id| crate::history::read_session_title(&self.project, id),
+            |id| crate::chat::history::read_session_title(&self.project, id),
             self.emitter(),
         )
     }
@@ -88,7 +92,7 @@ impl TitleState {
         self.refresh_at_result_with(
             result_session_id,
             ended_in_error,
-            |id| crate::history::read_session_title(&self.project, id),
+            |id| crate::chat::history::read_session_title(&self.project, id),
             self.emitter(),
         )
     }
@@ -175,7 +179,7 @@ impl TitleState {
     fn announce_once_persisted(&self) {
         poll_persisted_title(
             |session_id| {
-                crate::history::read_session_title(&self.project, session_id)
+                crate::chat::history::read_session_title(&self.project, session_id)
                     .ok()
                     .flatten()
             },
@@ -223,15 +227,17 @@ impl TitleState {
         self.announce_with(session_id, title, self.emitter())
     }
 
-    fn emitter(&self) -> impl FnOnce(TitleChangedEvent) -> tauri::Result<()> {
-        let app = self
-            .app
+    fn emitter(&self) -> impl FnOnce(TitleChangedEvent) -> Result<(), std::convert::Infallible> {
+        let ctx = self
+            .ctx
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        move |event| match &app {
-            Some(app) => app.emit(TITLE_CHANGED_EVENT, event),
-            None => Ok(()),
+        move |event| {
+            if let Some(ctx) = &ctx {
+                ctx.publish(ChatEvent::TitleChanged(event));
+            }
+            Ok(())
         }
     }
 
@@ -251,7 +257,7 @@ impl TitleState {
             title,
         };
         if let Err(e) = emit(event) {
-            log::warn!("failed to emit {TITLE_CHANGED_EVENT}: {e}");
+            log::warn!("failed to publish the title change: {e}");
         }
         true
     }
@@ -696,24 +702,5 @@ mod tests {
                 assert!(line.contains(error.class()), "{line}");
             }
         }
-    }
-
-    #[test]
-    fn title_changed_event_matches_its_ts_mirror() {
-        let src = include_str!("../../src/src/app/models/chat.ts");
-        assert!(
-            src.contains(&format!("'{TITLE_CHANGED_EVENT}'")),
-            "chat.ts must name the {TITLE_CHANGED_EVENT} event"
-        );
-        let sample = TitleChangedEvent {
-            project: "proj".into(),
-            tab_id: "tab".into(),
-            session_id: SESSION.into(),
-            title: None,
-        };
-        assert_eq!(
-            crate::ts_mirror::rust_fields(&sample),
-            crate::ts_mirror::ts_interface_fields(src, "ChatTitleChangedEvent")
-        );
     }
 }

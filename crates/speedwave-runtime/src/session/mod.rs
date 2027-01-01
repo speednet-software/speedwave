@@ -14,5 +14,6 @@ pub use instance::{
     SESSION_INSTANCE_ENV,
 };
 pub(crate) use instance::{list_instances_command, parse_instance_ids, DISCOVERY_MARKER_ENV};
-pub use open_cards::{read_open_cards, write_open_cards, OpenCard, OpenCards};
+pub(crate) use open_cards::{read_open_cards, write_open_cards};
+pub use open_cards::{OpenCard, OpenCards};
 pub use queue::QueuedMessageService;

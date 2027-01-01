@@ -31,10 +31,11 @@ import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
 import { PlanUsageService } from './plan-usage.service';
 import { LoggerService } from './logger.service';
+import type { ChatEventCursor } from './chat-event-cursor.service';
 import { DEFAULT_ALIAS } from './model-picker.service';
 import type { ClaudeContextUsage, ModelSwitchOutcome } from '../models/claude-control';
 import type { ChatSessionEventKind } from '../models/notifications';
-import type { CardState } from '../models/chat-cards';
+import type { AttachmentBlock, EventNumber, TabSnapshot } from '../models/chat-cards';
 import {
   isBlankOrSlashOnly,
   isControlShaped,
@@ -187,6 +188,18 @@ export const SESSION_KEPT_MARKER = 'the running chat session was kept';
 
 const TURN_CUT_OFF_MESSAGE = 'The response was interrupted when Speedwave stopped.';
 
+function replayedUserBlocks(turn: TabSnapshot['turn']): MessageBlock[] | null {
+  if (turn.prompt !== null) {
+    const blocks: MessageBlock[] =
+      turn.prompt === '' ? [] : [{ type: 'text', content: turn.prompt }];
+    blocks.push(...turn.attachments);
+    return blocks.length === 0 ? null : blocks;
+  }
+  const started = turn.chunks.find((chunk) => chunk.chunk_type === 'TurnStarted');
+  const origin = started?.chunk_type === 'TurnStarted' ? started.data.origin : 'user';
+  return origin === 'user' ? null : [{ type: 'turn_origin', origin }];
+}
+
 function withoutSessionKeptMarker(message: string): string {
   return message.replace(`${SESSION_KEPT_MARKER}: `, '');
 }
@@ -293,6 +306,7 @@ export interface ChatStoreDeps {
   clipboard: Clipboard;
   log: LoggerService;
   slash: SlashService;
+  cursor: ChatEventCursor;
   /** Ensures the (service-owned, single per project) stream listener is set up. */
   ensureListeners: () => Promise<void>;
 }
@@ -1024,6 +1038,7 @@ export class ChatSessionStore {
     this._stagedTranscript.set(null);
   }
 
+  private _attachBuffer: StreamChunk[] | null = null;
   private readonly _turnCutOffSession = signal<string | null>(null);
 
   /**
@@ -1152,17 +1167,6 @@ export class ChatSessionStore {
   );
 
   readonly isStreamingFromState: Signal<boolean> = computed(() => this._state().is_streaming);
-
-  readonly card: Signal<CardState> = computed(
-    () => {
-      const sessionId = this.lastKnownSessionIdSignal();
-      const cutOff = sessionId !== null && sessionId === this._turnCutOffSession();
-      return { sessionId, turnInProgress: this.isStreamingFromState() || cutOff };
-    },
-    {
-      equal: (a, b) => a.sessionId === b.sessionId && a.turnInProgress === b.turnInProgress,
-    }
-  );
 
   readonly hasConversation: Signal<boolean> = computed(() => this._state().entries.length > 0);
 
@@ -1489,20 +1493,24 @@ export class ChatSessionStore {
     if (surfaceText.length > 0) {
       displayBlocks.push({ type: 'text', content: surfaceText });
     }
-    for (const att of chatInput.attachments) {
-      displayBlocks.push(
-        att.kind === 'image'
-          ? { type: 'image', media_type: att.mediaType, alt: att.filename }
-          : { type: 'file', filename: att.filename, size_bytes: att.sizeBytes }
-      );
-    }
+    const attachmentBlocks: AttachmentBlock[] = chatInput.attachments.map((att) =>
+      att.kind === 'image'
+        ? { type: 'image', media_type: att.mediaType, alt: att.filename }
+        : { type: 'file', filename: att.filename, size_bytes: att.sizeBytes }
+    );
+    displayBlocks.push(...attachmentBlocks);
     const isControlSend = chatInput.attachments.length === 0 && isControlShaped(chatInput.text);
     if (isControlSend) this.recordTypedModelCommand(chatInput.text);
     this.openTurn(isControlSend ? null : displayBlocks);
     this.requestAutoScroll();
     this.notifyChange();
 
-    const invokeArgs = { blocks: wireBlocks, displayText: surfaceText, tabId: this.tabId };
+    const invokeArgs = {
+      blocks: wireBlocks,
+      displayText: surfaceText,
+      tabId: this.tabId,
+      ...(attachmentBlocks.length > 0 ? { attachments: attachmentBlocks } : {}),
+    };
     const generation = this._sessionGeneration;
     const turnId = this._turnId;
     const project = this.project;
@@ -1782,7 +1790,12 @@ export class ChatSessionStore {
    * Takes a chunk routed to this tab and drops it when the store cannot use it right now.
    * @param chunk - The stream chunk addressed to this tab.
    */
-  receiveChunk(chunk: StreamChunk): void {
+  receiveChunk(chunk: StreamChunk & EventNumber): void {
+    if (this.deps.cursor.isStale(this.tabId, chunk.seq)) return;
+    if (this._attachBuffer !== null) {
+      this._attachBuffer.push(chunk);
+      return;
+    }
     if (this.sessionStartInFlightFromState()) return;
     if (!this.isStreaming && !CHUNK_ACCEPTED_OUTSIDE_TURN[chunk.chunk_type]) return;
     this.handleStreamChunk(chunk);
@@ -2157,10 +2170,14 @@ export class ChatSessionStore {
   /** Clears all chat state to start a fresh conversation. */
   resetForNewConversation(): void {
     this.deps.log.debug('[chat-state] resetForNewConversation');
-    this._sessionGeneration += 1;
-    this.startingSession = false;
     this.dropPendingPicks();
     this.deps.slash.clearSession(this.tabId);
+    this.clearConversationView();
+  }
+
+  private clearConversationView(): void {
+    this._sessionGeneration += 1;
+    this.startingSession = false;
     this._sessionEnded.set(false);
     this.restoreConversationView(emptyConversationView());
   }
@@ -2467,26 +2484,7 @@ export class ChatSessionStore {
         return null;
       });
       if (gen !== this._sessionGeneration) return false;
-      if (transcript) {
-        this.loadMessages(toChatMessages(transcript));
-        this._subagentRuns.update(
-          (live) => new Map([...agentRunsFromTranscript(transcript), ...live])
-        );
-      } else {
-        this.loadMessages([
-          {
-            role: 'assistant',
-            blocks: [
-              {
-                type: 'error' as const,
-                content:
-                  'Could not load this conversation’s history. The session was resumed — new messages will work, but earlier ones are not shown.',
-              },
-            ],
-            timestamp: Date.now(),
-          },
-        ]);
-      }
+      this.showTranscript(transcript);
       this.seedSessionId(sessionId);
       this.seedContextFromTranscript();
     } catch (err) {
@@ -2527,6 +2525,104 @@ export class ChatSessionStore {
     if (!sessionKept) this.dropPendingPicks();
     this.returnStartSlot();
     return false;
+  }
+
+  private showTranscript(transcript: ConversationTranscript | null): void {
+    if (transcript) {
+      this.loadMessages(toChatMessages(transcript));
+      this._subagentRuns.update(
+        (live) => new Map([...agentRunsFromTranscript(transcript), ...live])
+      );
+    } else {
+      this.loadMessages([
+        {
+          role: 'assistant',
+          blocks: [
+            {
+              type: 'error' as const,
+              content:
+                'Could not load this conversation’s history. The session was resumed — new messages will work, but earlier ones are not shown.',
+            },
+          ],
+          timestamp: Date.now(),
+        },
+      ]);
+    }
+  }
+
+  /** Buffers incoming chunks until the attach replays them. */
+  holdForAttach(): void {
+    this._attachBuffer ??= [];
+  }
+
+  /** Ends the buffering and applies the held chunks. */
+  releaseAttachHold(): void {
+    const held = this._attachBuffer ?? [];
+    this._attachBuffer = null;
+    if (this._disposed) return;
+    for (const chunk of held) this.receiveChunk(chunk);
+  }
+
+  /**
+   * Shows a session that kept running in the backend.
+   * @param tab - The chat module's view of the tab.
+   * @param infoMark - `sessionInfoMark` read when the snapshot was loaded.
+   */
+  async attachRunningTab(tab: TabSnapshot, infoMark: number): Promise<void> {
+    if (this._disposed) return;
+    this.deps.cursor.seed(this.tabId, tab.last_seq);
+    this.holdForAttach();
+    this.clearConversationView();
+    this.initialized = true;
+    this.beginTranscriptLoad();
+    const gen = this._sessionGeneration;
+    try {
+      const transcript = await this.loadAttachedHistory(tab);
+      if (gen === this._sessionGeneration && !this._disposed) {
+        this.showAttached(tab, transcript, infoMark);
+      }
+    } finally {
+      this.releaseAttachHold();
+      this.endTranscriptLoad();
+    }
+  }
+
+  private async loadAttachedHistory(tab: TabSnapshot): Promise<ConversationTranscript | null> {
+    const until = tab.turn.truncated ? null : tab.history_until;
+    return tab.session_id === null
+      ? null
+      : await getConversation<ConversationTranscript>(this.deps.tauri, {
+          project: this.project,
+          sessionId: tab.session_id,
+          ...(until === null ? {} : { untilOffset: until }),
+        }).catch((err: unknown) => {
+          this.deps.log.error(`[chat-state] get_conversation failed: ${String(err)}`);
+          return null;
+        });
+  }
+
+  private showAttached(
+    tab: TabSnapshot,
+    transcript: ConversationTranscript | null,
+    infoMark: number
+  ): void {
+    if (tab.session_id !== null) {
+      this.showTranscript(transcript);
+      this.seedSessionId(tab.session_id);
+      this.seedContextFromTranscript();
+    }
+    this.deps.control.seedSessionInfo(this.project, tab.session_info, infoMark);
+    this.replayTurn(tab);
+  }
+
+  private replayTurn(tab: TabSnapshot): void {
+    const buffered = this._attachBuffer ?? [];
+    this._attachBuffer = null;
+    if (tab.history_until !== null || tab.turn.prompt !== null || tab.turn.chunks.length > 0) {
+      this.openTurn(replayedUserBlocks(tab.turn));
+    }
+    for (const chunk of [...tab.turn.chunks, ...buffered]) this.receiveChunk(chunk);
+    this.notifyChange();
   }
 
   private async outlastRestart(): Promise<void> {
@@ -2705,6 +2801,7 @@ export class ChatSessionStore {
     this.dropPendingPicks();
     this.setResumeDecider(null);
     this.deps.slash.clearSession(this.tabId);
+    this.deps.cursor.forget(this.tabId);
     this.composerAttachments.dispose();
   }
 }

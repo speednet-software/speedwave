@@ -1,18 +1,20 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use speedwave_runtime::api::resources::MAX_CHAT_TABS;
+use crate::resources::MAX_CHAT_TABS;
 
-use crate::chat::ChatSession;
+use crate::chat::events::TabIdentity;
+use crate::chat::session::ChatSession;
 
 pub(crate) const MSG_TRANSCRIPT_OPEN_IN_OTHER_TAB: &str =
     "conversation is already open in another tab";
 
 pub(crate) const MSG_TAB_LIMIT_REACHED: &str = "tab limit reached";
 
-pub(crate) fn validate_tab_id(tab_id: &str) -> Result<(), String> {
-    crate::history::validate_session_id(tab_id).map_err(|e| e.to_string())
+/// Checks that an id has the shape of a tab id.
+pub fn validate_tab_id(tab_id: &str) -> Result<(), String> {
+    crate::chat::history::validate_session_id(tab_id).map_err(|e| e.to_string())
 }
 
 #[derive(Clone)]
@@ -22,21 +24,23 @@ pub(crate) struct TabEntry {
     pub(crate) project: String,
     pub(crate) transcript: Arc<Mutex<Option<String>>>,
     instance: Arc<Mutex<Option<String>>>,
+    pub(crate) running: Arc<AtomicBool>,
     seq: u64,
 }
 
 #[derive(Default)]
-pub struct ChatSessions {
+pub(crate) struct ChatSessions {
     tabs: Mutex<HashMap<String, TabEntry>>,
     next_seq: AtomicU64,
 }
 
-pub type SharedChatSessions = Arc<ChatSessions>;
+pub(crate) type SharedChatSessions = Arc<ChatSessions>;
 
 impl TabEntry {
     pub(crate) fn fresh_session(&self, tab_id: &str) -> ChatSession {
         ChatSession::new(&self.project, tab_id, self.transcript.clone())
             .sharing_instance(Arc::clone(&self.instance))
+            .sharing_running(Arc::clone(&self.running))
     }
 }
 
@@ -62,6 +66,7 @@ impl ChatSessions {
                     let session = ChatSession::new(project, tab_id, transcript.clone());
                     let entry = TabEntry {
                         instance: session.instance_handle(),
+                        running: session.running_handle(),
                         session: Arc::new(Mutex::new(session)),
                         start_serialize: Arc::new(Mutex::new(())),
                         project: project.to_string(),
@@ -100,8 +105,23 @@ impl ChatSessions {
         self.lock_tabs().remove(tab_id).map(|e| e.session)
     }
 
-    pub(crate) fn drain_all(&self) -> Vec<TabEntry> {
-        self.lock_tabs().drain().map(|(_, e)| e).collect()
+    pub(crate) fn tab_identities(&self) -> Vec<TabIdentity> {
+        let mut identities: Vec<TabIdentity> = self
+            .lock_tabs()
+            .iter()
+            .map(|(tab_id, entry)| TabIdentity {
+                tab_id: tab_id.clone(),
+                project: entry.project.clone(),
+                session_id: entry
+                    .transcript
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone(),
+                running: entry.running.load(Ordering::SeqCst),
+            })
+            .collect();
+        identities.sort_by(|a, b| a.tab_id.cmp(&b.tab_id));
+        identities
     }
 
     fn drain_project(&self, project: &str) -> Vec<TabEntry> {
@@ -206,10 +226,6 @@ impl ChatSessions {
             .iter()
             .any(|(id, e)| id != tab_id && e.project == project)
     }
-}
-
-pub(crate) fn clear_chat_sessions(registry: &SharedChatSessions) {
-    stop_sessions(registry.drain_all());
 }
 
 pub(crate) fn close_project_chat_sessions(registry: &SharedChatSessions, project: &str) {
@@ -482,16 +498,6 @@ mod tests {
     }
 
     #[test]
-    fn drain_all_empties_the_registry() {
-        let reg = ChatSessions::default();
-        reg.prepare(TAB_A, "acme").unwrap();
-        reg.prepare(TAB_B, "globex").unwrap();
-        assert_eq!(reg.drain_all().len(), 2);
-        assert!(reg.entry(TAB_A).is_none());
-        assert!(reg.entry(TAB_B).is_none());
-    }
-
-    #[test]
     fn drain_project_removes_only_the_tabs_of_that_project() {
         let reg = ChatSessions::default();
         reg.prepare(TAB_A, "acme").unwrap();
@@ -600,29 +606,7 @@ mod tests {
     }
 
     #[test]
-    fn clear_chat_sessions_empties_the_registry_and_leaves_it_usable() {
-        let reg: SharedChatSessions = Arc::new(ChatSessions::default());
-        reg.prepare(TAB_A, "acme").unwrap();
-        reg.prepare(TAB_B, "globex").unwrap();
-        reg.prepare(TAB_C, "acme").unwrap();
-        clear_chat_sessions(&reg);
-        assert!(reg.entry(TAB_A).is_none());
-        assert!(reg.entry(TAB_B).is_none());
-        assert!(reg.entry(TAB_C).is_none());
-        let entry = reg.prepare(TAB_A, "acme").unwrap();
-        assert_eq!(entry.project, "acme");
-        assert!(reg.entry(TAB_A).is_some());
-    }
-
-    #[test]
-    fn clear_chat_sessions_on_an_empty_registry_is_a_noop() {
-        let reg: SharedChatSessions = Arc::new(ChatSessions::default());
-        clear_chat_sessions(&reg);
-        assert!(reg.entry(TAB_A).is_none());
-    }
-
-    #[test]
-    fn clear_chat_sessions_survives_a_poisoned_session() {
+    fn closing_a_project_survives_a_poisoned_session() {
         let reg: SharedChatSessions = Arc::new(ChatSessions::default());
         let entry = reg.prepare(TAB_A, "acme").unwrap();
         let arc_clone = entry.session.clone();
@@ -631,7 +615,7 @@ mod tests {
             panic!("poison the mutex");
         })
         .join();
-        clear_chat_sessions(&reg);
+        close_project_chat_sessions(&reg, "acme");
         assert!(reg.entry(TAB_A).is_none());
     }
 

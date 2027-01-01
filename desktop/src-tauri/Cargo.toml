@@ -15,7 +15,6 @@ speedwave-access-policy = { path = "../../crates/access-policy" }
 speedwave-fs = { path = "../../crates/speedwave-fs" }
 speedwave-migrations = { path = "../../crates/speedwave-migrations" }
 speedwave-secret-store = { path = "../../crates/speedwave-secret-store" }
-speedwave-pii-engine = { path = "../../crates/pii-engine" }
 speedwave-browser-protocol = { path = "../../crates/browser-protocol" }
 speedwave-browser-policy = { path = "../../crates/browser-policy" }
 speedwave-browser-journal = { path = "../../crates/browser-journal" }
@@ -96,7 +95,6 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Registry",
     "Win32_System_SystemServices",
     "Win32_System_Memory",
-    "Win32_System_Pipes",
     "Win32_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_UI_Shell",

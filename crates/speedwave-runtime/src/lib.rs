@@ -6,6 +6,7 @@ mod audit;
 mod binary;
 mod build;
 mod bundle;
+mod chat;
 mod claude_home;
 mod claude_managed;
 mod claude_settings;
@@ -113,6 +114,26 @@ pub mod api {
             sync_claude_resources, validate_bundled_runtime_assets, BundleManifest,
             BundleReconcilePhase, BundleState, BundledAssetKind, BUNDLE_MANIFEST_FILE,
         };
+    }
+    /// Items of `chat` that other crates use.
+    pub mod chat {
+        pub use crate::chat::{
+            build_picker, claude_container_name, ensure_effort_pin_migrated,
+            last_session_model_impl, plan_for, validate_session_id, validate_tab_id, AccountInfo,
+            AttachmentBlock, ChatEvent, ChatHost, ChatService, ChatSnapshot, ContextCategory,
+            ContextKind, ContextUsage, ExtraUsage, ModelPicker, ModelRow, ModelScopedWindow,
+            ModelSwitchFailedEvent, ModelSwitchOutcome, PickerRow, PlanUsage, RateLimits,
+            RateWindow, RetryError, SequencedEvent, SessionEvent, SessionInfo, SessionInfoEvent,
+            SessionInfoState, StreamChunk, SubagentCall, TabSessionInfo, TabSnapshot,
+            TabStreamChunk, TaskState, TitleChangedEvent, TurnBuffer, TurnOrigin, TurnUsage,
+            WireContentBlock, WorkflowAgent, WorkflowPhase,
+        };
+        /// Transcript types of `chat`.
+        pub mod history {
+            pub use crate::chat::{
+                ConversationMessage, ConversationSummary, ConversationTranscript, MessageBlock,
+            };
+        }
     }
     /// Items of `claude_home` that other crates use.
     pub mod claude_home {
@@ -445,10 +466,9 @@ pub mod api {
     pub mod session {
         pub use crate::session::{
             any_cli_session_active, instance_env_argv, is_session_id, kill_by_instance_command,
-            new_instance_id, read_current_session_id, read_open_cards, reap_instance,
-            reap_unconfirmed, remove_current_session_id, remove_stale_session_id_files,
-            write_open_cards, CliSessionGuard, OpenCard, OpenCards, QueuedMessageService,
-            SESSION_INSTANCE_ENV,
+            new_instance_id, read_current_session_id, reap_instance, reap_unconfirmed,
+            remove_current_session_id, remove_stale_session_id_files, CliSessionGuard, OpenCard,
+            OpenCards, QueuedMessageService, SESSION_INSTANCE_ENV,
         };
     }
     /// Items of `settings` that other crates use.
@@ -469,7 +489,7 @@ pub mod api {
     pub mod slash {
         pub use crate::slash::{
             discover_slash_commands, invalidate_cache, is_bare_slash, parse_control_command,
-            ProjectHandle, SessionSlash, SlashCommand, SlashDiscovery, SlashKind,
+            project_handle, ProjectHandle, SessionSlash, SlashCommand, SlashDiscovery, SlashKind,
         };
     }
     /// Stack reads and operations.

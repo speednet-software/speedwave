@@ -2,6 +2,8 @@ import { Injectable, inject, signal } from '@angular/core';
 import { TauriService } from './tauri.service';
 import { getChatSessionInfo, getContextUsage, getPlanUsage } from './tauri-commands.generated';
 import { LoggerService } from './logger.service';
+import { ChatEventCursor } from './chat-event-cursor.service';
+import type { EventNumber } from '../models/chat-cards';
 import {
   CLAUDE_SESSION_INFO_EVENT,
   type ClaudeContextUsage,
@@ -21,6 +23,7 @@ const UNAVAILABLE: ClaudeSessionInfoState = { state: 'unavailable' };
 export class ClaudeControlService {
   private readonly tauri = inject(TauriService);
   private readonly log = inject(LoggerService);
+  private readonly cursor = inject(ChatEventCursor);
   private readonly states = signal<ReadonlyMap<string, ClaudeSessionInfoState>>(new Map());
   private readonly pushes = new Map<string, number>();
 
@@ -31,11 +34,15 @@ export class ClaudeControlService {
 
   private async listen(): Promise<void> {
     try {
-      await this.tauri.listen<ClaudeSessionInfoEvent>(CLAUDE_SESSION_INFO_EVENT, (event) => {
-        const { project, status } = event.payload;
-        this.pushes.set(project, this.pushCount(project) + 1);
-        this.apply(project, status);
-      });
+      await this.tauri.listen<ClaudeSessionInfoEvent & EventNumber>(
+        CLAUDE_SESSION_INFO_EVENT,
+        (event) => {
+          const { project, tab_id, status, seq } = event.payload;
+          if (this.cursor.isStale(tab_id, seq)) return;
+          this.pushes.set(project, this.pushCount(project) + 1);
+          this.apply(project, status);
+        }
+      );
     } catch {}
   }
 
@@ -47,6 +54,26 @@ export class ClaudeControlService {
     const next = new Map(this.states());
     next.set(project, status);
     this.states.set(next);
+  }
+
+  /**
+   * Count of the session-info states applied for a project so far; pass it to `seedSessionInfo`.
+   * @param project - Project the chat session belongs to.
+   */
+  sessionInfoMark(project: string): number {
+    return this.pushCount(project);
+  }
+
+  /**
+   * Takes the session-info state from a snapshot, unless a newer one arrived since `mark`.
+   * @param project - Project the chat session belongs to.
+   * @param status - State of the session info.
+   * @param mark - `sessionInfoMark` read before the snapshot was loaded.
+   */
+  seedSessionInfo(project: string, status: ClaudeSessionInfoState, mark: number): void {
+    if (this.pushCount(project) !== mark) return;
+    this.pushes.set(project, mark + 1);
+    this.apply(project, status);
   }
 
   /**

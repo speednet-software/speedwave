@@ -4,6 +4,8 @@
 > **Date:** 2026-12-29
 > **Context:** Desktop recorded one project as `active_project` and used it for two jobs: the project the interface shows, and the owner of sessions, settings writes and host processes. Changing it closed every chat tab, including tabs of other projects with an agent at work (ADR-090, decision 7), so tabs of two projects could not be open side by side. Several project stacks already run in the VM at once (ADR-111, ADR-130), so the single active project no longer matched what runs.
 
+> **Amendment (2026-12-31):** [ADR-149](ADR-149-chat-session-module-outside-tauri.md) removes `reset_chat_tabs` (replaced by `attach_chat`) and `ChatSessions::drain_all`, which had no other caller. The last sentence of decision 6 ("`drain_all` stays for app exit and `reset_chat_tabs`") no longer holds. `remove_project` closes the tabs of its project through `ChatService::close_project`.
+
 ## Decision
 
 1. **A tab has the project it was opened in, and it does not change.** `chat_registry.rs::ChatSessions::prepare(tab_id, project)` and `TabEntry.project` already carry it; the frontend now passes the project when it opens a tab (`ChatStateService.openTab(project)`) and each tab store reads its own project. Events reach a tab by `tab_id`, with no filter on the project.
